@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Phase 0 — Feel</title>
+    <link rel="icon" href="data:," />
+    <style>
+      :root {
+        color-scheme: dark;
+        --ok: #7ee787;
+        --warn: #e3b341;
+        --bad: #ff7b72;
+        --dim: #8b949e;
+        --panel: rgba(13, 17, 23, 0.82);
+        --line: rgba(255, 255, 255, 0.1);
+      }
+      * { box-sizing: border-box; }
+      html, body { margin: 0; height: 100%; overflow: hidden; background: #0d1117; }
+      body {
+        font: 12px/1.45 ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+        color: #e6edf3;
+        -webkit-user-select: none;
+        user-select: none;
+        touch-action: none;
+      }
+      canvas { display: block; width: 100%; height: 100%; }
+
+      .panel {
+        position: fixed;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        backdrop-filter: blur(8px);
+        -webkit-backdrop-filter: blur(8px);
+        padding: 8px 10px;
+      }
+      #perf { top: 10px; left: 10px; min-width: 208px; }
+      #telemetry { bottom: 10px; left: 10px; min-width: 208px; }
+      #tuning {
+        top: 10px; right: 10px; width: 292px;
+        max-height: calc(100vh - 20px);
+        overflow-y: auto; overscroll-behavior: contain;
+      }
+      #help { bottom: 10px; right: 10px; max-width: 260px; color: var(--dim); }
+
+      .row { display: flex; justify-content: space-between; gap: 12px; white-space: nowrap; }
+      .row > span:first-child { color: var(--dim); }
+      .row > span:last-child { font-variant-numeric: tabular-nums; }
+      h2 {
+        font-size: 10px; letter-spacing: 0.09em; text-transform: uppercase;
+        color: var(--dim); margin: 0 0 6px; font-weight: 600;
+      }
+      h2:not(:first-child) { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
+      .ok { color: var(--ok); } .warn { color: var(--warn); } .bad { color: var(--bad); }
+
+      .slider { margin: 7px 0; }
+      .slider .row { margin-bottom: 2px; }
+      .slider input {
+        width: 100%; height: 3px; -webkit-appearance: none; appearance: none;
+        background: rgba(255,255,255,0.14); border-radius: 2px; outline: none; margin: 0;
+      }
+      .slider input::-webkit-slider-thumb {
+        -webkit-appearance: none; width: 12px; height: 12px; border-radius: 50%;
+        background: #58a6ff; cursor: pointer;
+      }
+      .slider input::-moz-range-thumb {
+        width: 12px; height: 12px; border: 0; border-radius: 50%; background: #58a6ff; cursor: pointer;
+      }
+
+      .btns { display: flex; gap: 6px; margin-top: 10px; }
+      button {
+        flex: 1; font: inherit; font-size: 11px; color: #e6edf3; cursor: pointer;
+        background: rgba(255,255,255,0.06); border: 1px solid var(--line);
+        border-radius: 5px; padding: 5px 6px;
+      }
+      button:hover { background: rgba(255,255,255,0.12); }
+
+      /* Friction-circle scope: shows combined tyre load at a glance while tuning. */
+      #circle { display: block; margin: 6px auto 2px; }
+
+      #boot {
+        position: fixed; inset: 0; display: grid; place-content: center; gap: 10px;
+        justify-items: center; background: #0d1117; color: var(--dim); z-index: 10;
+      }
+      #boot b { color: #e6edf3; font-weight: 600; letter-spacing: 0.04em; }
+      .hidden { display: none !important; }
+    </style>
+  </head>
+  <body>
+    <div id="boot"><b>PHASE 0 — FEEL</b><span id="boot-msg">loading physics…</span></div>
+    <div id="perf" class="panel"></div>
+    <div id="telemetry" class="panel"></div>
+    <div id="tuning" class="panel"></div>
+    <div id="help" class="panel">
+      <div class="row"><span>steer / drive</span><span>A D / W S</span></div>
+      <div class="row"><span>handbrake</span><span>Space</span></div>
+      <div class="row"><span>reset car</span><span>R</span></div>
+      <div class="row"><span>camera</span><span>C</span></div>
+      <div class="row"><span>slow-mo (hold)</span><span>T</span></div>
+      <div class="row"><span>pause / mute</span><span>P / M</span></div>
+      <div class="row"><span>clear skids</span><span>K</span></div>
+      <div class="row"><span>panels</span><span>H</span></div>
+      <div class="row"><span>gamepad</span><span>auto</span></div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

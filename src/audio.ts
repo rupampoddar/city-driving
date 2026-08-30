@@ -1,0 +1,121 @@
+import type { VehicleTelemetry } from "./vehicle";
+
+/**
+ * Synthesised engine and tyre noise — no audio assets at all.
+ *
+ * Phase 0 does not need a recorded engine; it needs *feedback*. Pitch tracking
+ * rpm tells you instantly whether the gearing is sensible, and the screech layer
+ * tells you when a tyre has let go without having to watch the telemetry. Real
+ * sampled audio is a Phase 5 job.
+ *
+ * Two detuned saws plus a sub, through a lowpass whose cutoff opens with load,
+ * is roughly the cheapest thing that reads as an engine.
+ */
+
+const CYLINDERS = 4;
+
+export class EngineAudio {
+  private context: AudioContext | null = null;
+  private saw!: OscillatorNode;
+  private sawDetune!: OscillatorNode;
+  private sub!: OscillatorNode;
+  private filter!: BiquadFilterNode;
+  private engineGain!: GainNode;
+  private screechGain!: GainNode;
+  private screechFilter!: BiquadFilterNode;
+  private master!: GainNode;
+  private started = false;
+  private muted = false;
+
+  /** Must be called from a user gesture — browsers block audio otherwise. */
+  start(): void {
+    if (this.started) return;
+    const Ctor = window.AudioContext ?? (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!Ctor) return;
+
+    this.started = true;
+    const ctx = new Ctor();
+    this.context = ctx;
+
+    this.master = ctx.createGain();
+    this.master.gain.value = 0.55;
+    this.master.connect(ctx.destination);
+
+    this.filter = ctx.createBiquadFilter();
+    this.filter.type = "lowpass";
+    this.filter.frequency.value = 900;
+    this.filter.Q.value = 3;
+
+    this.engineGain = ctx.createGain();
+    this.engineGain.gain.value = 0;
+    this.filter.connect(this.engineGain).connect(this.master);
+
+    this.saw = ctx.createOscillator();
+    this.saw.type = "sawtooth";
+    this.sawDetune = ctx.createOscillator();
+    this.sawDetune.type = "sawtooth";
+    this.sawDetune.detune.value = 14;
+    this.sub = ctx.createOscillator();
+    this.sub.type = "square";
+
+    const subGain = ctx.createGain();
+    subGain.gain.value = 0.4;
+    this.sub.connect(subGain).connect(this.filter);
+    this.saw.connect(this.filter);
+    this.sawDetune.connect(this.filter);
+
+    this.saw.start();
+    this.sawDetune.start();
+    this.sub.start();
+
+    // Tyre screech: filtered white noise from a looping buffer.
+    const noiseBuffer = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
+    const channel = noiseBuffer.getChannelData(0);
+    for (let i = 0; i < channel.length; i++) channel[i] = Math.random() * 2 - 1;
+    const noise = ctx.createBufferSource();
+    noise.buffer = noiseBuffer;
+    noise.loop = true;
+
+    this.screechFilter = ctx.createBiquadFilter();
+    this.screechFilter.type = "bandpass";
+    this.screechFilter.frequency.value = 1800;
+    this.screechFilter.Q.value = 5.5;
+
+    this.screechGain = ctx.createGain();
+    this.screechGain.gain.value = 0;
+    noise.connect(this.screechFilter).connect(this.screechGain).connect(this.master);
+    noise.start();
+  }
+
+  toggleMute(): boolean {
+    this.muted = !this.muted;
+    if (this.master) {
+      this.master.gain.setTargetAtTime(this.muted ? 0 : 0.55, this.context!.currentTime, 0.02);
+    }
+    return this.muted;
+  }
+
+  update(telemetry: VehicleTelemetry): void {
+    const ctx = this.context;
+    if (!ctx || ctx.state !== "running") return;
+
+    const now = ctx.currentTime;
+    // Firing frequency of a four-stroke: rpm/60 × cylinders/2.
+    const fundamental = (telemetry.rpm / 60) * (CYLINDERS / 2);
+    this.saw.frequency.setTargetAtTime(fundamental, now, 0.02);
+    this.sawDetune.frequency.setTargetAtTime(fundamental * 1.005, now, 0.02);
+    this.sub.frequency.setTargetAtTime(fundamental * 0.5, now, 0.03);
+
+    // Under load the engine is brighter and louder; off-throttle it goes soft.
+    const load = Math.min(1, telemetry.throttle * 0.85 + 0.15);
+    const rpmFactor = Math.min(1, telemetry.rpm / 7200);
+    this.filter.frequency.setTargetAtTime(500 + load * 2600 + rpmFactor * 1800, now, 0.05);
+    this.engineGain.gain.setTargetAtTime(0.06 + load * 0.16, now, 0.04);
+
+    const screech = telemetry.slip > 0.3 ? Math.min(1, (telemetry.slip - 0.3) / 0.5) : 0;
+    // Screeching only makes sense while actually moving.
+    const moving = Math.min(1, telemetry.speed / 6);
+    this.screechGain.gain.setTargetAtTime(screech * moving * 0.14, now, 0.05);
+    this.screechFilter.frequency.setTargetAtTime(1500 + screech * 900, now, 0.08);
+  }
+}

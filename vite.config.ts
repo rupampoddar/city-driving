@@ -1,0 +1,20 @@
+import { defineConfig } from "vite";
+
+export default defineConfig({
+  server: { port: 5180 },
+  build: {
+    target: "es2022",
+    rollupOptions: {
+      output: {
+        // Rapier's wasm is inlined as base64 by the -compat build; keeping it in
+        // its own chunk means the three.js chunk stays cacheable across physics
+        // upgrades and vice versa. Rolldown requires the function form.
+        manualChunks(id: string) {
+          if (id.includes("rapier3d")) return "rapier";
+          if (id.includes("node_modules/three")) return "three";
+          return undefined;
+        },
+      },
+    },
+  },
+});
