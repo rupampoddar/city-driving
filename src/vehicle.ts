@@ -65,6 +65,8 @@ export interface WheelState {
   load: number;
   steer: number;
   spin: number; // radians, accumulated for the visual roll
+  /** Distance from the suspension mount down to the wheel centre (body Y). */
+  droop: number;
   slipRatio: number; // 0 = gripping, 1 = sliding
   lateralSlip: number; // m/s of sideways contact-patch velocity
   slipOmega: number; // rad/s of wheel speed above/below the ground speed
@@ -135,6 +137,8 @@ export class Vehicle {
 
   private steerAngle = 0;
   private shiftTimer = 0;
+  /** Brake pedal latched into reverse; stays latched while the pedal is held. */
+  private reversing = false;
   private tuning: Tuning;
 
   constructor(rapier: typeof RAPIER, world: RAPIER.World, tuning: Tuning, spawn: THREE.Vector3) {
@@ -179,6 +183,7 @@ export class Vehicle {
         load: 0,
         steer: 0,
         spin: 0,
+        droop: tuning.restLength,
         slipRatio: 0,
         lateralSlip: 0,
         slipOmega: 0,
@@ -224,9 +229,9 @@ export class Vehicle {
     this.body.setTranslation(this.spawn, true);
     this.body.setRotation({ x: 0, y: 0, z: 0, w: 1 }, true);
     this.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
-    this.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
     this.steerAngle = 0;
     this.shiftTimer = 0;
+    this.reversing = false;
     this.telemetry.gear = 1;
     this.telemetry.rpm = IDLE_RPM;
     _linvel.set(0, 0, 0);
@@ -277,13 +282,15 @@ export class Vehicle {
     const speed = _linvel.length();
 
     this.updateSteering(input, forwardSpeed, lateralSpeed, dt);
-    const drive = resolveDrive(input, forwardSpeed);
+    const drive = this.resolveDrive(input, forwardSpeed);
     const { driveForce, rpm, gear } = this.updateDrivetrain(drive.throttle, forwardSpeed, dt);
 
     // --- Suspension --------------------------------------------------------
-    // Cast only as far as full droop: past that the wheel is hanging and carries
-    // no load, even if the ground is still within reach.
-    const rayLength = t.restLength + WHEEL_RADIUS;
+    // Spring travel ends at `springReach`; the ray is cast further so a wheel
+    // just past full droop still rests on the ground instead of rendering
+    // through it. Such a hit carries no load — the spring cannot pull.
+    const springReach = t.restLength + WHEEL_RADIUS;
+    const rayLength = springReach + MAX_DROOP;
     let wheelsOnGround = 0;
 
     for (const wheel of this.wheels) {
@@ -305,12 +312,13 @@ export class Vehicle {
         this.body,
       );
 
-      if (!hit) {
+      if (!hit || hit.timeOfImpact > springReach) {
         wheel.contact = false;
         wheel.compression = 0;
         wheel.load = 0;
         wheel.lateralSlip = 0;
-        wheel.center.copy(_attach).addScaledVector(_down, rayLength + MAX_DROOP - WHEEL_RADIUS);
+        wheel.droop = hit ? hit.timeOfImpact - WHEEL_RADIUS : rayLength - WHEEL_RADIUS;
+        wheel.center.copy(_attach).addScaledVector(_down, wheel.droop);
         wheel.slipOmega *= Math.exp(-dt / 0.8);
         wheel.slipRatio *= 0.9;
         wheel.spin += (forwardSpeed / WHEEL_RADIUS) * dt;
@@ -320,7 +328,7 @@ export class Vehicle {
       wheelsOnGround++;
       wheel.contact = true;
       const distance = hit.timeOfImpact;
-      wheel.compression = rayLength - distance;
+      wheel.compression = springReach - distance;
       wheel.center.copy(_attach).addScaledVector(_down, distance - WHEEL_RADIUS);
       wheel.contactPoint.copy(_attach).addScaledVector(_down, distance);
       wheel.normal.set(hit.normal.x, hit.normal.y, hit.normal.z);
@@ -543,6 +551,31 @@ export class Vehicle {
     this.telemetry.gear = gear;
     return { driveForce, rpm, gear };
   }
+  /**
+   * Arcade pedal mapping. The brake latches into reverse once the car is
+   * nearly stopped and stays latched while held — but a backward roll that is
+   * already faster than the latch band (hill start, aborted start) brakes
+   * instead of accelerating the rollback.
+   */
+  private resolveDrive(input: InputState, forwardSpeed: number): { throttle: number; brake: number } {
+    let throttle = 0;
+    let brake = 0;
+    if (input.throttle > 0) {
+      if (forwardSpeed > -0.6) throttle = input.throttle;
+      else brake = input.throttle;
+    }
+    if (input.brake > 0) {
+      if (!this.reversing) {
+        if (forwardSpeed > 0.6) brake = Math.max(brake, input.brake);
+        else if (forwardSpeed > -0.6) this.reversing = true;
+        else brake = Math.max(brake, input.brake);
+      }
+      if (this.reversing) throttle = -input.brake * 0.55;
+    } else {
+      this.reversing = false;
+    }
+    return { throttle, brake };
+  }
 
   /**
    * Anti-roll bar: transfers load from an axle's compressed wheel to its partner,
@@ -572,20 +605,6 @@ function rpmFor(wheelOmega: number, ratio: number): number {
   return Math.abs(wheelOmega) * ratio * FINAL_DRIVE * (60 / (2 * Math.PI));
 }
 
-function resolveDrive(input: InputState, forwardSpeed: number): { throttle: number; brake: number } {
-  // Arcade mapping: the brake becomes reverse once the car has stopped.
-  let throttle = 0;
-  let brake = 0;
-  if (input.throttle > 0) {
-    if (forwardSpeed > -0.6) throttle = input.throttle;
-    else brake = input.throttle;
-  }
-  if (input.brake > 0) {
-    if (forwardSpeed > 0.6) brake = Math.max(brake, input.brake);
-    else throttle = -input.brake * 0.55;
-  }
-  return { throttle, brake };
-}
 
 /** 0 = FWD, 0.5 = AWD, 1 = RWD. Returns this wheel's share of engine force. */
 function driveShare(wheel: WheelState, split: number): number {

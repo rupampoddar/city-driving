@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import RAPIER from "@dimforge/rapier3d-compat";
 
-import { Vehicle, WHEEL_RADIUS } from "./vehicle";
+import { Vehicle } from "./vehicle";
 import { CarMesh } from "./car-mesh";
 import { SkidMarks } from "./skidmarks";
 import { Track } from "./track";
@@ -193,7 +193,6 @@ async function boot(): Promise<void> {
       interpolatedPosition,
       interpolatedQuaternion,
       vehicle.wheels,
-      tuning.restLength + WHEEL_RADIUS,
       vehicle.telemetry.brake > 0.05,
     );
     track.sync();

@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { MAX_DROOP, WHEEL_RADIUS, WHEEL_WIDTH, type WheelState } from "./vehicle";
+import { WHEEL_RADIUS, WHEEL_WIDTH, type WheelState } from "./vehicle";
 
 /**
  * Low-poly car built from boxes and cylinders, plus a blob shadow.
@@ -107,17 +107,17 @@ export class CarMesh {
 
   /**
    * `position`/`quaternion` are the render-interpolated chassis transform.
-   * `rayLength` is the suspension cast length (rest length + wheel radius).
    *
    * Wheel positions are re-derived from that interpolated transform rather than
    * copied from `wheel.center`, which lives in physics space — at 200 km/h the
-   * two are up to a metre apart between fixed steps.
+   * two are up to a metre apart between fixed steps. `wheel.droop` is the
+   * physics-side mount-to-centre distance, valid for contact, droop and
+   * beyond-droop rest.
    */
   update(
     position: THREE.Vector3,
     quaternion: THREE.Quaternion,
     wheels: WheelState[],
-    rayLength: number,
     braking: boolean,
   ): void {
     this.group.position.copy(position);
@@ -127,15 +127,15 @@ export class CarMesh {
     for (let i = 0; i < wheels.length; i++) {
       const wheel = wheels[i];
       const mesh = this.wheelMeshes[i];
-      const drop = wheel.contact
-        ? rayLength - wheel.compression - WHEEL_RADIUS
-        : rayLength + MAX_DROOP - WHEEL_RADIUS;
+      const drop = wheel.droop;
 
       _attach.copy(wheel.local).applyQuaternion(quaternion).add(position);
       this.wheelCenters[i].copy(_attach).addScaledVector(_down, drop);
 
       mesh.position.copy(this.wheelCenters[i]);
-      _steerQuat.setFromAxisAngle(Y_AXIS, wheel.steer);
+      // Negated: the physics tyre frame builds wheel-forward as
+      // (sin(steer), 0, -cos(steer)), which is a rotation by -steer about +Y.
+      _steerQuat.setFromAxisAngle(Y_AXIS, -wheel.steer);
       // Negative: rolling forward (-Z) is a negative rotation about +X.
       _spinQuat.setFromAxisAngle(X_AXIS, -wheel.spin);
       mesh.quaternion.copy(quaternion).multiply(_steerQuat).multiply(_spinQuat);
