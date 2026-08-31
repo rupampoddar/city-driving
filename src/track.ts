@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import type RAPIER from "@dimforge/rapier3d-compat";
+import { buildStructures } from "./structures";
 
 /**
  * The Phase 0 test pad. Every feature here exists to answer one question about
@@ -12,6 +13,8 @@ import type RAPIER from "@dimforge/rapier3d-compat";
  *                               rigid bodies, so you can scatter them)
  *   ramps                     — do landings settle, or does the suspension bounce?
  *   blocks                    — does hitting something feel like an impact?
+ *   loop / wall of death      — does the body-frame suspension hold the car to
+ *                               a surface when "down" stops meaning gravity?
  *
  * It is deliberately abstract. Art direction is Phase 2's problem; committing to
  * a look now would only make it harder to hear what the handling is telling you.
@@ -53,6 +56,7 @@ export class Track {
     this.buildSpeedPosts(scene);
     this.buildRamps(scene, rapier, world);
     this.buildBlocks(scene, rapier, world);
+    buildStructures(scene, rapier, world);
     this.coneMesh = this.buildCones(scene, rapier, world);
     this.sync();
   }
