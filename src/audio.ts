@@ -26,6 +26,8 @@ export class EngineAudio {
   private master!: GainNode;
   private started = false;
   private muted = false;
+  /** Auto-pause ducking: independent of the user's mute toggle. */
+  private ducked = false;
 
   /** Must be called from a user gesture — browsers block audio otherwise. */
   start(): void {
@@ -87,10 +89,18 @@ export class EngineAudio {
     noise.start();
   }
 
+  /** Auto-pause ducks the master to zero; resumes respect the mute toggle. */
+  setDucked(ducked: boolean): void {
+    this.ducked = ducked;
+    if (this.master) {
+      this.master.gain.setTargetAtTime(this.muted || this.ducked ? 0 : 0.55, this.context!.currentTime, 0.05);
+    }
+  }
+
   toggleMute(): boolean {
     this.muted = !this.muted;
     if (this.master) {
-      this.master.gain.setTargetAtTime(this.muted ? 0 : 0.55, this.context!.currentTime, 0.02);
+      this.master.gain.setTargetAtTime(this.muted || this.ducked ? 0 : 0.55, this.context!.currentTime, 0.02);
     }
     return this.muted;
   }

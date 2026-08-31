@@ -43,6 +43,12 @@
         overflow-y: auto; overscroll-behavior: contain;
       }
       #help { bottom: 10px; right: 10px; max-width: 260px; color: var(--dim); }
+      #paused {
+        top: 10px; left: 50%; transform: translateX(-50%);
+        color: var(--warn); z-index: 5;
+      }
+      #paused b { font-weight: 600; letter-spacing: 0.06em; }
+      #paused span { color: var(--dim); }
 
       .row { display: flex; justify-content: space-between; gap: 12px; white-space: nowrap; }
       .row > span:first-child { color: var(--dim); }
@@ -101,8 +107,9 @@
       <div class="row"><span>pause / mute</span><span>P / M</span></div>
       <div class="row"><span>clear skids</span><span>K</span></div>
       <div class="row"><span>panels</span><span>H</span></div>
-      <div class="row"><span>gamepad</span><span>auto</span></div>
+      <div class="row"><span>graphics preset</span><span>G</span></div>
     </div>
+    <div id="paused" class="panel hidden"><b>PAUSED</b> <span id="paused-reason"></span> <span>— press any key or click to resume</span></div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

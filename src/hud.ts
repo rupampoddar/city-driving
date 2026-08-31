@@ -27,6 +27,7 @@ export interface FrameStats {
   cpuMs: number;
   physicsMs: number;
   renderScale: number;
+  preset: string;
   steps: number;
 }
 
@@ -46,7 +47,7 @@ export class Hud {
     private readonly otherPanels: HTMLElement[],
   ) {
     this.section(perfEl, "Performance");
-    for (const label of ["fps", "frame", "cpu", "physics", "draws", "tris", "scale", "steps"]) {
+    for (const label of ["fps", "frame", "cpu", "physics", "draws", "tris", "scale", "gfx", "steps"]) {
       this.perfRows.set(label, this.row(perfEl, label));
     }
     this.section(perfEl, "Memory");
@@ -118,6 +119,7 @@ export class Hud {
         info.render.triangles > BUDGETS.triangles,
       );
       this.set(this.perfRows, "scale", `${(stats.renderScale * 100).toFixed(0)}%`, stats.renderScale < 0.85);
+      this.set(this.perfRows, "gfx", stats.preset, false);
       this.set(this.perfRows, "steps", String(stats.steps), stats.steps > 2);
       this.set(this.perfRows, "geometries", String(info.memory.geometries), false);
       this.set(this.perfRows, "textures", String(info.memory.textures), false);
