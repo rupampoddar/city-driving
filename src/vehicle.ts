@@ -545,9 +545,16 @@ export class Vehicle {
     const limiter = rawRpm > REDLINE_RPM ? 0 : 1;
     const shifting = this.shiftTimer > SHIFT_COOLDOWN * 0.55 ? 0.15 : 1;
     const torque = t.peakTorque * torqueFactor(rpm) * Math.abs(throttle) * limiter * shifting;
+    // Engine braking: off-throttle, the drivetrain drags against motion in
+    // proportion to engine speed, so the car settles after lifting off
+    // instead of coasting to the horizon.
+    const engineBrake =
+      throttle === 0 && forwardSpeed !== 0
+        ? -Math.sign(forwardSpeed) * t.engineBrake * (rawRpm / REDLINE_RPM)
+        : 0;
     const driveForce =
-      (Math.sign(throttle) * torque * ratio * FINAL_DRIVE * DRIVETRAIN_EFFICIENCY) / WHEEL_RADIUS;
-
+      (Math.sign(throttle) * torque * ratio * FINAL_DRIVE * DRIVETRAIN_EFFICIENCY) / WHEEL_RADIUS +
+      engineBrake;
     this.telemetry.gear = gear;
     return { driveForce, rpm, gear };
   }

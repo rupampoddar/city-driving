@@ -38,6 +38,7 @@ export interface Tuning {
   brakeForce: number;
   brakeBias: number;
   handbrakeGrip: number;
+  engineBrake: number;
   tractionControl: number;
 
   // Aero
@@ -71,6 +72,7 @@ export const DEFAULT_TUNING: Tuning = {
   brakeForce: 12500,
   brakeBias: 0.62,
   handbrakeGrip: 0.34,
+  engineBrake: 1600,
   tractionControl: 0,
 
   drag: 0.42,
@@ -136,6 +138,7 @@ const SECTIONS: Section[] = [
       { key: "brakeForce", label: "brake force", min: 3000, max: 30000, step: 250, unit: "N" },
       { key: "brakeBias", label: "brake bias (front)", min: 0.3, max: 0.9, step: 0.01 },
       { key: "handbrakeGrip", label: "handbrake rear grip", min: 0.05, max: 1, step: 0.01 },
+      { key: "engineBrake", label: "engine braking", min: 0, max: 6000, step: 50, unit: "N" },
       { key: "tractionControl", label: "traction control", min: 0, max: 1, step: 0.01 },
     ],
   },
