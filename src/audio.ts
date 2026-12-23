@@ -1,13 +1,13 @@
 import { FIRST_CAR } from "./cars";
 import type { EngineVoice } from "./engine-synth";
-import engineWorkletUrl from "./engine-worklet?worker&url";
+import carWorkletUrl from "./car-worklet?worker&url";
 import type { VehicleTelemetry } from "./vehicle";
 
 /**
  * Everything you hear, made in code: no sound files at all.
  *
- * The engine runs in its own audio worklet (`engine-synth.ts`). Tyres, road and
- * wind are the same hiss put through different filters, and follow the car. One-off
+ * The engine and the tyres run in an audio worklet (`car-worklet.ts`). Road and
+ * wind are hiss put through filters, kept faint so it never sounds like static. One-off
  * sounds (crashes, horns, chimes) are built when they happen.
  */
 
@@ -26,13 +26,12 @@ export class CarAudio {
   private car: EngineVoice = FIRST_CAR.voice;
   private context: AudioContext | null = null;
   private engine: AudioWorkletNode | null = null;
+  private tyres: AudioWorkletNode | null = null;
   private master!: GainNode;
   private noise!: AudioBuffer;
   private rumble!: NoiseLayer;
   private hiss!: NoiseLayer;
   private wind!: NoiseLayer;
-  private scrub!: NoiseLayer;
-  private squeal!: NoiseLayer;
   private started = false;
   private muted = false;
   /** Auto-pause ducking: independent of the user's mute toggle. */
@@ -48,6 +47,8 @@ export class CarAudio {
   /** 0 while the revs are climbing, 1 once they have held steady for a while. */
   private settled = 0;
   private rolling = false;
+  /** Seconds the car has been skidding in a straight line. */
+  private skidding = 0;
 
   set voice(voice: EngineVoice) {
     this.car = voice;
@@ -85,19 +86,17 @@ export class CarAudio {
     this.rumble = this.layer("lowpass", 160, 0.5);
     this.hiss = this.layer("bandpass", 850, 0.5);
     this.wind = this.layer("bandpass", 420, 0.45);
-    this.scrub = this.layer("bandpass", 420, 0.7);
-    this.squeal = this.layer("bandpass", 980, 2.6);
 
-    void this.startEngine(ctx);
+    void this.startCar(ctx);
   }
 
-  private async startEngine(ctx: AudioContext): Promise<void> {
+  private async startCar(ctx: AudioContext): Promise<void> {
     // Only offered on https and localhost. Without it you still hear the rest.
     if (!ctx.audioWorklet) return;
     try {
-      await ctx.audioWorklet.addModule(engineWorkletUrl);
+      await ctx.audioWorklet.addModule(carWorkletUrl);
     } catch (error) {
-      console.warn("The engine sound could not start.", error);
+      console.warn("The engine and tyre sounds could not start.", error);
       return;
     }
     this.engine = new AudioWorkletNode(ctx, "engine", {
@@ -106,6 +105,8 @@ export class CarAudio {
       processorOptions: { voice: this.car },
     });
     this.engine.connect(this.master);
+    this.tyres = new AudioWorkletNode(ctx, "tyres", { numberOfInputs: 0, outputChannelCount: [1] });
+    this.tyres.connect(this.master);
   }
 
   /** A silent, endless hiss through one filter, ready to be turned up. */
@@ -295,18 +296,24 @@ export class CarAudio {
     // Wind comes and goes a little, or it turns into plain static.
     const gust = 1 + 0.18 * Math.sin(now * 0.9) + 0.12 * Math.sin(now * 2.3 + 1);
     this.set(this.rumble, pace * 0.3 * grounded, 110 + pace * 130);
-    this.set(this.hiss, pace * pace * 0.05 * grounded, 650 + pace * 450);
-    this.set(this.wind, pace * pace * 0.13 * gust, 300 + pace * 420 * gust);
+    this.set(this.hiss, pace * pace * 0.018 * grounded, 600 + pace * 300);
+    this.set(this.wind, pace * pace * 0.075 * gust, 240 + pace * 260 * gust);
 
-    const slide = Math.min(1, Math.max(0, (telemetry.slip - 0.3) / 0.5)) * Math.min(1, speed / 6);
-    const waver = 1 + 0.05 * Math.sin(now * 17) + 0.04 * Math.sin(now * 29);
-    this.set(this.scrub, slide * 0.3, 340 + slide * 160);
-    this.set(this.squeal, slide * slide * 0.2, (820 + slide * 240) * waver);
+    const slip = Math.min(1, Math.max(0, (telemetry.slip - 0.3) / 0.5)) * Math.min(1, speed / 6);
+    const sideways = Math.min(1, Math.abs(telemetry.sideslip) / 0.3);
+    // The brake key is all or nothing, so every ordinary stop skids a little. Let
+    // that chirp and fade; only a car going sideways gets the full squeal.
+    this.skidding = slip > 0.1 ? this.skidding + dt : 0;
+    const chirp = 0.18 + 0.27 * Math.exp(-this.skidding / 0.25);
+    if (this.tyres) {
+      this.tyres.parameters.get("slide")!.value = slip * Math.max(chirp, sideways);
+      this.tyres.parameters.get("pace")!.value = pace;
+    }
 
     if (speed > 3) this.rolling = true;
     else if (this.rolling && speed < 0.4) {
       this.rolling = false;
-      if (this.car.airBrakes) this.noiseBurst("bandpass", 2400, 0.2, 0.55);
+      if (this.car.airBrakes) this.noiseBurst("bandpass", 1900, 0.09, 0.35);
     }
   }
 

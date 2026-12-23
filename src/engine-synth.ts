@@ -189,7 +189,7 @@ export class EngineSynth {
     this.body.peak(voice.body[0], 0.8, voice.body[1]);
     this.rumble.highpass(32, 0.7);
     this.intake.bandpass(voice.intakeHz, 0.9);
-    this.rattle.bandpass(1500, 0.8);
+    this.rattle.bandpass(950, 2.5);
   }
 
   /** Fills `out`. `gauge` is the physics' revs, `load` how hard the engine works, 0 to 1. */
@@ -303,7 +303,7 @@ export const VOICES = {
   /** A slow, clattering diesel with air brakes. */
   bus: {
     idle: 560, redline: 2300, firing: even(6), puff: 0.0062, pipes: [0.021, 0.021], ring: 0.5,
-    silencer: 1000, openAir: 520, body: [90, 7], intake: 0.55, intakeHz: 420, knock: 0.3, uneven: 0.2, pops: 0, gain: 0.75, level: 0.95, airBrakes: true, horn: 0.6,
+    silencer: 1000, openAir: 520, body: [90, 7], intake: 0.55, intakeHz: 420, knock: 0.24, uneven: 0.2, pops: 0, gain: 0.75, level: 0.95, airBrakes: true, horn: 0.6,
   },
   /** One small cylinder doing its best. Fires every turn, not every other. */
   sofa: {
