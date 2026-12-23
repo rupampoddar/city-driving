@@ -8,6 +8,7 @@ import {
   buildSofa,
   type CarModel,
 } from "./car-models";
+import { VOICES, type EngineVoice } from "./engine-synth";
 
 /**
  * Every car you can drive: its size, gearbox, handling, looks and voice.
@@ -55,14 +56,6 @@ export interface CameraRig {
   look: number;
   /** Driver's-eye camera, as body-space [y, z]. */
   hood: readonly [number, number];
-}
-
-export interface EngineVoice {
-  cylinders: number;
-  /** Below 1 is a big slow engine, above 1 a small busy one. */
-  pitch: number;
-  level: number;
-  horn: number;
 }
 
 export interface CarSpec {
@@ -113,7 +106,7 @@ const HATCHBACK: CarSpec = {
   },
   tuning: DEFAULT_TUNING,
   camera: { distance: 7.2, height: 2.75, look: 1.1, hood: [0.74, -0.4] },
-  voice: { cylinders: 4, pitch: 1, level: 1, horn: 1 },
+  voice: VOICES.hatchback,
   shadow: [2.9, 5.2],
   build: buildHatchback,
 };
@@ -169,7 +162,7 @@ const MUSCLE: CarSpec = {
     downforce: 0.9,
   },
   camera: { distance: 7.7, height: 2.75, look: 1.05, hood: [0.72, -0.3] },
-  voice: { cylinders: 8, pitch: 0.62, level: 1.2, horn: 0.86 },
+  voice: VOICES.muscle,
   shadow: [3.1, 5.9],
   build: buildMuscleCar,
 };
@@ -224,7 +217,7 @@ const OFF_ROADER: CarSpec = {
     downforce: 0.7,
   },
   camera: { distance: 7.9, height: 3.2, look: 1.35, hood: [1.02, -0.2] },
-  voice: { cylinders: 6, pitch: 0.7, level: 1.05, horn: 0.92 },
+  voice: VOICES.offroader,
   shadow: [3.2, 5.4],
   build: buildOffRoader,
 };
@@ -279,7 +272,7 @@ const BUS: CarSpec = {
     downforce: 0,
   },
   camera: { distance: 14.5, height: 5.4, look: 2, hood: [1.1, -5.35] },
-  voice: { cylinders: 6, pitch: 0.42, level: 1.25, horn: 0.6 },
+  voice: VOICES.bus,
   shadow: [4, 12.4],
   build: buildBus,
 };
@@ -333,7 +326,7 @@ const SOFA: CarSpec = {
     downforce: 0.3,
   },
   camera: { distance: 5.6, height: 2.35, look: 0.95, hood: [0.98, 0.25] },
-  voice: { cylinders: 2, pitch: 1.05, level: 0.85, horn: 1.7 },
+  voice: VOICES.sofa,
   shadow: [2.7, 3.7],
   build: buildSofa,
 };

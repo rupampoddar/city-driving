@@ -1,36 +1,59 @@
-import { FIRST_CAR, type EngineVoice } from "./cars";
+import { FIRST_CAR } from "./cars";
+import type { EngineVoice } from "./engine-synth";
+import engineWorkletUrl from "./engine-worklet?worker&url";
 import type { VehicleTelemetry } from "./vehicle";
 
 /**
- * Synthesised engine and tyre noise — no audio assets at all.
+ * Everything you hear, made in code: no sound files at all.
  *
- * Phase 0 does not need a recorded engine; it needs *feedback*. Pitch tracking
- * rpm tells you instantly whether the gearing is sensible, and the screech layer
- * tells you when a tyre has let go without having to watch the telemetry. Real
- * sampled audio is a Phase 5 job.
- *
- * Two detuned saws plus a sub, through a lowpass whose cutoff opens with load,
- * is roughly the cheapest thing that reads as an engine.
+ * The engine runs in its own audio worklet (`engine-synth.ts`). Tyres, road and
+ * wind are the same hiss put through different filters, and follow the car. One-off
+ * sounds (crashes, horns, chimes) are built when they happen.
  */
 
-export class EngineAudio {
-  voice: EngineVoice = FIRST_CAR.voice;
+const MASTER_LEVEL = 0.55;
+/** Seconds the engine backs off for while a gear goes in. */
+const SHIFT_DIP = 0.13;
+/** Scraping along a wall is a collision every step; it must not be a crash every step. */
+const CRASH_GAP = 0.11;
 
-  private lastClatter = 0;
+interface NoiseLayer {
+  filter: BiquadFilterNode;
+  gain: GainNode;
+}
+
+export class CarAudio {
+  private car: EngineVoice = FIRST_CAR.voice;
   private context: AudioContext | null = null;
-  private saw!: OscillatorNode;
-  private sawDetune!: OscillatorNode;
-  private sub!: OscillatorNode;
-  private filter!: BiquadFilterNode;
-  private engineGain!: GainNode;
-  private screechGain!: GainNode;
-  private screechFilter!: BiquadFilterNode;
+  private engine: AudioWorkletNode | null = null;
   private master!: GainNode;
   private noise!: AudioBuffer;
+  private rumble!: NoiseLayer;
+  private hiss!: NoiseLayer;
+  private wind!: NoiseLayer;
+  private scrub!: NoiseLayer;
+  private squeal!: NoiseLayer;
   private started = false;
   private muted = false;
   /** Auto-pause ducking: independent of the user's mute toggle. */
   private ducked = false;
+
+  private lastClatter = 0;
+  private lastCrash = 0;
+  private lastCrashLevel = 0;
+  private lastUpdate = 0;
+  private lastRpm = 0;
+  private lastGear = 1;
+  private shiftUntil = 0;
+  /** 0 while the revs are climbing, 1 once they have held steady for a while. */
+  private settled = 0;
+  private rolling = false;
+
+  set voice(voice: EngineVoice) {
+    this.car = voice;
+    this.rolling = false;
+    this.engine?.port.postMessage(voice);
+  }
 
   /** Must be called from a user gesture — browsers block audio otherwise. */
   start(): void {
@@ -42,73 +65,91 @@ export class EngineAudio {
     const ctx = new Ctor();
     this.context = ctx;
 
+    // Catches the moments when a crash, a horn and full throttle land together.
+    const limiter = ctx.createDynamicsCompressor();
+    limiter.threshold.value = -9;
+    limiter.knee.value = 6;
+    limiter.ratio.value = 8;
+    limiter.attack.value = 0.003;
+    limiter.release.value = 0.18;
+    limiter.connect(ctx.destination);
+
     this.master = ctx.createGain();
-    this.master.gain.value = 0.55;
-    this.master.connect(ctx.destination);
+    this.master.gain.value = this.muted || this.ducked ? 0 : MASTER_LEVEL;
+    this.master.connect(limiter);
 
-    this.filter = ctx.createBiquadFilter();
-    this.filter.type = "lowpass";
-    this.filter.frequency.value = 900;
-    this.filter.Q.value = 3;
-
-    this.engineGain = ctx.createGain();
-    this.engineGain.gain.value = 0;
-    this.filter.connect(this.engineGain).connect(this.master);
-
-    this.saw = ctx.createOscillator();
-    this.saw.type = "sawtooth";
-    this.sawDetune = ctx.createOscillator();
-    this.sawDetune.type = "sawtooth";
-    this.sawDetune.detune.value = 14;
-    this.sub = ctx.createOscillator();
-    this.sub.type = "square";
-
-    const subGain = ctx.createGain();
-    subGain.gain.value = 0.4;
-    this.sub.connect(subGain).connect(this.filter);
-    this.saw.connect(this.filter);
-    this.sawDetune.connect(this.filter);
-
-    this.saw.start();
-    this.sawDetune.start();
-    this.sub.start();
-
-    // Tyre screech: filtered white noise from a looping buffer.
-    const noiseBuffer = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
-    const channel = noiseBuffer.getChannelData(0);
+    this.noise = ctx.createBuffer(1, ctx.sampleRate * 4, ctx.sampleRate);
+    const channel = this.noise.getChannelData(0);
     for (let i = 0; i < channel.length; i++) channel[i] = Math.random() * 2 - 1;
-    this.noise = noiseBuffer;
-    const noise = ctx.createBufferSource();
-    noise.buffer = noiseBuffer;
-    noise.loop = true;
 
-    this.screechFilter = ctx.createBiquadFilter();
-    this.screechFilter.type = "bandpass";
-    this.screechFilter.frequency.value = 1800;
-    this.screechFilter.Q.value = 5.5;
+    this.rumble = this.layer("lowpass", 160, 0.5);
+    this.hiss = this.layer("bandpass", 850, 0.5);
+    this.wind = this.layer("bandpass", 420, 0.45);
+    this.scrub = this.layer("bandpass", 420, 0.7);
+    this.squeal = this.layer("bandpass", 980, 2.6);
 
-    this.screechGain = ctx.createGain();
-    this.screechGain.gain.value = 0;
-    noise.connect(this.screechFilter).connect(this.screechGain).connect(this.master);
-    noise.start();
+    void this.startEngine(ctx);
   }
 
-  /** A crunch for impacts: a low thump under a burst of filtered noise. */
+  private async startEngine(ctx: AudioContext): Promise<void> {
+    // Only offered on https and localhost. Without it you still hear the rest.
+    if (!ctx.audioWorklet) return;
+    try {
+      await ctx.audioWorklet.addModule(engineWorkletUrl);
+    } catch (error) {
+      console.warn("The engine sound could not start.", error);
+      return;
+    }
+    this.engine = new AudioWorkletNode(ctx, "engine", {
+      numberOfInputs: 0,
+      outputChannelCount: [1],
+      processorOptions: { voice: this.car },
+    });
+    this.engine.connect(this.master);
+  }
+
+  /** A silent, endless hiss through one filter, ready to be turned up. */
+  private layer(type: BiquadFilterType, frequency: number, q: number): NoiseLayer {
+    const ctx = this.context!;
+    const source = ctx.createBufferSource();
+    source.buffer = this.noise;
+    source.loop = true;
+    const filter = ctx.createBiquadFilter();
+    filter.type = type;
+    filter.frequency.value = frequency;
+    filter.Q.value = q;
+    const gain = ctx.createGain();
+    gain.gain.value = 0;
+    source.connect(filter).connect(gain).connect(this.master);
+    // Each layer starts somewhere else in the loop, so they don't move together.
+    source.start(0, Math.random() * 4);
+    return { filter, gain };
+  }
+
+  /** A crash: a thud, a crunch, and bent metal ringing. Hard ones shed glass. */
   crash(strength: number): void {
     const ctx = this.context;
     if (!ctx || ctx.state !== "running") return;
     const now = ctx.currentTime;
     const level = Math.min(1, strength);
-    const thump = ctx.createOscillator();
-    const thumpGain = ctx.createGain();
-    thump.frequency.setValueAtTime(120, now);
-    thump.frequency.exponentialRampToValueAtTime(38, now + 0.18);
-    thumpGain.gain.setValueAtTime(0.7 * level, now);
-    thumpGain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
-    thump.connect(thumpGain).connect(this.master);
-    thump.start(now);
-    thump.stop(now + 0.26);
-    this.noiseBurst(1400 + level * 1200, 0.45 * level, 0.12 + level * 0.25);
+    if (now - this.lastCrash < CRASH_GAP && level < this.lastCrashLevel * 1.5) return;
+    this.lastCrash = now;
+    this.lastCrashLevel = level;
+
+    this.ring(95 + Math.random() * 20, 42, 0.75 * level, 0.2 + level * 0.1);
+    this.noiseBurst("lowpass", 500 + level * 900, 0.8 * level, 0.1 + level * 0.16);
+    this.noiseBurst("bandpass", 1500 + Math.random() * 500, 0.22 * level, 0.07 + level * 0.12);
+    // Panels ring at pitches that don't belong together, which is what says metal.
+    for (const pitch of [213, 347, 571, 892]) {
+      const hz = pitch * (0.9 + Math.random() * 0.2);
+      this.ring(hz, hz * 0.97, (0.09 * level * 213) / pitch + 0.02 * level, 0.1 + Math.random() * 0.16);
+    }
+    if (level > 0.55) {
+      for (let i = 0; i < 7; i++) {
+        const hz = 2300 + Math.random() * 2600;
+        this.ring(hz, hz, 0.018 * level, 0.05 + Math.random() * 0.07, 0.05 + Math.random() * 0.4);
+      }
+    }
   }
 
   /** Light clatter for a prop going over. A row of them is a rattle, not a roar. */
@@ -116,28 +157,48 @@ export class EngineAudio {
     const now = this.context?.currentTime ?? 0;
     if (now - this.lastClatter < 0.07) return;
     this.lastClatter = now;
-    this.noiseBurst(2600, 0.16, 0.09);
+    this.noiseBurst("bandpass", 1500, 0.16, 0.07);
+    const hz = 420 + Math.random() * 380;
+    this.ring(hz, hz * 0.94, 0.09, 0.09);
+    this.ring(hz * 1.63, hz * 1.6, 0.05, 0.07, 0.05);
   }
 
   splash(): void {
-    this.noiseBurst(700, 0.7, 0.9);
+    this.noiseBurst("bandpass", 700, 0.7, 0.9);
   }
 
-  private noiseBurst(frequency: number, level: number, seconds: number): void {
+  private noiseBurst(type: BiquadFilterType, frequency: number, level: number, seconds: number): void {
     const ctx = this.context;
     if (!ctx || ctx.state !== "running") return;
     const now = ctx.currentTime;
     const source = ctx.createBufferSource();
     source.buffer = this.noise;
     const filter = ctx.createBiquadFilter();
-    filter.type = "bandpass";
+    filter.type = type;
     filter.frequency.value = frequency;
     filter.Q.value = 0.8;
     const gain = ctx.createGain();
     gain.gain.setValueAtTime(level, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + seconds);
     source.connect(filter).connect(gain).connect(this.master);
-    source.start(now, Math.random() * 1.2, seconds + 0.05);
+    source.start(now, Math.random() * 2.5, seconds + 0.05);
+  }
+
+  /** One struck note that dies away, sliding from one pitch to another. */
+  private ring(from: number, to: number, level: number, seconds: number, wait = 0): void {
+    const ctx = this.context;
+    if (!ctx || ctx.state !== "running" || level < 0.002) return;
+    const at = ctx.currentTime + wait;
+    const osc = ctx.createOscillator();
+    osc.frequency.setValueAtTime(from, at);
+    osc.frequency.exponentialRampToValueAtTime(to, at + seconds);
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0, at);
+    gain.gain.linearRampToValueAtTime(level, at + 0.002);
+    gain.gain.exponentialRampToValueAtTime(0.001, at + seconds);
+    osc.connect(gain).connect(this.master);
+    osc.start(at);
+    osc.stop(at + seconds + 0.02);
   }
 
   /** Two-tone car horn. `pitch` separates yours from everyone else's. */
@@ -152,7 +213,7 @@ export class EngineAudio {
     gain.gain.linearRampToValueAtTime(0, now + seconds);
     const filter = ctx.createBiquadFilter();
     filter.type = "lowpass";
-    filter.frequency.value = 2200;
+    filter.frequency.value = 1500;
     filter.connect(gain).connect(this.master);
     for (const f of [392, 494]) {
       const osc = ctx.createOscillator();
@@ -187,14 +248,14 @@ export class EngineAudio {
   setDucked(ducked: boolean): void {
     this.ducked = ducked;
     if (this.master) {
-      this.master.gain.setTargetAtTime(this.muted || this.ducked ? 0 : 0.55, this.context!.currentTime, 0.05);
+      this.master.gain.setTargetAtTime(this.muted || this.ducked ? 0 : MASTER_LEVEL, this.context!.currentTime, 0.05);
     }
   }
 
   toggleMute(): boolean {
     this.muted = !this.muted;
     if (this.master) {
-      this.master.gain.setTargetAtTime(this.muted || this.ducked ? 0 : 0.55, this.context!.currentTime, 0.02);
+      this.master.gain.setTargetAtTime(this.muted || this.ducked ? 0 : MASTER_LEVEL, this.context!.currentTime, 0.02);
     }
     return this.muted;
   }
@@ -202,24 +263,56 @@ export class EngineAudio {
   update(telemetry: VehicleTelemetry): void {
     const ctx = this.context;
     if (!ctx || ctx.state !== "running") return;
-
     const now = ctx.currentTime;
-    // Firing frequency of a four-stroke: rpm/60 × cylinders/2.
-    const fundamental = (telemetry.rpm / 60) * (this.voice.cylinders / 2) * this.voice.pitch;
-    this.saw.frequency.setTargetAtTime(fundamental, now, 0.02);
-    this.sawDetune.frequency.setTargetAtTime(fundamental * 1.005, now, 0.02);
-    this.sub.frequency.setTargetAtTime(fundamental * 0.5, now, 0.03);
+    const dt = Math.min(0.1, now - this.lastUpdate);
+    this.lastUpdate = now;
+    if (dt <= 0) return;
 
-    // Under load the engine is brighter and louder; off-throttle it goes soft.
-    const load = Math.min(1, telemetry.throttle * 0.85 + 0.15);
-    const rpmFactor = Math.min(1, telemetry.rpm / 7200);
-    this.filter.frequency.setTargetAtTime(500 + load * 2600 + rpmFactor * 1800, now, 0.05);
-    this.engineGain.gain.setTargetAtTime((0.06 + load * 0.16) * this.voice.level, now, 0.04);
+    const { rpm, gear, speed } = telemetry;
+    const throttle = Math.min(1, Math.abs(telemetry.throttle));
 
-    const screech = telemetry.slip > 0.3 ? Math.min(1, (telemetry.slip - 0.3) / 0.5) : 0;
-    // Screeching only makes sense while actually moving.
-    const moving = Math.min(1, telemetry.speed / 6);
-    this.screechGain.gain.setTargetAtTime(screech * moving * 0.14, now, 0.05);
-    this.screechFilter.frequency.setTargetAtTime(1500 + screech * 900, now, 0.08);
+    if (gear !== this.lastGear) {
+      if (speed > 2) this.shiftUntil = now + SHIFT_DIP;
+      this.lastGear = gear;
+    }
+    // Holding one speed with your foot down is tiring to listen to, so the engine
+    // relaxes a little until the revs move again.
+    const steady = Math.abs(rpm - this.lastRpm) / dt < 220 && rpm > 1500;
+    this.lastRpm = rpm;
+    this.settled += ((steady ? 1 : 0) - this.settled) * (1 - Math.exp(-dt / (steady ? 2.5 : 0.35)));
+
+    const engine = this.engine;
+    if (engine) {
+      // The physics has no clutch. Slipping one is what pulling away sounds like.
+      const pullingAway = gear === 1 || gear === -1 ? 900 + throttle * 1300 : 0;
+      const load = now < this.shiftUntil ? 0.05 : throttle * (1 - 0.4 * this.settled);
+      engine.parameters.get("revs")!.value = Math.max(rpm, pullingAway);
+      engine.parameters.get("load")!.value = load;
+    }
+
+    const grounded = telemetry.wheelsOnGround / 4;
+    const pace = Math.min(1, speed / 42);
+    // Wind comes and goes a little, or it turns into plain static.
+    const gust = 1 + 0.18 * Math.sin(now * 0.9) + 0.12 * Math.sin(now * 2.3 + 1);
+    this.set(this.rumble, pace * 0.3 * grounded, 110 + pace * 130);
+    this.set(this.hiss, pace * pace * 0.05 * grounded, 650 + pace * 450);
+    this.set(this.wind, pace * pace * 0.13 * gust, 300 + pace * 420 * gust);
+
+    const slide = Math.min(1, Math.max(0, (telemetry.slip - 0.3) / 0.5)) * Math.min(1, speed / 6);
+    const waver = 1 + 0.05 * Math.sin(now * 17) + 0.04 * Math.sin(now * 29);
+    this.set(this.scrub, slide * 0.3, 340 + slide * 160);
+    this.set(this.squeal, slide * slide * 0.2, (820 + slide * 240) * waver);
+
+    if (speed > 3) this.rolling = true;
+    else if (this.rolling && speed < 0.4) {
+      this.rolling = false;
+      if (this.car.airBrakes) this.noiseBurst("bandpass", 2400, 0.2, 0.55);
+    }
+  }
+
+  private set(layer: NoiseLayer, level: number, frequency: number): void {
+    const now = this.context!.currentTime;
+    layer.gain.gain.setTargetAtTime(level, now, 0.06);
+    layer.filter.frequency.setTargetAtTime(frequency, now, 0.08);
   }
 }

@@ -14,7 +14,7 @@ import { CARS, FIRST_CAR, type CarId, type CarSpec } from "./cars";
 import { HiddenCars, clearOfHidingSpots } from "./hidden-cars";
 import { SkidMarks } from "./skidmarks";
 import { ChaseCamera } from "./chase-camera";
-import { EngineAudio } from "./audio";
+import { CarAudio } from "./audio";
 import { Hud, type FrameStats } from "./hud";
 import { Input, type InputState } from "./input";
 import { buildTuningPanel, loadTuning, type Tuning } from "./tuning";
@@ -119,7 +119,7 @@ async function boot(): Promise<void> {
 
   const chase = new ChaseCamera(innerWidth / innerHeight);
   const input = new Input();
-  const audio = new EngineAudio();
+  const audio = new CarAudio();
   const ui = new GameUi();
   const map = new CityMap(ui.mini, ui.full, city.footprints, city.lawns);
 
@@ -431,7 +431,7 @@ async function boot(): Promise<void> {
     const { makeAutopilot } = await import("./dev/autopilot");
     const { makeHandlingProbe } = await import("./dev/handling");
     const game = {
-      vehicle, city, props, traffic, races, world, scene, chase, ui, hiddenCars, putCar, startRace, switchCar,
+      vehicle, city, props, traffic, races, world, scene, chase, ui, audio, hiddenCars, putCar, startRace, switchCar,
       get tuning() {
         return tuningFor(vehicle.spec);
       },
