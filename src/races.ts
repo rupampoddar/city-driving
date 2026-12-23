@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { AVENUES, BRIDGES, CROSS_STREETS } from "./city/layout";
 import { CLIMB, LOOKOUT } from "./city/hill";
+import { FIRST_CAR, type CarSpec } from "./cars";
 
 /**
  * Races are places. Each one is a beacon somewhere in the city; pull up, press a
@@ -109,6 +110,9 @@ export class Races {
   onCheckpoint: (left: number) => void = () => {};
   onFinish: (result: RaceResult, samples: Float32Array) => void = () => {};
 
+  /** What you are driving. Best times are kept for each car. */
+  car: CarSpec = FIRST_CAR;
+
   private readonly best: Record<string, number> = loadBest();
   private readonly startBeacons: Beacon[] = [];
   private readonly gates: Beacon[] = [];
@@ -131,7 +135,11 @@ export class Races {
   }
 
   bestFor(race: RaceDef): number | null {
-    return this.best[race.id] ?? null;
+    return this.best[this.bestId(race)] ?? null;
+  }
+
+  private bestId(race: RaceDef): string {
+    return this.car === FIRST_CAR ? race.id : `${race.id}.${this.car.id}`;
   }
 
   begin(race: RaceDef): void {
@@ -221,7 +229,7 @@ export class Races {
     const previousBest = this.bestFor(race);
     const isBest = previousBest === null || this.seconds < previousBest;
     if (isBest) {
-      this.best[race.id] = this.seconds;
+      this.best[this.bestId(race)] = this.seconds;
       try {
         localStorage.setItem(BEST_KEY, JSON.stringify(this.best));
       } catch {

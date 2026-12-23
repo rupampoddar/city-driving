@@ -88,6 +88,7 @@
         position: absolute; left: 50%; top: 18px; transform: translateX(-50%);
         width: min(430px, calc(100vw - 40px)); padding: 16px 20px 17px; border-top: 4px solid var(--race);
       }
+      #prompt.car { border-top-color: var(--gate); }
       #prompt h2, #result h2 { margin: 0; font-size: 22px; font-weight: 720; }
       #prompt p { margin: 4px 0 13px; color: var(--dim); }
       #prompt .foot { display: flex; justify-content: space-between; gap: 16px; font-weight: 600; }
@@ -127,14 +128,19 @@
 
       /* ---- Map ----------------------------------------------------------- */
       #map-panel {
-        position: fixed; inset: 0; z-index: 4; display: grid; place-content: center;
-        background: rgba(18, 23, 27, 0.82);
+        position: fixed; inset: 0; z-index: 4; display: grid; place-content: safe center;
+        overflow-y: auto; background: rgba(18, 23, 27, 0.9);
       }
       #map-panel .sheet { display: flex; gap: 34px; align-items: center; padding: 20px; }
       #fullmap { width: min(640px, 84vh, 56vw); height: auto; aspect-ratio: 1; border-radius: 12px; border: 3px solid rgba(243, 244, 241, 0.92); }
-      #map-panel h2 { margin: 0 0 12px; font-size: 24px; font-weight: 720; }
-      #map-panel dl { margin: 0; display: grid; grid-template-columns: auto auto; gap: 9px 20px; align-items: baseline; }
-      #map-panel dt { color: var(--dim); }
+      #map-panel h2 { margin: 0 0 9px; font-size: 21px; font-weight: 720; }
+      #map-panel .side { width: 350px; font-size: 14px; }
+      #map-panel ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+      #owned li { display: grid; grid-template-columns: 92px 1fr; gap: 14px; color: var(--dim); }
+      #owned b { color: var(--text); font-weight: 650; white-space: nowrap; }
+      #map-panel #hints { margin: 8px 0 16px; font-weight: 600; color: #ffd488; }
+      #map-panel dl { margin: 0; display: grid; grid-template-columns: auto auto; gap: 5px 20px; align-items: baseline; }
+      #map-panel dt { color: var(--dim); white-space: nowrap; }
       #map-panel dd { margin: 0; white-space: nowrap; }
 
       #paused {
@@ -153,7 +159,11 @@
         #race-arrow { width: 36px; height: 36px; }
         #count { font-size: 120px; }
       }
-      @media (max-width: 760px) { #map-panel .sheet { flex-direction: column; } #fullmap { width: 80vw; } }
+      @media (max-width: 760px) {
+        #map-panel .sheet { flex-direction: column; }
+        #fullmap { width: 80vw; }
+        #map-panel .side { width: min(350px, 88vw); }
+      }
       @media (prefers-reduced-motion: reduce) { #count.pop { animation: none; } #toast { transition: opacity 0.2s; } }
 
       /* ---- Developer panels (F1) ----------------------------------------- */
@@ -205,7 +215,7 @@
       <section id="prompt" class="card" hidden>
         <h2 id="prompt-name"></h2>
         <p id="prompt-blurb"></p>
-        <div class="foot"><span><kbd>E</kbd> Race</span><span id="prompt-best"></span></div>
+        <div class="foot"><span><kbd>E</kbd> <span id="prompt-action">Race</span></span><span id="prompt-best"></span></div>
       </section>
       <div id="race-bar" class="card" hidden>
         <div><div id="race-time"></div><div id="race-aim"></div></div>
@@ -228,7 +238,10 @@
     <div id="map-panel" hidden>
       <div class="sheet">
         <canvas id="fullmap" role="img" aria-label="City map with race locations"></canvas>
-        <div>
+        <div class="side">
+          <h2>Cars</h2>
+          <ul id="owned"></ul>
+          <ul id="hints"></ul>
           <h2>Controls</h2>
           <dl>
             <dt>Drive and steer</dt><dd><kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> or arrows</dd>
@@ -236,6 +249,8 @@
             <dt>Horn</dt><dd><kbd>H</kbd></dd>
             <dt>Back on the road</dt><dd><kbd>R</kbd></dd>
             <dt>Start a race</dt><dd><kbd>E</kbd> at a start point</dd>
+            <dt>Take a hidden car</dt><dd><kbd>E</kbd> beside it</dd>
+            <dt>Switch cars</dt><dd><kbd>V</kbd></dd>
             <dt>Leave a race</dt><dd><kbd>Esc</kbd></dd>
             <dt>Camera</dt><dd><kbd>C</kbd></dd>
             <dt>Graphics quality</dt><dd><kbd>G</kbd></dd>

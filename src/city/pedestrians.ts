@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
+import { FIRST_CAR } from "../cars";
 import { BLOCKS, KERB_HEIGHT, clamp, makeRandom, type Block } from "./layout";
 
 /**
@@ -40,6 +41,9 @@ const _color = new THREE.Color();
 const CLOTHES = [0xc4473a, 0x2e5f8a, 0xe0b04a, 0x4d7a57, 0xe8e2d5, 0x6b4a78, 0x2c3036, 0xd77f52];
 
 export class Pedestrians {
+  /** Half-width and half-length of what they have to get out of the way of. */
+  reach = FIRST_CAR.shape.reach;
+
   private readonly walkers: Walker[] = [];
   private readonly mesh: THREE.InstancedMesh;
   private readonly random = makeRandom(4242);
@@ -74,6 +78,7 @@ export class Pedestrians {
     const speed = Math.hypot(velocity.x, velocity.z);
     const vx = speed > 0.1 ? velocity.x / speed : 0;
     const vz = speed > 0.1 ? velocity.z / speed : 0;
+    const [halfWidth, halfLength] = this.reach;
 
     this.walkers.forEach((w, i) => {
       if (Math.hypot(w.x - player.x, w.z - player.z) > NEAR) this.relocate(w, player);
@@ -93,8 +98,8 @@ export class Pedestrians {
         const dz = w.z - player.z;
         const ahead = dx * vx + dz * vz;
         const side = dx * -vz + dz * vx;
-        const reach = speed * (horn ? 1.4 : 0.75) + 3;
-        if (ahead > -1 && ahead < reach && Math.abs(side) < 2.3) {
+        const reach = speed * (horn ? 1.4 : 0.75) + 0.9 + halfLength;
+        if (ahead > 1.1 - halfLength && ahead < reach && Math.abs(side) < 1.4 + halfWidth) {
           const away = side >= 0 ? 1 : -1;
           w.dive = 0;
           w.diveX = -vz * away;

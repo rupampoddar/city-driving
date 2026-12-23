@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { FIRST_CAR, type CameraRig } from "./cars";
 import type { VehicleTelemetry } from "./vehicle";
 
 /**
@@ -15,8 +16,6 @@ import type { VehicleTelemetry } from "./vehicle";
 export type CameraMode = "chase" | "hood" | "side";
 const MODES: CameraMode[] = ["chase", "hood", "side"];
 
-const CHASE_DISTANCE = 7.2;
-const CHASE_HEIGHT = 2.75;
 const BASE_FOV = 62;
 const MAX_FOV = 78;
 
@@ -30,6 +29,8 @@ const _pivot = new THREE.Vector3();
 export class ChaseCamera {
   readonly camera: THREE.PerspectiveCamera;
   mode: CameraMode = "chase";
+  /** Where to sit for the car being driven: a bus needs more room than a sofa. */
+  rig: CameraRig = FIRST_CAR.camera;
 
   /** Returns how much of the way from the car to the camera is unobstructed, 0..1. */
   sightline: (from: THREE.Vector3, to: THREE.Vector3) => number = () => 1;
@@ -71,7 +72,7 @@ export class ChaseCamera {
     // Three.js cameras already look down -Z, which is also the car's forward, so
     // bolting the camera to the chassis rotation just works.
     if (this.mode === "hood") {
-      _offset.set(0, 0.74, -0.4).applyQuaternion(quaternion);
+      _offset.set(0, ...this.rig.hood).applyQuaternion(quaternion);
       this.camera.position.copy(position).add(_offset);
       this.camera.quaternion.copy(quaternion);
       this.setSpeedFov(telemetry.speed);
@@ -85,7 +86,8 @@ export class ChaseCamera {
     // tuning suspension. Follows heading only — rolling the camera with the car
     // would hide the very thing it exists to show.
     if (this.mode === "side") {
-      _offset.set(Math.cos(headingYaw) * 9.5, 3.4, Math.sin(headingYaw) * 9.5);
+      const away = this.rig.distance + 2.3;
+      _offset.set(Math.cos(headingYaw) * away, this.rig.height + 0.65, Math.sin(headingYaw) * away);
       this.camera.position.copy(position).add(_offset);
       this.camera.lookAt(_lookAt.copy(position).setY(position.y + 0.5));
       this.setSpeedFov(0);
@@ -104,8 +106,8 @@ export class ChaseCamera {
       this.smoothedTarget.copy(position);
       this.eased
         .copy(position)
-        .add(_offset.set(-Math.sin(targetYaw), 0, Math.cos(targetYaw)).multiplyScalar(CHASE_DISTANCE))
-        .setY(position.y + CHASE_HEIGHT);
+        .add(_offset.set(-Math.sin(targetYaw), 0, Math.cos(targetYaw)).multiplyScalar(this.rig.distance))
+        .setY(position.y + this.rig.height);
       this.initialised = true;
     } else {
       // Faster = tighter, so the camera does not lag behind at speed.
@@ -115,8 +117,8 @@ export class ChaseCamera {
 
     // Pull back and rise slightly with speed; both read as acceleration.
     const speedFactor = clamp01(telemetry.speed / 60);
-    const distance = CHASE_DISTANCE + speedFactor * 1.6;
-    const height = CHASE_HEIGHT + speedFactor * 0.5;
+    const distance = this.rig.distance + speedFactor * 1.6;
+    const height = this.rig.height + speedFactor * 0.5;
 
     _offset.set(-Math.sin(this.yaw) * distance, height, Math.cos(this.yaw) * distance);
     _desired.copy(position).add(_offset);
@@ -126,12 +128,12 @@ export class ChaseCamera {
     this.camera.position.copy(this.eased);
 
     // Look slightly ahead of the car so corner entry is visible before it arrives.
-    _lookAt.copy(this.smoothedTarget).setY(this.smoothedTarget.y + 1.1);
+    _lookAt.copy(this.smoothedTarget).setY(this.smoothedTarget.y + this.rig.look);
     _lookAt.addScaledVector(_flatVelocity, 0.12);
 
     // Buildings: pull in along the line of sight, without disturbing the
     // smoothed position the camera eases back out to.
-    _pivot.copy(position).setY(position.y + 1.2);
+    _pivot.copy(position).setY(position.y + this.rig.look + 0.1);
     const clear = this.sightline(_pivot, this.eased);
     if (clear < 1) this.camera.position.lerpVectors(_pivot, this.eased, Math.max(clear, 0.18));
 

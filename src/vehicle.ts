@@ -2,6 +2,7 @@ import * as THREE from "three";
 import type RAPIER from "@dimforge/rapier3d-compat";
 import type { Tuning } from "./tuning";
 import type { InputState } from "./input";
+import { restingDroop, standingHeight, type CarSpec } from "./cars";
 
 /**
  * Raycast vehicle.
@@ -22,27 +23,8 @@ import type { InputState } from "./input";
  * Convention: the car's forward axis is -Z, matching three.js.
  */
 
-export const WHEEL_RADIUS = 0.34;
-export const WHEEL_WIDTH = 0.24;
-// Slightly narrower than the track, so the wheels are the outermost thing on the
-// car and the collider roughly matches what the player sees.
-export const CHASSIS_HALF = new THREE.Vector3(0.8, 0.45, 2.08);
-export const HALF_WHEELBASE = 1.36;
-export const HALF_TRACK = 0.79;
-
-export const ATTACH_Y = 0.02; // suspension mount height in body space
-export const MAX_DROOP = 0.18; // how far a wheel hangs below rest when airborne
-
-// Past this much travel the spring stiffens sharply, so landings and the loop
-// load the tyres instead of slamming the floor into the road.
-const BUMP_STOP_AT = 0.24;
-const BUMP_STOP_RATE = 160_000;
-
 const PEDAL_SECONDS = 0.45;
 
-const GEARS = [3.42, 2.11, 1.48, 1.13, 0.89, 0.72];
-const REVERSE_RATIO = 3.4;
-const FINAL_DRIVE = 3.7;
 const DRIVETRAIN_EFFICIENCY = 0.92;
 const IDLE_RPM = 900;
 const REDLINE_RPM = 7200;
@@ -54,8 +36,6 @@ const SHIFT_COOLDOWN = 0.32;
 const TORQUE_RPM = [900, 2000, 3200, 4400, 5200, 6200, 7200];
 const TORQUE_FACTOR = [0.55, 0.78, 0.93, 1.0, 0.98, 0.88, 0.7];
 
-const WHEEL_INERTIA = 1.2; // kg·m², drives the cosmetic spin/lock model only
-const REF_LOAD = 3200; // N, the load at which µ is unscaled
 const ROLLING_RESISTANCE = 0.015; // fraction of vertical load
 const SLIP_REFERENCE = 9; // m/s of slip that reads as "fully sliding"
 
@@ -116,7 +96,8 @@ const _rapierInertia = { x: 0, y: 0, z: 0 };
 
 export class Vehicle {
   readonly body: RAPIER.RigidBody;
-  readonly wheels: WheelState[] = [];
+  /** Replaced whenever the car changes; read it fresh. */
+  wheels: WheelState[] = [];
   readonly telemetry: VehicleTelemetry = {
     speed: 0,
     rpm: IDLE_RPM,
@@ -137,8 +118,9 @@ export class Vehicle {
   readonly position = new THREE.Vector3();
   readonly quaternion = new THREE.Quaternion();
 
+  private readonly rapier: typeof RAPIER;
   private readonly world: RAPIER.World;
-  private readonly collider: RAPIER.Collider;
+  private collider: RAPIER.Collider;
   private readonly ray: RAPIER.Ray;
   /** Wheels roll on the world and on other cars, never up onto loose props. */
   private readonly wheelFilter: number;
@@ -151,15 +133,19 @@ export class Vehicle {
   /** Brake pedal latched into reverse; stays latched while the pedal is held. */
   private reversing = false;
   private tuning: Tuning;
+  spec: CarSpec;
 
   constructor(
     rapier: typeof RAPIER,
     world: RAPIER.World,
+    spec: CarSpec,
     tuning: Tuning,
     spawn: THREE.Vector3,
-    ignoreGroups = 0,
+    private readonly ignoreGroups = 0,
   ) {
+    this.rapier = rapier;
     this.world = world;
+    this.spec = spec;
     this.wheelFilter = rapier.QueryFilterFlags.EXCLUDE_DYNAMIC;
     this.tuning = tuning;
 
@@ -173,29 +159,39 @@ export class Vehicle {
       .setSoftCcdPrediction(2);
     this.body = world.createRigidBody(bodyDesc);
 
+    this.collider = world.createCollider(this.colliderFor(spec), this.body);
+    this.wheels = this.wheelsFor(spec);
+
+    this.ray = new rapier.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: -1, z: 0 });
+    this.applyMassProperties();
+    this.syncTransform(true);
+  }
+
+  /** Collision shape for a car, also used to test whether it would fit somewhere. */
+  private colliderFor(spec: CarSpec): RAPIER.ColliderDesc {
+    const x = spec.shape.half[0];
+    const points = new Float32Array(spec.shape.profile.flatMap(([z, y]) => [-x, y, z, x, y, z]));
     // Density 0: mass, centre of mass and inertia all come from tuning, so CoM
     // height is a slider rather than a side effect of the collider's shape.
-    const colliderDesc = rapier.ColliderDesc.convexHull(chassisHull())!
+    return this.rapier.ColliderDesc.convexHull(points)!
       .setDensity(0)
       // Slippery whatever it touches: a belly scrape on a ramp or a brush along a
       // wall should slide, not grab one corner and spin the car.
       .setFriction(0.1)
-      .setFrictionCombineRule(rapier.CoefficientCombineRule.Min)
+      .setFrictionCombineRule(this.rapier.CoefficientCombineRule.Min)
       .setRestitution(0.08)
-      .setCollisionGroups((0x0001 << 16) | (0xffff & ~ignoreGroups));
-    this.collider = world.createCollider(colliderDesc, this.body);
+      .setCollisionGroups((0x0001 << 16) | (0xffff & ~this.ignoreGroups));
+  }
 
-    for (let i = 0; i < 4; i++) {
+  private wheelsFor(spec: CarSpec): WheelState[] {
+    const { halfTrack, halfWheelbase, attachY } = spec.shape;
+    return [0, 1, 2, 3].map((i) => {
       const isFront = i < 2;
       const sideSign = i % 2 === 0 ? -1 : 1;
-      this.wheels.push({
+      return {
         index: i,
         isFront,
-        local: new THREE.Vector3(
-          sideSign * HALF_TRACK,
-          ATTACH_Y,
-          isFront ? -HALF_WHEELBASE : HALF_WHEELBASE,
-        ),
+        local: new THREE.Vector3(sideSign * halfTrack, attachY, isFront ? -halfWheelbase : halfWheelbase),
         center: new THREE.Vector3(),
         contactPoint: new THREE.Vector3(),
         normal: new THREE.Vector3(0, 1, 0),
@@ -204,24 +200,76 @@ export class Vehicle {
         load: 0,
         steer: 0,
         spin: 0,
-        droop: tuning.restLength,
+        droop: restingDroop(spec),
         slipRatio: 0,
         lateralSlip: 0,
         slipOmega: 0,
-      });
-    }
+      };
+    });
+  }
 
-    this.ray = new rapier.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: -1, z: 0 });
+  /** Where the chassis centre goes if another car takes over on the same spot. */
+  private swapPosition(spec: CarSpec): THREE.Vector3 {
+    const lift = standingHeight(spec) - standingHeight(this.spec) + 0.04;
+    return new THREE.Vector3(0, lift, 0).applyQuaternion(this.quaternion).add(this.position);
+  }
+
+  /** Whether another car would stand here without overlapping a wall or a vehicle. */
+  fits(spec: CarSpec): boolean {
+    const shape = this.colliderFor(spec).shape;
+    const blocking = (collider: RAPIER.Collider): boolean => {
+      const body = collider.parent();
+      // Street furniture just gets knocked over.
+      return !body || !body.isDynamic() || body.mass() > 100;
+    };
+    return !this.world.intersectionWithShape(
+      this.swapPosition(spec),
+      this.quaternion,
+      shape,
+      undefined,
+      (0x0001 << 16) | (0xffff & ~this.ignoreGroups),
+      undefined,
+      this.body,
+      blocking,
+    );
+  }
+
+  /** Turns into another car on the spot, keeping its heading and speed. */
+  become(spec: CarSpec, tuning: Tuning): void {
+    const at = this.swapPosition(spec);
+    this.world.removeCollider(this.collider, false);
+    this.collider = this.world.createCollider(this.colliderFor(spec), this.body);
+    const before = this.wheels;
+    this.wheels = this.wheelsFor(spec);
+    // Until the next step measures the ground, stand where the old wheels stood.
+    this.wheels.forEach((wheel, i) => {
+      wheel.contact = before[i].contact;
+      wheel.normal.copy(before[i].normal);
+    });
+    this.spec = spec;
+    this.tuning = tuning;
     this.applyMassProperties();
+    this.body.setTranslation(at, true);
+    this.telemetry.gear = this.gearForSpeed();
+    this.shiftTimer = 0;
+    this.steerAngle = 0;
     this.syncTransform(true);
+  }
+
+  /** The lowest gear that doesn't over-rev at the current speed. */
+  private gearForSpeed(): number {
+    const { wheelRadius, gears, finalDrive } = this.spec.shape;
+    const v = this.body.linvel();
+    const forwardSpeed = -new THREE.Vector3(v.x, v.y, v.z).applyQuaternion(this.quaternion.clone().invert()).z;
+    if (forwardSpeed <= 0) return 1;
+    const gear = gears.findIndex((ratio) => rpmFor(forwardSpeed / wheelRadius, ratio * finalDrive) <= SHIFT_UP_RPM);
+    return gear === -1 ? gears.length : gear + 1;
   }
 
   /** Re-derives mass, CoM and inertia. Call after mass or CoM height changes. */
   applyMassProperties(): void {
     const m = this.tuning.mass;
-    const w = CHASSIS_HALF.x * 2;
-    const h = CHASSIS_HALF.y * 2;
-    const l = CHASSIS_HALF.z * 2;
+    const [w, h, l] = this.spec.shape.half.map((v) => v * 2);
     // Solid-box inertia scaled down, because a car's mass sits low and central
     // rather than filling its bounding box. Lower yaw inertia = eager rotation.
     const k = 0.8;
@@ -239,10 +287,6 @@ export class Vehicle {
       { x: 0, y: 0, z: 0, w: 1 },
       true,
     );
-  }
-
-  setTuning(tuning: Tuning): void {
-    this.tuning = tuning;
   }
 
   /** Puts the car down upright and stationary. `yaw` 0 faces north, positive turns east. */
@@ -275,6 +319,8 @@ export class Vehicle {
   /** One fixed physics step. Applies all forces; the caller steps the world. */
   update(input: InputState, dt: number): void {
     const t = this.tuning;
+    const shape = this.spec.shape;
+    const radius = shape.wheelRadius;
 
     this.prevPosition.copy(this.position);
     this.prevQuaternion.copy(this.quaternion);
@@ -320,8 +366,8 @@ export class Vehicle {
     // Spring travel ends at `springReach`; the ray is cast further so a wheel
     // just past full droop still rests on the ground instead of rendering
     // through it. Such a hit carries no load — the spring cannot pull.
-    const springReach = t.restLength + WHEEL_RADIUS;
-    const rayLength = springReach + MAX_DROOP;
+    const springReach = t.restLength + radius;
+    const rayLength = springReach + shape.maxDroop;
     let wheelsOnGround = 0;
 
     for (const wheel of this.wheels) {
@@ -348,11 +394,11 @@ export class Vehicle {
         wheel.compression = 0;
         wheel.load = 0;
         wheel.lateralSlip = 0;
-        wheel.droop = hit ? hit.timeOfImpact - WHEEL_RADIUS : rayLength - WHEEL_RADIUS;
+        wheel.droop = hit ? hit.timeOfImpact - radius : rayLength - radius;
         wheel.center.copy(_attach).addScaledVector(_down, wheel.droop);
         wheel.slipOmega *= Math.exp(-dt / 0.8);
         wheel.slipRatio *= 0.9;
-        wheel.spin += (forwardSpeed / WHEEL_RADIUS) * dt;
+        wheel.spin += (forwardSpeed / radius) * dt;
         continue;
       }
 
@@ -360,7 +406,8 @@ export class Vehicle {
       wheel.contact = true;
       const distance = hit.timeOfImpact;
       wheel.compression = springReach - distance;
-      wheel.center.copy(_attach).addScaledVector(_down, distance - WHEEL_RADIUS);
+      wheel.droop = distance - radius;
+      wheel.center.copy(_attach).addScaledVector(_down, wheel.droop);
       wheel.contactPoint.copy(_attach).addScaledVector(_down, distance);
       wheel.normal.set(hit.normal.x, hit.normal.y, hit.normal.z);
 
@@ -375,7 +422,7 @@ export class Vehicle {
       // more than a few times the whole car's weight.
       wheel.load = clamp(
         t.springRate * wheel.compression +
-          BUMP_STOP_RATE * Math.max(0, wheel.compression - BUMP_STOP_AT) +
+          shape.bumpStopRate * Math.max(0, wheel.compression - shape.bumpStopAt) +
           damper * suspensionVel,
         0,
         t.mass * 40,
@@ -405,7 +452,7 @@ export class Vehicle {
       // Load-sensitive µ: tyres lose efficiency as they are pressed harder, which
       // is what makes weight transfer actually matter to the driver.
       const handbrakeActive = !wheel.isFront && input.handbrake > 0.5;
-      const loadRatio = wheel.load / REF_LOAD;
+      const loadRatio = wheel.load / shape.refLoad;
       const mu =
         (wheel.isFront ? t.gripFront : t.gripRear) *
         clamp(1 - t.loadSensitivity * (loadRatio - 1), 0.35, 1.6) *
@@ -445,13 +492,13 @@ export class Vehicle {
       }
 
       // Cosmetic wheel speed: unmet longitudinal demand becomes spin or lockup.
-      const unmetTorque = ((demandedLong - longForce) * WHEEL_RADIUS) / WHEEL_INERTIA;
+      const unmetTorque = ((demandedLong - longForce) * radius) / shape.wheelInertia;
       wheel.slipOmega += unmetTorque * dt;
       wheel.slipOmega *= Math.exp(-dt / 0.28);
-      wheel.slipOmega = clamp(wheel.slipOmega, -Math.abs(vFwd) / WHEEL_RADIUS - 1, 220);
-      wheel.spin += (vFwd / WHEEL_RADIUS + wheel.slipOmega) * dt;
+      wheel.slipOmega = clamp(wheel.slipOmega, -Math.abs(vFwd) / radius - 1, 220);
+      wheel.spin += (vFwd / radius + wheel.slipOmega) * dt;
 
-      const longSlip = Math.abs(wheel.slipOmega) * WHEEL_RADIUS;
+      const longSlip = Math.abs(wheel.slipOmega) * radius;
       const latSlip = scale < 0.999 ? Math.abs(vLat) : 0;
       wheel.slipRatio = clamp(Math.max(longSlip, latSlip) / SLIP_REFERENCE, 0, 1);
       if (wheel.slipRatio > worstSlip) worstSlip = wheel.slipRatio;
@@ -467,7 +514,7 @@ export class Vehicle {
     // correction turning into a bigger swing the other way. The handbrake
     // releases most of it, so slides are something you choose.
     if (t.stability > 0 && wheelsOnGround >= 2 && Math.abs(forwardSpeed) > 3) {
-      const asked = (-forwardSpeed * Math.tan(this.steerAngle)) / (HALF_WHEELBASE * 2);
+      const asked = (-forwardSpeed * Math.tan(this.steerAngle)) / (shape.halfWheelbase * 2);
       const spin = _angvel.dot(_up);
       const rate = t.stability * (input.handbrake > 0.5 ? 0.5 : 1);
       const torque = (asked - spin) * rate * this.yawInertia;
@@ -543,7 +590,7 @@ export class Vehicle {
     const v2 = Math.max(forwardSpeed * forwardSpeed, 1);
     // More bite at street-corner speeds, easing to the set figure by 100 km/h.
     const bite = THREE.MathUtils.lerp(1.4, 1, clamp((Math.abs(forwardSpeed) - 12) / 16, 0, 1));
-    const holds = Math.atan((HALF_WHEELBASE * 2 * t.corneringG * bite * 9.81) / v2);
+    const holds = Math.atan((this.spec.shape.halfWheelbase * 2 * t.corneringG * bite * 9.81) / v2);
     // The handbrake frees up lock, to throw the car in with.
     const extra = input.handbrake > 0.5 ? 1.6 : 1;
     const maxAngle = Math.min(THREE.MathUtils.degToRad(t.steerMax), holds * extra);
@@ -583,6 +630,7 @@ export class Vehicle {
     dt: number,
   ): { driveForce: number; rpm: number; gear: number } {
     const t = this.tuning;
+    const { wheelRadius: radius, gears, reverseRatio, finalDrive } = this.spec.shape;
     this.shiftTimer = Math.max(0, this.shiftTimer - dt);
 
     // Wheel speed including slip, so wheelspin revs the engine.
@@ -591,18 +639,18 @@ export class Vehicle {
     for (const wheel of this.wheels) {
       if (driveShare(wheel, t.driveSplit) <= 0) continue;
       driven++;
-      wheelOmega += forwardSpeed / WHEEL_RADIUS + wheel.slipOmega;
+      wheelOmega += forwardSpeed / radius + wheel.slipOmega;
     }
-    wheelOmega = driven > 0 ? wheelOmega / driven : forwardSpeed / WHEEL_RADIUS;
+    wheelOmega = driven > 0 ? wheelOmega / driven : forwardSpeed / radius;
 
     let gear = this.telemetry.gear;
     if (throttle < 0) {
       gear = -1;
     } else {
       if (gear === -1) gear = 1;
-      const rpmNow = rpmFor(wheelOmega, GEARS[gear - 1]);
+      const rpmNow = rpmFor(wheelOmega, gears[gear - 1] * finalDrive);
       if (this.shiftTimer === 0) {
-        if (rpmNow > SHIFT_UP_RPM && gear < GEARS.length) {
+        if (rpmNow > SHIFT_UP_RPM && gear < gears.length) {
           gear++;
           this.shiftTimer = SHIFT_COOLDOWN;
         } else if (rpmNow < SHIFT_DOWN_RPM && gear > 1) {
@@ -612,8 +660,8 @@ export class Vehicle {
       }
     }
 
-    const ratio = gear === -1 ? REVERSE_RATIO : GEARS[gear - 1];
-    const rawRpm = rpmFor(wheelOmega, ratio);
+    const ratio = gear === -1 ? reverseRatio : gears[gear - 1];
+    const rawRpm = rpmFor(wheelOmega, ratio * finalDrive);
     const rpm = clamp(rawRpm, IDLE_RPM, REDLINE_RPM);
 
     // A rev limiter and a brief torque cut on shifts both read as "mechanical".
@@ -628,7 +676,7 @@ export class Vehicle {
         ? -Math.sign(forwardSpeed) * t.engineBrake * (rawRpm / REDLINE_RPM)
         : 0;
     const driveForce =
-      (Math.sign(throttle) * torque * ratio * FINAL_DRIVE * DRIVETRAIN_EFFICIENCY) / WHEEL_RADIUS +
+      (Math.sign(throttle) * torque * ratio * finalDrive * DRIVETRAIN_EFFICIENCY) / radius +
       engineBrake;
     this.telemetry.gear = gear;
     return { driveForce, rpm, gear };
@@ -683,20 +731,8 @@ export class Vehicle {
   }
 }
 
-/**
- * Collision shape: a box with the floor raised at both ends. A square nose digs
- * into the foot of every ramp; an angled one rides up it.
- */
-function chassisHull(): Float32Array {
-  const { x, y, z } = CHASSIS_HALF;
-  const profile: [number, number][] = [
-    [-z, -0.02], [-z, 0.2], [-1.2, y], [1.6, y], [z, 0.3], [z, -0.02], [1.25, -0.27], [-1.25, -0.27],
-  ];
-  return new Float32Array(profile.flatMap(([pz, py]) => [-x, py, pz, x, py, pz]));
-}
-
 function rpmFor(wheelOmega: number, ratio: number): number {
-  return Math.abs(wheelOmega) * ratio * FINAL_DRIVE * (60 / (2 * Math.PI));
+  return Math.abs(wheelOmega) * ratio * (60 / (2 * Math.PI));
 }
 
 

@@ -24,6 +24,10 @@ type Phase = "green" | "yellow" | "red";
 
 interface ModelSpec {
   half: [number, number, number];
+  /**
+   * What it weighs in a crash, well under the real figure. A light car takes the
+   * hit and goes spinning off; a real one would stop you dead.
+   */
   mass: number;
   share: number;
   speed: number;
@@ -64,7 +68,7 @@ const GLASS = 0x1b2a36;
 const MODELS: Record<"car" | "taxi" | "van" | "bus", ModelSpec> = {
   car: {
     half: [0.9, 0.68, 2.15],
-    mass: 1150,
+    mass: 230,
     share: 0.58,
     speed: 12.5,
     colors: [0xd8d9d6, 0x23272c, 0x8f979e, 0x9e2b25, 0x2d4f7c, 0x3b6350, 0xc9b48a, 0xe5e2da],
@@ -78,7 +82,7 @@ const MODELS: Record<"car" | "taxi" | "van" | "bus", ModelSpec> = {
   },
   taxi: {
     half: [0.9, 0.7, 2.2],
-    mass: 1250,
+    mass: 250,
     share: 0.2,
     speed: 14,
     colors: [0xe9a820],
@@ -94,7 +98,7 @@ const MODELS: Record<"car" | "taxi" | "van" | "bus", ModelSpec> = {
   },
   van: {
     half: [1, 1.1, 2.6],
-    mass: 1900,
+    mass: 420,
     share: 0.14,
     speed: 11.5,
     colors: [0xe8e6df, 0x5a7d8c, 0xb05a3c, 0x6e6a5e],
@@ -108,7 +112,7 @@ const MODELS: Record<"car" | "taxi" | "van" | "bus", ModelSpec> = {
   },
   bus: {
     half: [1.25, 1.5, 5.2],
-    mass: 6500,
+    mass: 2600,
     share: 0.08,
     speed: 10,
     colors: [0xb8352a, 0x2f6d6a],
@@ -165,6 +169,8 @@ export interface PlayerProbe {
   position: THREE.Vector3;
   velocity: THREE.Vector3;
   heading: THREE.Vector3;
+  /** Half-width and half-length of the car you are in. */
+  reach: readonly [number, number];
 }
 
 export class Traffic {
@@ -389,7 +395,7 @@ export class Traffic {
     for (const other of this.cars) {
       if (other !== car) scan(other.position.x, other.position.z, MODELS[other.model].half[2]);
     }
-    const playerAhead = distance < 40 && scan(player.position.x, player.position.z, 2.2);
+    const playerAhead = distance < 40 && scan(player.position.x, player.position.z, player.reach[1] + 0.1);
     if (gap < Infinity) target = Math.min(target, Math.sqrt(Math.max(0, 2 * 5 * (gap - 2.2))));
 
     const rate = target < car.speed ? 9 : 3.4;
@@ -510,8 +516,7 @@ export class Traffic {
     const dot = Math.abs(px * hx + pz * hz);
     const cross = Math.abs(px * hz - pz * hx);
     const [w, , l] = spec.half;
-    const pw = 0.9;
-    const pl = 2.1;
+    const [pw, pl] = player.reach;
     return (
       Math.abs(dx * hx + dz * hz) < l + pl * dot + pw * cross + margin &&
       Math.abs(dx * -hz + dz * hx) < w + pl * cross + pw * dot + margin &&
