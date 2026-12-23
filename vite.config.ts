@@ -1,6 +1,9 @@
 import { defineConfig } from "vite";
 
 export default defineConfig({
+  // Relative paths, so the build runs from any folder (GitHub Pages serves it
+  // from /city-driving/).
+  base: "./",
   server: { port: 5180 },
   build: {
     target: "es2022",

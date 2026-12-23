@@ -1,14 +1,16 @@
 {
-  "name": "driving-game",
+  "name": "city-driving",
   "private": true,
   "version": "0.1.0",
+  "license": "MIT",
   "type": "module",
   "packageManager": "pnpm@11.24.0",
   "scripts": {
     "dev": "vite --host 0.0.0.0",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --host 0.0.0.0",
-    "check": "tsc --noEmit"
+    "check": "tsc --noEmit",
+    "publish-site": "scripts/publish-site.sh"
   },
   "dependencies": {
     "@dimforge/rapier3d-compat": "^0.19.3",
