@@ -117,10 +117,12 @@ class Pipe {
   private readonly line: Float32Array;
   private at = 0;
   private damp = 0;
+  private readonly dull: number;
   delay = 1;
 
   constructor(sampleRate: number) {
     this.line = new Float32Array(Math.ceil(sampleRate * 0.05));
+    this.dull = 1 - Math.exp((-2 * Math.PI * 2700) / sampleRate);
   }
 
   run(x: number, ring: number): number {
@@ -132,7 +134,7 @@ class Pipe {
     const i = whole % line.length;
     const back = line[i] * (1 - f) + line[(i + 1) % line.length] * f;
     // Each trip loses its top end.
-    this.damp += (back - this.damp) * 0.3;
+    this.damp += (back - this.damp) * this.dull;
     const y = x - this.damp * ring;
     line[this.at] = y;
     this.at = this.at + 1 === line.length ? 0 : this.at + 1;

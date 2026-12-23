@@ -95,18 +95,17 @@ export class CarAudio {
     if (!ctx.audioWorklet) return;
     try {
       await ctx.audioWorklet.addModule(carWorkletUrl);
+      this.engine = new AudioWorkletNode(ctx, "engine", {
+        numberOfInputs: 0,
+        outputChannelCount: [1],
+        processorOptions: { voice: this.car },
+      });
+      this.engine.connect(this.master);
+      this.tyres = new AudioWorkletNode(ctx, "tyres", { numberOfInputs: 0, outputChannelCount: [1] });
+      this.tyres.connect(this.master);
     } catch (error) {
       console.warn("The engine and tyre sounds could not start.", error);
-      return;
     }
-    this.engine = new AudioWorkletNode(ctx, "engine", {
-      numberOfInputs: 0,
-      outputChannelCount: [1],
-      processorOptions: { voice: this.car },
-    });
-    this.engine.connect(this.master);
-    this.tyres = new AudioWorkletNode(ctx, "tyres", { numberOfInputs: 0, outputChannelCount: [1] });
-    this.tyres.connect(this.master);
   }
 
   /** A silent, endless hiss through one filter, ready to be turned up. */
