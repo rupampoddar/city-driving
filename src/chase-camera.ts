@@ -35,7 +35,7 @@ export class ChaseCamera {
   private initialised = false;
 
   constructor(aspect: number) {
-    this.camera = new THREE.PerspectiveCamera(BASE_FOV, aspect, 0.3, 900);
+    this.camera = new THREE.PerspectiveCamera(BASE_FOV, aspect, 0.3, 800);
   }
 
   cycleMode(): CameraMode {

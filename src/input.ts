@@ -18,6 +18,9 @@ export class Input {
 
   private readonly keys = new Set<string>();
   private readonly onceHandlers = new Map<string, () => void>();
+  /** While true, `sample()` returns zeros. Used by the menu so a held key
+   *  that started the countdown does not lurch the car the moment it begins. */
+  private muted = false;
 
   constructor() {
     addEventListener("keydown", (e) => {
@@ -34,6 +37,16 @@ export class Input {
     addEventListener("blur", () => this.keys.clear());
   }
 
+  /** Sets the mute and clears any held keys so the next sample is clean. */
+  setMuted(value: boolean): void {
+    this.muted = value;
+    if (value) this.keys.clear();
+  }
+
+  isMuted(): boolean {
+    return this.muted;
+  }
+
   /** Registers a one-shot action for a key press (not held). */
   onPress(code: string, handler: () => void): void {
     this.onceHandlers.set(code, handler);
@@ -45,6 +58,25 @@ export class Input {
 
   sample(): InputState {
     const s = this.state;
+    if (this.muted) {
+      s.steer = 0;
+      s.throttle = 0;
+      s.brake = 0;
+      s.handbrake = 0;
+      s.analog = false;
+      return s;
+    }
+    // While a slider in the tuning panel is focused, arrow keys belong to the
+    // slider, not the car — return zeros rather than fighting the browser.
+    const active = document.activeElement;
+    if (active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA")) {
+      s.steer = 0;
+      s.throttle = 0;
+      s.brake = 0;
+      s.handbrake = 0;
+      s.analog = false;
+      return s;
+    }
     const held = (...codes: string[]) => (codes.some((c) => this.keys.has(c)) ? 1 : 0);
 
     s.steer = held("KeyD", "ArrowRight") - held("KeyA", "ArrowLeft");

@@ -100,9 +100,9 @@ export class CarMesh {
     this.shadow.renderOrder = -1;
   }
 
-  addTo(scene: THREE.Scene): void {
-    scene.add(this.group, this.shadow);
-    for (const wheel of this.wheelMeshes) scene.add(wheel);
+  addTo(parent: THREE.Object3D): void {
+    parent.add(this.group, this.shadow);
+    for (const wheel of this.wheelMeshes) parent.add(wheel);
   }
 
   /**

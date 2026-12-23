@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <title>Phase 0 — Feel</title>
+    <title>Hot Lap</title>
     <link rel="icon" href="data:," />
     <style>
       :root {
@@ -81,8 +81,12 @@
         border-radius: 5px; padding: 5px 6px;
       }
       button:hover { background: rgba(255,255,255,0.12); }
+      .presets { display: flex; gap: 6px; margin: 0 0 4px; }
+      .presets button { padding: 5px 4px; }
+      .presets button.active {
+        background: rgba(88,166,255,0.18); border-color: #58a6ff; color: #a5cfff;
+      }
 
-      /* Friction-circle scope: shows combined tyre load at a glance while tuning. */
       #circle { display: block; margin: 6px auto 2px; }
 
       #boot {
@@ -90,15 +94,88 @@
         justify-items: center; background: #0d1117; color: var(--dim); z-index: 10;
       }
       #boot b { color: #e6edf3; font-weight: 600; letter-spacing: 0.04em; }
+
+      /* ---- Game overlays ------------------------------------------------- */
+
+      #game-ui { position: fixed; inset: 0; pointer-events: none; z-index: 6; }
       .hidden { display: none !important; }
+
+      .overlay {
+        position: fixed; inset: 0;
+        display: grid; place-content: center; gap: 16px; justify-items: center;
+        background: rgba(13, 17, 23, 0.55);
+        backdrop-filter: blur(4px);
+        -webkit-backdrop-filter: blur(4px);
+      }
+      .overlay.centered { grid-template-rows: auto; }
+
+      #menu h1 {
+        font-size: 56px; letter-spacing: 0.32em; margin: 0;
+        color: #e6edf3; font-weight: 600;
+      }
+      #menu .best { font-size: 16px; color: var(--dim); }
+      #menu .hint {
+        font-size: 12px; color: var(--dim); letter-spacing: 0.16em;
+        margin-top: 32px;
+      }
+
+      #countdown .countdown-text {
+        font-size: 180px; font-weight: 700; line-height: 1;
+        color: #e6edf3; text-shadow: 0 4px 32px rgba(0,0,0,0.6);
+        letter-spacing: 0.04em;
+      }
+
+      .hud-top {
+        position: fixed; top: 14px; left: 50%; transform: translateX(-50%);
+        display: flex; flex-direction: column; align-items: center;
+        gap: 2px; padding: 8px 18px;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        backdrop-filter: blur(8px);
+        -webkit-backdrop-filter: blur(8px);
+      }
+      #hud .kv { display: flex; gap: 18px; align-items: baseline; }
+      #hud .kv-row { display: flex; gap: 18px; font-size: 12px; color: var(--dim); }
+      .kv-value {
+        font-size: 28px; font-weight: 600; color: #e6edf3;
+        font-variant-numeric: tabular-nums;
+        letter-spacing: 0.02em;
+      }
+      .kv-value.delta { font-size: 16px; }
+      .kv-value.good { color: var(--ok); }
+      .kv-value.bad { color: var(--bad); }
+      #hud .secondary { font-size: 12px; color: var(--dim); font-variant-numeric: tabular-nums; }
+
+      #results { gap: 6px; }
+      #results .results-time {
+        font-size: 72px; font-weight: 700; color: #e6edf3;
+        font-variant-numeric: tabular-nums;
+        text-shadow: 0 4px 24px rgba(0,0,0,0.5);
+      }
+      #results .results-delta {
+        font-size: 22px; font-variant-numeric: tabular-nums; font-weight: 600;
+        margin-bottom: 16px;
+      }
+      #results .results-delta.good { color: var(--ok); }
+      #results .results-delta.bad { color: var(--bad); }
+      #results .results-best { color: var(--dim); }
+      #results .new-best {
+        font-size: 14px; letter-spacing: 0.24em; color: var(--ok);
+        font-weight: 600;
+      }
+      #results .hint {
+        font-size: 11px; color: var(--dim); letter-spacing: 0.14em;
+        margin-top: 16px;
+      }
     </style>
   </head>
   <body>
-    <div id="boot"><b>PHASE 0 — FEEL</b><span id="boot-msg">loading physics…</span></div>
-    <div id="perf" class="panel"></div>
-    <div id="telemetry" class="panel"></div>
+    <div id="boot"><b>HOT LAP</b><span id="boot-msg">loading physics…</span></div>
+    <div id="perf" class="panel hidden"></div>
+    <div id="telemetry" class="panel hidden"></div>
     <div id="tuning" class="panel"></div>
-    <div id="help" class="panel">
+    <div id="help" class="panel hidden">
       <div class="row"><span>steer / drive</span><span>A D / W S</span></div>
       <div class="row"><span>handbrake</span><span>Space</span></div>
       <div class="row"><span>reset car</span><span>R</span></div>
@@ -108,8 +185,10 @@
       <div class="row"><span>clear skids</span><span>K</span></div>
       <div class="row"><span>panels</span><span>H</span></div>
       <div class="row"><span>graphics preset</span><span>G</span></div>
+      <div class="row"><span>dev mode</span><span>F1</span></div>
     </div>
     <div id="paused" class="panel hidden"><b>PAUSED</b> <span id="paused-reason"></span> <span>— press any key or click to resume</span></div>
+    <div id="game-ui"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

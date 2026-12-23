@@ -1,9 +1,9 @@
 /**
  * Every number that changes how the car feels, in one place, live-editable.
  *
- * Phase 0's whole purpose is answering "is this fun to drive on an empty plane?"
- * — which you cannot answer without turning knobs while moving. Values persist to
- * localStorage so a good setup survives a reload, and "Copy" dumps JSON you can
+ * You cannot answer "is this fun to drive?" without turning knobs while
+ * moving. Values persist to localStorage so a good setup survives a reload,
+ * presets give every lap a starting point, and "Copy" dumps JSON you can
  * paste back in here as the new default once you find something you like.
  */
 
@@ -78,6 +78,118 @@ export const DEFAULT_TUNING: Tuning = {
   drag: 0.42,
   downforce: 0.9,
 };
+
+export interface TuningPreset {
+  readonly name: string;
+  readonly blurb: string;
+  readonly values: Tuning;
+}
+
+/**
+ * Starting points, one button each. "Track Day" is the default setup; the
+ * others bend the same chassis toward a personality. Every value stays
+ * inside the slider ranges — presets are just shortcuts, not cheat codes.
+ */
+export const PRESETS: readonly TuningPreset[] = [
+  {
+    name: "Commuter",
+    blurb: "Soft, understeery, all-wheel drive, strong traction control. Forgiving.",
+    values: {
+      mass: 1400,
+      comHeight: -0.2,
+      springRate: 30000,
+      damperCompression: 2200,
+      damperRebound: 2800,
+      restLength: 0.46,
+      antiRollFront: 6000,
+      antiRollRear: 4000,
+      gripFront: 1.7,
+      gripRear: 1.9,
+      latGain: 0.6,
+      loadSensitivity: 0.3,
+      steerMax: 30,
+      steerAtSpeed: 12,
+      steerRate: 3.5,
+      counterSteer: 0.25,
+      peakTorque: 260,
+      driveSplit: 0.5,
+      brakeForce: 10000,
+      brakeBias: 0.6,
+      handbrakeGrip: 0.5,
+      engineBrake: 1200,
+      tractionControl: 0.8,
+      drag: 0.45,
+      downforce: 0.6,
+    },
+  },
+  {
+    name: "Track Day",
+    blurb: "The default setup — balanced, predictable, quick enough to bite.",
+    values: { ...DEFAULT_TUNING },
+  },
+  {
+    name: "Qualifier",
+    blurb: "Light, stiff, powerful rear-drive. Fast, but it will punish laziness.",
+    values: {
+      mass: 1050,
+      comHeight: -0.22,
+      springRate: 65000,
+      damperCompression: 3800,
+      damperRebound: 4800,
+      restLength: 0.34,
+      antiRollFront: 15000,
+      antiRollRear: 11000,
+      gripFront: 1.75,
+      gripRear: 1.7,
+      latGain: 0.78,
+      loadSensitivity: 0.25,
+      steerMax: 38,
+      steerAtSpeed: 8,
+      steerRate: 5.5,
+      counterSteer: 0,
+      peakTorque: 460,
+      driveSplit: 1,
+      brakeForce: 16000,
+      brakeBias: 0.66,
+      handbrakeGrip: 0.3,
+      engineBrake: 2000,
+      tractionControl: 0.15,
+      drag: 0.38,
+      downforce: 1.6,
+    },
+  },
+  {
+    name: "Drift",
+    blurb: "Slippery rear, huge steering lock, handbrake that bites. Sideways.",
+    values: {
+      mass: 1150,
+      comHeight: -0.1,
+      springRate: 38000,
+      damperCompression: 2400,
+      damperRebound: 3000,
+      restLength: 0.42,
+      antiRollFront: 8000,
+      antiRollRear: 5000,
+      gripFront: 1.8,
+      gripRear: 1.05,
+      latGain: 0.55,
+      loadSensitivity: 0.35,
+      steerMax: 52,
+      steerAtSpeed: 20,
+      steerRate: 6.5,
+      counterSteer: 0.5,
+      peakTorque: 420,
+      driveSplit: 1,
+      brakeForce: 11000,
+      brakeBias: 0.6,
+      handbrakeGrip: 0.08,
+      engineBrake: 1000,
+      tractionControl: 0,
+      drag: 0.4,
+      downforce: 0.4,
+    },
+  },
+];
 
 interface Knob {
   key: keyof Tuning;
@@ -178,6 +290,39 @@ export function buildTuningPanel(
 ): void {
   const readouts: (() => void)[] = [];
   const inputs = new Map<keyof Tuning, HTMLInputElement>();
+  const presetButtons = new Map<string, HTMLButtonElement>();
+  const presetKeys = Object.keys(DEFAULT_TUNING) as (keyof Tuning)[];
+
+  // A preset stays highlighted only while every value still matches it.
+  const syncPresetHighlight = (): void => {
+    const match = PRESETS.find((p) =>
+      presetKeys.every((key) => tuning[key] === p.values[key]),
+    );
+    for (const [name, btn] of presetButtons) {
+      btn.classList.toggle("active", name === match?.name);
+    }
+  };
+
+  const applyValues = (values: Tuning): void => {
+    Object.assign(tuning, values);
+    persist(tuning);
+    for (const render of readouts) render();
+    for (const key of inputs.keys()) onChange(key);
+    syncPresetHighlight();
+  };
+
+  const presetRow = document.createElement("div");
+  presetRow.className = "presets";
+  for (const preset of PRESETS) {
+    const btn = document.createElement("button");
+    btn.textContent = preset.name;
+    btn.title = preset.blurb;
+    btn.addEventListener("click", () => applyValues(preset.values));
+    presetButtons.set(preset.name, btn);
+    presetRow.append(btn);
+  }
+  root.append(presetRow);
+  syncPresetHighlight();
 
   for (const section of SECTIONS) {
     const heading = document.createElement("h2");
@@ -218,6 +363,7 @@ export function buildTuningPanel(
         render();
         persist(tuning);
         onChange(knob.key);
+        syncPresetHighlight();
       });
 
       wrap.append(row, input);
@@ -231,10 +377,7 @@ export function buildTuningPanel(
   const reset = document.createElement("button");
   reset.textContent = "Reset";
   reset.addEventListener("click", () => {
-    Object.assign(tuning, DEFAULT_TUNING);
-    persist(tuning);
-    for (const render of readouts) render();
-    for (const key of inputs.keys()) onChange(key);
+    applyValues(DEFAULT_TUNING);
   });
 
   const copy = document.createElement("button");
