@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { WHEEL_WIDTH, type WheelState } from "./vehicle";
+import type { WheelState } from "./vehicle";
 
 /**
  * Skid marks in one draw call.
@@ -73,7 +73,7 @@ export class SkidMarks {
     }
   }
 
-  update(wheels: WheelState[]): void {
+  update(wheels: readonly WheelState[], tyreWidth: number): void {
     for (const wheel of wheels) {
       const i = wheel.index;
       if (!wheel.contact || wheel.slipRatio < SLIP_THRESHOLD) {
@@ -92,7 +92,7 @@ export class SkidMarks {
       if (length < MIN_SEGMENT) continue;
 
       // Slightly wider than the tyre: a sliding contact patch smears sideways.
-      _side.copy(_segment).divideScalar(length).cross(wheel.normal).multiplyScalar(WHEEL_WIDTH * 0.6);
+      _side.copy(_segment).divideScalar(length).cross(wheel.normal).multiplyScalar(tyreWidth * 0.6);
       _a.copy(this.lastPoint[i]).sub(_side).addScaledVector(wheel.normal, 0.015);
       _b.copy(this.lastPoint[i]).add(_side).addScaledVector(wheel.normal, 0.015);
       _c.copy(wheel.contactPoint).sub(_side).addScaledVector(wheel.normal, 0.015);

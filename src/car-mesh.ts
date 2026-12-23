@@ -1,13 +1,15 @@
 import * as THREE from "three";
-import { HALF_WHEELBASE, WHEEL_RADIUS, WHEEL_WIDTH, type WheelState } from "./vehicle";
+import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
+import { paint } from "./car-models";
+import { restingDroop, type CarSpec } from "./cars";
+import type { WheelState } from "./vehicle";
 
 /**
- * Low-poly hatchback built from two extruded profiles, plus a blob shadow.
+ * Draws one car: its body, four wheels and a blob shadow.
  *
- * The blob shadow is the technique from the plan: instead of a shadow map, one
- * textured quad is placed at the average wheel contact point and oriented to the
- * average contact normal. The raycast vehicle already computed both, so the
- * shadow costs one draw call and nothing on the CPU.
+ * Instead of a shadow map, one textured quad is placed at the average wheel
+ * contact point and oriented to the average contact normal. The raycast vehicle
+ * already computed both, so the shadow costs one draw call and nothing on the CPU.
  */
 
 const _steerQuat = new THREE.Quaternion();
@@ -23,110 +25,60 @@ const _down = new THREE.Vector3();
 const X_AXIS = new THREE.Vector3(1, 0, 0);
 const Y_AXIS = new THREE.Vector3(0, 1, 0);
 
+const GHOST_COLOR = 0x8ea4b8;
+let blobTexture: THREE.Texture | null = null;
+
 export class CarMesh {
-  readonly group = new THREE.Group();
+  readonly root = new THREE.Group();
   readonly shadow: THREE.Mesh;
+  private readonly chassis = new THREE.Group();
   private readonly wheelMeshes: THREE.Mesh[] = [];
   /** Wheel centres re-derived from the interpolated chassis, not the physics one. */
   private readonly wheelCenters: THREE.Vector3[] = [];
   private readonly brakeLights: THREE.MeshBasicMaterial;
+  private readonly wheelRadius: number;
 
-  constructor() {
-    const bodyMaterial = new THREE.MeshLambertMaterial({ color: 0xd9472b, flatShading: true });
-    const roofMaterial = new THREE.MeshLambertMaterial({ color: 0xf1ead9, flatShading: true });
-    const trimMaterial = new THREE.MeshLambertMaterial({ color: 0x24282e, flatShading: true });
-    const glassMaterial = new THREE.MeshLambertMaterial({ color: 0x1b3244, flatShading: true });
-
-    // At static ride height the wheel centres sit at body-space y ≈ -0.33. The
-    // body is a side profile with real wheel arches cut into it, pulled across
-    // the width of the car; the wheels stand just proud of it.
-    const side = new THREE.Shape();
-    side.moveTo(-2.02, -0.24);
-    side.lineTo(-2.06, 0.04);
-    side.lineTo(-1.9, 0.17);
-    side.lineTo(-0.82, 0.3);
-    side.lineTo(1.72, 0.36);
-    side.lineTo(2.0, 0.3);
-    side.lineTo(2.04, -0.2);
-    side.lineTo(HALF_WHEELBASE + 0.42, -0.26);
-    side.absarc(HALF_WHEELBASE, -0.28, 0.42, 0, Math.PI, false);
-    side.lineTo(-HALF_WHEELBASE + 0.42, -0.28);
-    side.absarc(-HALF_WHEELBASE, -0.28, 0.42, 0, Math.PI, false);
-    side.closePath();
-    const hull = new THREE.Mesh(acrossCar(side, 1.62, 0.05), bodyMaterial);
-
-    const glass = new THREE.Shape();
-    glass.moveTo(-0.86, 0.28);
-    glass.lineTo(-0.18, 0.74);
-    glass.lineTo(1.28, 0.76);
-    glass.lineTo(1.78, 0.34);
-    glass.closePath();
-    const cabin = new THREE.Mesh(taperTop(acrossCar(glass, 1.42, 0.02), 0.3, 0.76, 0.82), glassMaterial);
-
-    const roof = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.06, 1.5), roofMaterial);
-    roof.position.set(0, 0.79, 0.56);
-    const spoiler = new THREE.Mesh(new THREE.BoxGeometry(1.22, 0.05, 0.3), bodyMaterial);
-    spoiler.position.set(0, 0.79, 1.42);
-    spoiler.rotation.x = -0.12;
-
-    const bumperFront = new THREE.Mesh(new THREE.BoxGeometry(1.68, 0.16, 0.2), trimMaterial);
-    bumperFront.position.set(0, -0.2, -2.02);
-    const bumperRear = new THREE.Mesh(new THREE.BoxGeometry(1.68, 0.2, 0.2), trimMaterial);
-    bumperRear.position.set(0, -0.18, 2.0);
-    const plate = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.12, 0.02), roofMaterial);
-    plate.position.set(0, 0.0, 2.1);
-
-    const headMaterial = new THREE.MeshBasicMaterial({ color: 0xfff3cf });
+  /** A ghost is a see-through copy in one pale colour, so it never reads as a real car. */
+  constructor(spec: CarSpec, ghost = false) {
+    const model = spec.build();
+    const material = ghost
+      ? new THREE.MeshLambertMaterial({ color: GHOST_COLOR, flatShading: true, transparent: true, opacity: 0.45 })
+      : new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
     this.brakeLights = new THREE.MeshBasicMaterial({ color: 0x3d0a06 });
-    this.group.add(hull, cabin, roof, spoiler, bumperFront, bumperRear, plate);
-    for (const x of [-0.6, 0.6]) {
-      const head = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.14, 0.08), headMaterial);
-      head.position.set(x, 0.05, -2.07);
-      const tail = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.17, 0.06), this.brakeLights);
-      tail.position.set(x, 0.17, 2.07);
-      const mirror = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.13, 0.12), bodyMaterial);
-      mirror.position.set(x * 1.46, 0.42, -0.5);
-      this.group.add(head, tail, mirror);
+    this.chassis.add(new THREE.Mesh(model.body, material));
+    if (!ghost) {
+      this.chassis.add(
+        new THREE.Mesh(model.head, new THREE.MeshBasicMaterial({ vertexColors: true })),
+        new THREE.Mesh(model.tail, this.brakeLights),
+      );
     }
+    this.root.add(this.chassis);
 
-    // Cylinder's axis is +Y by default; roll it onto +X so it becomes a wheel.
-    const wheelGeometry = new THREE.CylinderGeometry(
-      WHEEL_RADIUS,
-      WHEEL_RADIUS,
-      WHEEL_WIDTH,
-      14,
-    ).rotateZ(Math.PI / 2);
-    const wheelMaterial = new THREE.MeshLambertMaterial({ color: 0x1b1e23, flatShading: true });
-    const hubGeometry = new THREE.BoxGeometry(WHEEL_WIDTH + 0.02, 0.1, 0.1);
-    const hubMaterial = new THREE.MeshLambertMaterial({ color: 0xb9c2cc, flatShading: true });
-
+    const { wheelRadius, wheelWidth } = spec.shape;
+    this.wheelRadius = wheelRadius;
+    // Cylinder's axis is +Y by default; roll it onto +X so it becomes a wheel. Two
+    // crossed bars act as spokes, so its rotation is actually visible.
+    const bar = wheelRadius * 0.3;
+    const wheelGeometry = mergeGeometries([
+      paint(new THREE.CylinderGeometry(wheelRadius, wheelRadius, wheelWidth, 14).rotateZ(Math.PI / 2), 0x1b1e23),
+      paint(new THREE.BoxGeometry(wheelWidth + 0.02, bar, bar), model.hub),
+      paint(new THREE.BoxGeometry(wheelWidth + 0.02, bar, bar).rotateX(Math.PI / 4), model.hub),
+    ]);
     for (let i = 0; i < 4; i++) {
-      const wheel = new THREE.Mesh(wheelGeometry, wheelMaterial);
-      // Two crossed bars act as spokes, so wheel rotation is actually visible.
-      const spokeA = new THREE.Mesh(hubGeometry, hubMaterial);
-      const spokeB = new THREE.Mesh(hubGeometry, hubMaterial);
-      spokeB.rotation.x = Math.PI / 2;
-      wheel.add(spokeA, spokeB);
+      const wheel = new THREE.Mesh(wheelGeometry, material);
       this.wheelMeshes.push(wheel);
       this.wheelCenters.push(new THREE.Vector3());
+      this.root.add(wheel);
     }
 
-    const shadowTexture = makeBlobTexture();
+    blobTexture ??= makeBlobTexture();
     this.shadow = new THREE.Mesh(
-      new THREE.PlaneGeometry(2.9, 5.2).rotateX(-Math.PI / 2),
-      new THREE.MeshBasicMaterial({
-        map: shadowTexture,
-        transparent: true,
-        depthWrite: false,
-        opacity: 0.5,
-      }),
+      new THREE.PlaneGeometry(...spec.shadow).rotateX(-Math.PI / 2),
+      new THREE.MeshBasicMaterial({ map: blobTexture, transparent: true, depthWrite: false, opacity: 0.5 }),
     );
     this.shadow.renderOrder = -1;
-  }
-
-  addTo(parent: THREE.Object3D): void {
-    parent.add(this.group, this.shadow);
-    for (const wheel of this.wheelMeshes) parent.add(wheel);
+    this.shadow.visible = !ghost;
+    this.root.add(this.shadow);
   }
 
   /**
@@ -141,11 +93,11 @@ export class CarMesh {
   update(
     position: THREE.Vector3,
     quaternion: THREE.Quaternion,
-    wheels: WheelState[],
+    wheels: readonly WheelState[],
     braking: boolean,
   ): void {
-    this.group.position.copy(position);
-    this.group.quaternion.copy(quaternion);
+    this.chassis.position.copy(position);
+    this.chassis.quaternion.copy(quaternion);
     _down.set(0, -1, 0).applyQuaternion(quaternion);
 
     for (let i = 0; i < wheels.length; i++) {
@@ -172,7 +124,7 @@ export class CarMesh {
   private updateShadow(
     position: THREE.Vector3,
     quaternion: THREE.Quaternion,
-    wheels: WheelState[],
+    wheels: readonly WheelState[],
   ): void {
     _avgPoint.set(0, 0, 0);
     _avgNormal.set(0, 0, 0);
@@ -181,7 +133,7 @@ export class CarMesh {
       if (!wheel.contact) continue;
       // Contact point derived from the interpolated wheel centre, so the shadow
       // never trails the car it belongs to.
-      _avgPoint.addScaledVector(_down, WHEEL_RADIUS).add(this.wheelCenters[wheel.index]);
+      _avgPoint.addScaledVector(_down, this.wheelRadius).add(this.wheelCenters[wheel.index]);
       _avgNormal.add(wheel.normal);
       contacts++;
     }
@@ -214,28 +166,26 @@ export class CarMesh {
   }
 }
 
-/** Extrudes a side profile (x = along the car, y = up) across the car's width. */
-function acrossCar(shape: THREE.Shape, width: number, bevel: number): THREE.BufferGeometry {
-  const geometry = new THREE.ExtrudeGeometry(shape, {
-    depth: width - bevel * 2,
-    bevelEnabled: true,
-    bevelSize: bevel,
-    bevelThickness: bevel,
-    bevelSegments: 1,
-    curveSegments: 7,
-  });
-  return geometry.translate(0, 0, -(width / 2 - bevel)).rotateY(-Math.PI / 2);
-}
-
-/** Narrows a shape towards its top, so a cabin leans inwards. */
-function taperTop(geometry: THREE.BufferGeometry, y0: number, y1: number, narrow: number): THREE.BufferGeometry {
-  const p = geometry.getAttribute("position");
-  for (let i = 0; i < p.count; i++) {
-    const t = THREE.MathUtils.clamp((p.getY(i) - y0) / (y1 - y0), 0, 1);
-    p.setX(i, p.getX(i) * (1 - t * (1 - narrow)));
-  }
-  geometry.computeVertexNormals();
-  return geometry;
+/** Wheels of a car standing still, for cars nobody is driving. */
+export function parkedWheels(spec: CarSpec): WheelState[] {
+  const { halfTrack, halfWheelbase, attachY } = spec.shape;
+  return [0, 1, 2, 3].map((i) => ({
+    index: i,
+    isFront: i < 2,
+    local: new THREE.Vector3(i % 2 === 0 ? -halfTrack : halfTrack, attachY, i < 2 ? -halfWheelbase : halfWheelbase),
+    center: new THREE.Vector3(),
+    contactPoint: new THREE.Vector3(),
+    normal: new THREE.Vector3(0, 1, 0),
+    contact: true,
+    compression: 0,
+    load: 0,
+    steer: 0,
+    spin: 0,
+    droop: restingDroop(spec),
+    slipRatio: 0,
+    lateralSlip: 0,
+    slipOmega: 0,
+  }));
 }
 
 function makeBlobTexture(): THREE.Texture {

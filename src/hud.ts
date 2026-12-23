@@ -82,7 +82,7 @@ export class Hud {
     stats: FrameStats,
     info: THREE.WebGLRenderer["info"],
     telemetry: VehicleTelemetry,
-    wheels: WheelState[],
+    wheels: readonly WheelState[],
     cameraMode: string,
     dt: number,
   ): void {
@@ -160,7 +160,7 @@ export class Hud {
     this.drawFrictionCircle(telemetry, wheels);
   }
 
-  private drawFrictionCircle(telemetry: VehicleTelemetry, wheels: WheelState[]): void {
+  private drawFrictionCircle(telemetry: VehicleTelemetry, wheels: readonly WheelState[]): void {
     const ctx = this.circle;
     const size = this.circleSize;
     const cx = size / 2;

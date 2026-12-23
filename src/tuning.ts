@@ -312,12 +312,13 @@ const SECTIONS: Section[] = [
   },
 ];
 
-const STORAGE_KEY = "city-driving.tuning.v2";
+/** `key` names the car; the first car has none, so setups saved before there were others still load. */
+const storageKey = (key: string) => "city-driving.tuning.v2" + (key && `.${key}`);
 
-export function loadTuning(): Tuning {
-  const tuning = { ...DEFAULT_TUNING };
+export function loadTuning(key: string, defaults: Tuning): Tuning {
+  const tuning = { ...defaults };
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = localStorage.getItem(storageKey(key));
     if (raw) {
       const saved = JSON.parse(raw) as Partial<Tuning>;
       for (const key of Object.keys(DEFAULT_TUNING) as (keyof Tuning)[]) {
@@ -331,12 +332,15 @@ export function loadTuning(): Tuning {
   return tuning;
 }
 
-/** Builds the slider panel. `onChange` fires for edits that need a physics rebuild. */
+/** Fills the slider panel for one car. `onChange` fires for edits that need a physics rebuild. */
 export function buildTuningPanel(
   root: HTMLElement,
+  key: string,
   tuning: Tuning,
+  defaults: Tuning,
   onChange: (key: keyof Tuning) => void,
 ): void {
+  root.replaceChildren();
   const readouts: (() => void)[] = [];
   const inputs = new Map<keyof Tuning, HTMLInputElement>();
   const presetButtons = new Map<string, HTMLButtonElement>();
@@ -354,7 +358,7 @@ export function buildTuningPanel(
 
   const applyValues = (values: Tuning): void => {
     Object.assign(tuning, values);
-    persist(tuning);
+    persist(key, tuning);
     for (const render of readouts) render();
     for (const key of inputs.keys()) onChange(key);
     syncPresetHighlight();
@@ -370,7 +374,8 @@ export function buildTuningPanel(
     presetButtons.set(preset.name, btn);
     presetRow.append(btn);
   }
-  root.append(presetRow);
+  // The presets are setups for the first car; on anything else they make no sense.
+  if (!key) root.append(presetRow);
   syncPresetHighlight();
 
   for (const section of SECTIONS) {
@@ -391,8 +396,9 @@ export function buildTuningPanel(
 
       const input = document.createElement("input");
       input.type = "range";
-      input.min = String(knob.min);
-      input.max = String(knob.max);
+      input.min = String(Math.min(knob.min, defaults[knob.key]));
+      // The bus needs far bigger numbers than the sliders were made for.
+      input.max = String(Math.max(knob.max, defaults[knob.key] * 1.6));
       input.step = String(knob.step);
       input.value = String(tuning[knob.key]);
       inputs.set(knob.key, input);
@@ -410,7 +416,7 @@ export function buildTuningPanel(
       input.addEventListener("input", () => {
         tuning[knob.key] = Number(input.value);
         render();
-        persist(tuning);
+        persist(key, tuning);
         onChange(knob.key);
         syncPresetHighlight();
       });
@@ -426,7 +432,7 @@ export function buildTuningPanel(
   const reset = document.createElement("button");
   reset.textContent = "Reset";
   reset.addEventListener("click", () => {
-    applyValues(DEFAULT_TUNING);
+    applyValues(defaults);
   });
 
   const copy = document.createElement("button");
@@ -448,9 +454,9 @@ export function buildTuningPanel(
   root.append(btns);
 }
 
-function persist(tuning: Tuning): void {
+function persist(key: string, tuning: Tuning): void {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(tuning));
+    localStorage.setItem(storageKey(key), JSON.stringify(tuning));
   } catch {
     // Private-mode storage failures are non-fatal.
   }

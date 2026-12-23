@@ -1,3 +1,4 @@
+import { FIRST_CAR, type EngineVoice } from "./cars";
 import type { VehicleTelemetry } from "./vehicle";
 
 /**
@@ -12,9 +13,10 @@ import type { VehicleTelemetry } from "./vehicle";
  * is roughly the cheapest thing that reads as an engine.
  */
 
-const CYLINDERS = 4;
-
 export class EngineAudio {
+  voice: EngineVoice = FIRST_CAR.voice;
+
+  private lastClatter = 0;
   private context: AudioContext | null = null;
   private saw!: OscillatorNode;
   private sawDetune!: OscillatorNode;
@@ -109,8 +111,11 @@ export class EngineAudio {
     this.noiseBurst(1400 + level * 1200, 0.45 * level, 0.12 + level * 0.25);
   }
 
-  /** Light clatter for a prop going over. */
+  /** Light clatter for a prop going over. A row of them is a rattle, not a roar. */
   clatter(): void {
+    const now = this.context?.currentTime ?? 0;
+    if (now - this.lastClatter < 0.07) return;
+    this.lastClatter = now;
     this.noiseBurst(2600, 0.16, 0.09);
   }
 
@@ -200,7 +205,7 @@ export class EngineAudio {
 
     const now = ctx.currentTime;
     // Firing frequency of a four-stroke: rpm/60 × cylinders/2.
-    const fundamental = (telemetry.rpm / 60) * (CYLINDERS / 2);
+    const fundamental = (telemetry.rpm / 60) * (this.voice.cylinders / 2) * this.voice.pitch;
     this.saw.frequency.setTargetAtTime(fundamental, now, 0.02);
     this.sawDetune.frequency.setTargetAtTime(fundamental * 1.005, now, 0.02);
     this.sub.frequency.setTargetAtTime(fundamental * 0.5, now, 0.03);
@@ -209,7 +214,7 @@ export class EngineAudio {
     const load = Math.min(1, telemetry.throttle * 0.85 + 0.15);
     const rpmFactor = Math.min(1, telemetry.rpm / 7200);
     this.filter.frequency.setTargetAtTime(500 + load * 2600 + rpmFactor * 1800, now, 0.05);
-    this.engineGain.gain.setTargetAtTime(0.06 + load * 0.16, now, 0.04);
+    this.engineGain.gain.setTargetAtTime((0.06 + load * 0.16) * this.voice.level, now, 0.04);
 
     const screech = telemetry.slip > 0.3 ? Math.min(1, (telemetry.slip - 0.3) / 0.5) : 0;
     // Screeching only makes sense while actually moving.

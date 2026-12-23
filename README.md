@@ -1,12 +1,14 @@
 # City Driving
 
-An open city to drive around in, in the browser. No menu and no timer: you start on a street and go. Races are places on the map that you pull up to when you feel like it.
+An open city to drive around in, in the browser. No menu and no timer: you start on a street and go. Races are places on the map that you pull up to when you feel like it, and four more cars are hidden around the city for you to find.
 
 **[Play it in your browser](https://rupampoddar.github.io/city-driving/)** (needs a keyboard or a gamepad)
 
 ![Driving down Grand Street in the city](docs/screenshot.jpg)
 
 Built with three.js and Rapier. There are no models, textures or sound files: everything is generated in code.
+
+Made by [Rupam Poddar](https://rupampoddar.com) ([@rupampoddar_ on X](https://x.com/rupampoddar_)).
 
 ## Run it locally
 
@@ -22,7 +24,8 @@ pnpm dev          # http://localhost:5180
 | `W` `A` `S` `D` or arrows | drive and steer |
 | `Space` | handbrake |
 | `R` | back on the road |
-| `E` | start a race at a start point |
+| `E` | start a race at a start point, or take a hidden car beside you |
+| `V` | switch between the cars you have found |
 | `Esc` | leave a race |
 | `M` | map and controls |
 | `H` / `C` / `N` / `G` / `P` | horn, camera, sound, graphics quality, pause |
@@ -38,14 +41,29 @@ About 1.1 km across, split by a river. Defined in `src/city/layout.ts`; everythi
 - **Hill Park:** a drivable hill with a dirt road to the lookout.
 - **River:** four fixed bridges, a drawbridge that is a jump when raised, and Long Drop, which has ramps instead of a bridge.
 
+## Cars
+
+You start in the hatchback. The map (`M`) says which district each hidden car is in, and the ones you find are kept in `localStorage`.
+
+| | |
+|---|---|
+| Hatchback | calm, and good at everything |
+| Muscle car | fast, and slides when you put your foot down in a corner |
+| 4x4 | tall and soft, happy off the road |
+| Bus | slow and heavy, pushes traffic aside |
+| Sofa | light and nimble |
+
 ## Races
 
-Defined in `src/races.ts`. Two are any-order checkpoint races and two are fixed routes. Best times and the ghost of your best run are kept in `localStorage`.
+Defined in `src/races.ts`. Two are any-order checkpoint races and two are fixed routes. Best times and the ghost of your best run are kept for each car in `localStorage`.
 
 ## How it fits together
 
 - `main.ts`: boot, input, the fixed 60 Hz `step`, and the frame loop.
-- `vehicle.ts`: raycast car (suspension, tyres, gearbox). `tuning.ts` holds every handling number.
+- `cars.ts`: every car's size, handling, gears, camera and engine sound. Start here to add or change one.
+- `car-models.ts`: builds each car's shape. `car-mesh.ts` draws it.
+- `vehicle.ts`: raycast car (suspension, tyres, gearbox) that can become any car in `cars.ts`. `tuning.ts` holds the default handling and the `F1` sliders.
+- `hidden-cars.ts`: where the cars are hidden (spoilers), and which ones you have.
 - `city/city.ts`: builds the city. `geometry.ts` has the façade shader and the baked shadows.
 - `city/traffic.ts`: cars follow lanes as kinematic bodies and become dynamic just before you touch one.
 - `city/props.ts`: breakable street furniture. Bodies sleep until hit and restore themselves when you are far away.
@@ -66,11 +84,12 @@ __game.setPaused(true);
 __game.putCar(-200, 250, 0);               // x, z, heading (0 = north, positive = east)
 __game.drive({ throttle: 1 }, 300);        // 5 s flat out, same step as real play
 __game.auto([{ x: 0, z: -50 }]);           // scripted driver: visits points, reports time and where it got stuck
+__game.use("muscle");                      // drive any car, found or not
 __game.handling();                         // acceleration, steering and braking on full-on keyboard input
 __game.draw();
 ```
 
-After changing `tuning.ts`, run `__game.handling()`: slip under `hold` should stay in single figures. The jumps and the loop are sized for the default car, so re-drive them if it gets slower.
+After changing a car, run `__game.handling()` in it: `swings` should stay 0, and slip under `hold` should stay in single figures for everything but the muscle car at low speed. The jumps and the loop are sized for the hatchback, so re-drive them if it gets slower.
 
 ## Updating the site
 

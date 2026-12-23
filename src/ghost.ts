@@ -10,8 +10,9 @@
  */
 
 import * as THREE from "three";
-import { CarMesh } from "./car-mesh";
-import { type WheelState, WHEEL_RADIUS, HALF_TRACK, HALF_WHEELBASE } from "./vehicle";
+import { CarMesh, parkedWheels } from "./car-mesh";
+import { FIRST_CAR, type CarSpec } from "./cars";
+import type { WheelState } from "./vehicle";
 
 const FIXED_DT = 1 / 60;
 const STORAGE_PREFIX = "city-driving.ghost.v1.";
@@ -22,22 +23,13 @@ export class GhostReplay {
   private key = "";
   private readonly position = new THREE.Vector3();
   private readonly quaternion = new THREE.Quaternion();
-  private readonly wheels = fakeWheels();
 
   private readonly group = new THREE.Group();
-  private readonly mesh: CarMesh;
+  /** Built the first time each car has a run to replay. */
+  private readonly cars = new Map<string, { mesh: CarMesh; wheels: WheelState[] }>();
+  private car: { mesh: CarMesh; wheels: WheelState[] } | null = null;
 
   constructor() {
-    this.mesh = new CarMesh();
-    // Slightly different colour and a touch transparent so the ghost never
-    // reads as "the real car".
-    const body = this.mesh.group.children[0] as THREE.Mesh;
-    const bodyMat = body.material as THREE.MeshLambertMaterial;
-    bodyMat.color.setHex(0x8ea4b8);
-    bodyMat.transparent = true;
-    bodyMat.opacity = 0.45;
-    this.mesh.shadow.visible = false;
-    this.mesh.addTo(this.group);
     this.group.visible = false;
   }
 
@@ -60,7 +52,7 @@ export class GhostReplay {
   }
 
   update(currentLapSeconds: number): void {
-    if (!this.active || !this.samples) {
+    if (!this.active || !this.samples || !this.car) {
       this.group.visible = false;
       return;
     }
@@ -73,14 +65,21 @@ export class GhostReplay {
     const s = this.samples;
     const pos = this.position.set(s[o], s[o + 1], s[o + 2]);
     const quat = this.quaternion.set(s[o + 3], s[o + 4], s[o + 5], s[o + 6]);
-    // Wheels need an explicit update so they don't fly to the origin.
-    this.mesh.update(pos, quat, this.wheels, false);
+    this.car.mesh.update(pos, quat, this.car.wheels, false);
     this.group.visible = true;
   }
 
-  /** Switches to the saved run for one race. */
-  load(raceId: string): void {
-    this.key = STORAGE_PREFIX + raceId;
+  /** Switches to the saved run for one race in one car. */
+  load(raceId: string, spec: CarSpec): void {
+    this.key = STORAGE_PREFIX + raceId + (spec === FIRST_CAR ? "" : `.${spec.id}`);
+    let car = this.cars.get(spec.id);
+    if (!car) {
+      car = { mesh: new CarMesh(spec, true), wheels: parkedWheels(spec) };
+      this.cars.set(spec.id, car);
+      this.group.add(car.mesh.root);
+    }
+    this.car = car;
+    for (const other of this.cars.values()) other.mesh.root.visible = other === car;
     this.samples = null;
     try {
       const raw = localStorage.getItem(this.key);
@@ -99,36 +98,6 @@ export class GhostReplay {
       // Private-mode storage is non-fatal.
     }
   }
-}
-
-// The ghost doesn't care about suspension state; the wheels just need to sit
-// attached to the chassis so CarMesh.update can position them.
-function fakeWheels(): WheelState[] {
-  return [0, 1, 2, 3].map((i) => {
-    const isFront = i < 2;
-    const sideSign = i % 2 === 0 ? -1 : 1;
-    return {
-      index: i,
-      isFront,
-      local: new THREE.Vector3(
-        sideSign * HALF_TRACK,
-        -WHEEL_RADIUS,
-        isFront ? -HALF_WHEELBASE : HALF_WHEELBASE,
-      ),
-      center: new THREE.Vector3(),
-      contactPoint: new THREE.Vector3(),
-      normal: new THREE.Vector3(0, 1, 0),
-      contact: true,
-      compression: 0,
-      load: 0,
-      steer: 0,
-      spin: 0,
-      droop: WHEEL_RADIUS,
-      slipRatio: 0,
-      lateralSlip: 0,
-      slipOmega: 0,
-    };
-  });
 }
 
 // --- base64 <-> Float32Array ------------------------------------------------

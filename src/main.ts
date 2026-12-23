@@ -10,12 +10,14 @@ import {
 } from "./graphics";
 import { Vehicle } from "./vehicle";
 import { CarMesh } from "./car-mesh";
+import { CARS, FIRST_CAR, type CarId, type CarSpec } from "./cars";
+import { HiddenCars, clearOfHidingSpots } from "./hidden-cars";
 import { SkidMarks } from "./skidmarks";
 import { ChaseCamera } from "./chase-camera";
 import { EngineAudio } from "./audio";
 import { Hud, type FrameStats } from "./hud";
 import { Input, type InputState } from "./input";
-import { buildTuningPanel, loadTuning } from "./tuning";
+import { buildTuningPanel, loadTuning, type Tuning } from "./tuning";
 import { GhostReplay } from "./ghost";
 import { GameUi } from "./game-ui";
 import { CityMap } from "./map";
@@ -36,7 +38,6 @@ import { RIVER, districtAt, nearestRoad } from "./city/layout";
 
 const FIXED_DT = 1 / 60;
 const MAX_STEPS_PER_FRAME = 5;
-const RIDE_HEIGHT = 0.75;
 const START = { x: 6, z: -190, yaw: 0 };
 const BEST_JUMP_KEY = "city-driving.jump.v1";
 
@@ -77,21 +78,40 @@ async function boot(): Promise<void> {
   world.integrationParameters.dt = FIXED_DT;
 
   const city = new City(scene, RAPIER, world);
-  const props = new Props(scene, RAPIER, world, city.propSpawns);
+  const props = new Props(scene, RAPIER, world, city.propSpawns.filter(clearOfHidingSpots));
   const traffic = new Traffic(scene, RAPIER, world);
   const pedestrians = new Pedestrians(scene);
   const races = new Races(scene, (x, z) => city.heightAt(x, z));
 
-  const tuning = loadTuning();
+  const hiddenCars = new HiddenCars(scene, RAPIER, world, (x, z) => city.heightAt(x, z));
+
+  // --- Your cars -----------------------------------------------------------
+  const tunings = new Map<CarId, Tuning>();
+  const tuningKey = (spec: CarSpec) => (spec === FIRST_CAR ? "" : spec.id);
+  const tuningFor = (spec: CarSpec): Tuning => {
+    let tuning = tunings.get(spec.id);
+    if (!tuning) tunings.set(spec.id, (tuning = loadTuning(tuningKey(spec), spec.tuning)));
+    return tuning;
+  };
+  const carMeshes = new Map<CarId, CarMesh>();
+  const meshFor = (spec: CarSpec): CarMesh => {
+    let mesh = carMeshes.get(spec.id);
+    if (!mesh) {
+      mesh = new CarMesh(spec);
+      carMeshes.set(spec.id, mesh);
+      scene.add(mesh.root);
+    }
+    return mesh;
+  };
   const vehicle = new Vehicle(
     RAPIER,
     world,
-    tuning,
-    new THREE.Vector3(START.x, RIDE_HEIGHT, START.z),
+    hiddenCars.last,
+    tuningFor(hiddenCars.last),
+    new THREE.Vector3(START.x, hiddenCars.last.rideHeight, START.z),
     KERB_GROUP,
   );
-  const carMesh = new CarMesh();
-  carMesh.addTo(scene);
+  let carMesh = meshFor(vehicle.spec);
   const skidMarks = new SkidMarks();
   scene.add(skidMarks.mesh);
   const ghost = new GhostReplay();
@@ -116,9 +136,6 @@ async function boot(): Promise<void> {
   // --- Developer panels ----------------------------------------------------
   const devPanels = ["perf", "telemetry", "tuning", "gfx"].map((id) => document.getElementById(id)!);
   const hud = new Hud(devPanels[0], devPanels[1], [devPanels[2], devPanels[3]]);
-  buildTuningPanel(devPanels[2], tuning, (key) => {
-    if (key === "mass" || key === "comHeight") vehicle.applyMassProperties();
-  });
   const gfxPanel = buildGfxPanel(devPanels[3], gfxName, applyGfx);
   let devMode = false;
   input.onPress("F1", () => {
@@ -135,10 +152,65 @@ async function boot(): Promise<void> {
   };
 
   function putCar(x: number, z: number, yaw: number): void {
-    vehicle.place({ x, y: city.heightAt(x, z) + RIDE_HEIGHT, z }, yaw);
-    traffic.clear(vehicle.position, 9);
+    vehicle.place({ x, y: city.heightAt(x, z) + vehicle.spec.rideHeight, z }, yaw);
+    traffic.clear(vehicle.position, 7 + vehicle.spec.shape.reach[1]);
     chase.snap();
     airborne = null;
+  }
+
+  /** Points everything that cares about the car at the one you are in now. */
+  function settleInto(spec: CarSpec): void {
+    carMesh.root.visible = false;
+    carMesh = meshFor(spec);
+    carMesh.root.visible = true;
+    chase.rig = spec.camera;
+    audio.voice = spec.voice;
+    pedestrians.reach = spec.shape.reach;
+    probe.reach = spec.shape.reach;
+    races.car = spec;
+    buildTuningPanel(devPanels[2], tuningKey(spec), tuningFor(spec), spec.tuning, (key) => {
+      if (key === "mass" || key === "comHeight") vehicle.applyMassProperties();
+    });
+    ui.garage(hiddenCars.owned, spec, hiddenCars.hints());
+  }
+
+  function takeHiddenCar(spec: CarSpec): void {
+    const at = hiddenCars.take(spec);
+    if (!at) return;
+    vehicle.become(spec, tuningFor(spec));
+    vehicle.place({ x: at.x, y: at.y + 0.1, z: at.z }, at.yaw);
+    traffic.clear(vehicle.position, 7 + spec.shape.reach[1]);
+    settleInto(spec);
+    hiddenCars.remember(spec);
+    chase.snap();
+    airborne = null;
+    audio.chime([523, 659, 784, 1047], 0.1);
+    ui.toast(spec.name, "It's yours. Press V to switch cars.");
+  }
+
+  /** On to the next car you own that has room to stand here. */
+  function switchCar(): void {
+    const { owned } = hiddenCars;
+    if (owned.length < 2) return ui.toast("One car so far", "More are hidden around the city. Press M for hints.");
+    if (races.phase === "countdown" || races.phase === "racing") return ui.toast("Finish the race first");
+    const upright = 1 - 2 * (vehicle.quaternion.x ** 2 + vehicle.quaternion.z ** 2);
+    if (vehicle.telemetry.wheelsOnGround < 2 || upright < 0.6) return ui.toast("Get your wheels on the ground first");
+
+    const tight: string[] = [];
+    const from = owned.indexOf(vehicle.spec);
+    for (let i = 1; i < owned.length; i++) {
+      const spec = owned[(from + i) % owned.length];
+      if (!vehicle.fits(spec)) {
+        tight.push(spec.name.toLowerCase());
+        continue;
+      }
+      vehicle.become(spec, tuningFor(spec));
+      settleInto(spec);
+      hiddenCars.remember(spec);
+      ui.toast(spec.name, tight.length ? `No room here for the ${tight.join(" or the ")}.` : "");
+      return;
+    }
+    ui.toast("Too tight to switch here");
   }
 
   /** Rights the car on the nearest street, in the lane that matches its heading. */
@@ -157,7 +229,7 @@ async function boot(): Promise<void> {
     skidMarks.clear();
     putCar(race.start.x, race.start.z, race.start.yaw);
     traffic.clear(vehicle.position, 34);
-    ghost.load(race.id);
+    ghost.load(race.id, vehicle.spec);
     races.begin(race);
   }
 
@@ -190,6 +262,7 @@ async function boot(): Promise<void> {
   input.onPress("KeyE", () => {
     if (races.phase === "roam" && races.nearby) startRace(races.nearby);
     else if (races.phase === "finished" && races.current) startRace(races.current);
+    else if (races.phase === "roam" && hiddenCars.nearby) takeHiddenCar(hiddenCars.nearby);
   });
   input.onPress("Escape", () => {
     if (ui.mapOpen) ui.toggleMap(false);
@@ -197,9 +270,10 @@ async function boot(): Promise<void> {
   });
   input.onPress("KeyM", () => ui.toggleMap());
   input.onPress("KeyH", () => {
-    audio.horn();
+    audio.horn(0.18, vehicle.spec.voice.horn);
     hornUntil = simSeconds + 1;
   });
+  input.onPress("KeyV", switchCar);
   input.onPress("KeyC", () => chase.cycleMode());
   input.onPress("KeyN", () => ui.toast(audio.toggleMute() ? "Sound off" : "Sound on"));
   input.onPress("KeyP", () => (paused = !paused));
@@ -275,7 +349,9 @@ async function boot(): Promise<void> {
     position: vehicle.position,
     velocity,
     heading: new THREE.Vector3(0, 0, -1),
+    reach: vehicle.spec.shape.reach,
   };
+  settleInto(vehicle.spec);
 
   /** One fixed step. The render loop and any scripted test share this exactly. */
   function step(state: InputState): void {
@@ -301,9 +377,10 @@ async function boot(): Promise<void> {
     }
     if (props.step(vehicle.position) > 0) audio.clatter();
 
-    skidMarks.update(vehicle.wheels);
+    skidMarks.update(vehicle.wheels, vehicle.spec.shape.wheelWidth);
     trackJump();
     races.step(FIXED_DT, vehicle.position, vehicle.quaternion);
+    hiddenCars.step(vehicle.position, vehicle.spec.shape.reach[1]);
 
     // On its roof or side and going nowhere: set it back on its wheels.
     const upright = 1 - 2 * (vehicle.quaternion.x ** 2 + vehicle.quaternion.z ** 2);
@@ -350,7 +427,17 @@ async function boot(): Promise<void> {
     const { makeAutopilot } = await import("./dev/autopilot");
     const { makeHandlingProbe } = await import("./dev/handling");
     const game = {
-      vehicle, city, props, traffic, races, world, tuning, scene, chase, ui, putCar, startRace,
+      vehicle, city, props, traffic, races, world, scene, chase, ui, hiddenCars, putCar, startRace, switchCar,
+      get tuning() {
+        return tuningFor(vehicle.spec);
+      },
+      /** Drives any car, found or not, without saving it. */
+      use: (id: CarId) => {
+        const spec = CARS.find((c) => c.id === id)!;
+        vehicle.become(spec, tuningFor(spec));
+        settleInto(spec);
+      },
+      take: takeHiddenCar,
       get renderer() {
         return renderer;
       },
@@ -406,6 +493,7 @@ async function boot(): Promise<void> {
     pedestrians.update(dt, vehicle.position, velocity, simSeconds < hornUntil);
     city.render(chase.camera.position, seconds);
     races.render(seconds, chase.camera.position);
+    hiddenCars.render(seconds, chase.camera.position);
     audio.update(vehicle.telemetry);
     ghost.update(races.seconds);
     renderer.render(scene, chase.camera);
@@ -441,7 +529,7 @@ async function boot(): Promise<void> {
         distance: Math.hypot(dx, dz),
       };
     }
-    ui.race(races, aim);
+    ui.race(races, aim, hiddenCars);
     if (!introGone && simSeconds > 14) {
       introGone = true;
       ui.dismissIntro();

@@ -1,3 +1,6 @@
+import type { CarSpec } from "./cars";
+import type { District } from "./city/layout";
+import type { HiddenCars } from "./hidden-cars";
 import { formatTime, medalFor, type RaceDef, type Races } from "./races";
 
 /**
@@ -56,9 +59,10 @@ export class GameUi {
   }
 
   /** `bearing` is the target direction relative to the view, 0 = straight ahead. */
-  race(races: Races, aim: { bearing: number; distance: number } | null): void {
+  race(races: Races, aim: { bearing: number; distance: number } | null, cars: HiddenCars): void {
     const { phase, current } = races;
-    this.showPrompt(phase === "roam" ? races.nearby : null, races);
+    if (phase === "roam" && !races.nearby && cars.nearby) this.offerCar(cars.nearby, cars);
+    else this.showPrompt(phase === "roam" ? races.nearby : null, races);
 
     const active = current !== null && (phase === "racing" || phase === "countdown");
     this.raceBar.hidden = !active;
@@ -120,6 +124,42 @@ export class GameUi {
     this.toastTimer = window.setTimeout(() => this.toastEl.classList.remove("show"), 2600);
   }
 
+  /** The car list beside the map: what you have, and which districts to search. */
+  garage(owned: readonly CarSpec[], driving: CarSpec, hints: readonly { district: District; count: number }[]): void {
+    $("owned").replaceChildren(
+      ...owned.map((car) => {
+        const row = document.createElement("li");
+        const name = document.createElement("b");
+        name.textContent = car.name;
+        row.append(name, car === driving ? "You're in it" : car.blurb);
+        return row;
+      }),
+    );
+    $("hints").replaceChildren(
+      ...(hints.length
+        ? hints.map(({ district, count }) => {
+            const row = document.createElement("li");
+            const where = district === "Harbour" ? "the Harbour" : district;
+            row.textContent = `${count} ${count === 1 ? "car" : "cars"} hidden in ${where}`;
+            return row;
+          })
+        : [Object.assign(document.createElement("li"), { textContent: "You found every hidden car." })]),
+    );
+  }
+
+  private offerCar(car: CarSpec, cars: HiddenCars): void {
+    const id = `car:${car.id}`;
+    if (id === this.promptId) return;
+    this.promptId = id;
+    this.prompt.hidden = false;
+    this.dismissIntro();
+    this.prompt.classList.add("car");
+    text($("prompt-name"), car.name);
+    text($("prompt-blurb"), `${car.blurb}.`);
+    text($("prompt-action"), "Take it");
+    text($("prompt-best"), `Hidden car ${cars.owned.length} of ${cars.total}`);
+  }
+
   private showPrompt(race: RaceDef | null, races: Races): void {
     const id = race?.id ?? "";
     if (id === this.promptId) return;
@@ -127,6 +167,8 @@ export class GameUi {
     this.prompt.hidden = race === null;
     if (!race) return;
     this.dismissIntro();
+    this.prompt.classList.remove("car");
+    text($("prompt-action"), "Race");
     text($("prompt-name"), race.name);
     text($("prompt-blurb"), race.blurb);
     const best = races.bestFor(race);
