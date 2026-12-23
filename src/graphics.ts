@@ -37,7 +37,7 @@ export const GFX_PRESETS: Record<GfxName, GfxPreset> = {
   high: { label: "High", antialias: true, maxPixelRatio: Infinity, scale: 1, minScale: 0.75, frameInterval: 1 },
 };
 
-const STORAGE_KEY = "driving-game.graphics.v1";
+const STORAGE_KEY = "city-driving.graphics.v1";
 
 function isGfxName(value: unknown): value is GfxName {
   return value === "low" || value === "balanced" || value === "high";

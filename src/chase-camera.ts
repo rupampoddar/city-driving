@@ -25,17 +25,34 @@ const _offset = new THREE.Vector3();
 const _lookAt = new THREE.Vector3();
 const _fwd = new THREE.Vector3();
 const _flatVelocity = new THREE.Vector3();
+const _pivot = new THREE.Vector3();
 
 export class ChaseCamera {
   readonly camera: THREE.PerspectiveCamera;
   mode: CameraMode = "chase";
 
+  /** Returns how much of the way from the car to the camera is unobstructed, 0..1. */
+  sightline: (from: THREE.Vector3, to: THREE.Vector3) => number = () => 1;
+
+  private shake = 0;
+  /** Eased camera position before any pull-in for obstacles. */
+  private readonly eased = new THREE.Vector3();
   private readonly smoothedTarget = new THREE.Vector3();
   private yaw = 0;
   private initialised = false;
 
   constructor(aspect: number) {
-    this.camera = new THREE.PerspectiveCamera(BASE_FOV, aspect, 0.3, 800);
+    this.camera = new THREE.PerspectiveCamera(BASE_FOV, aspect, 0.35, 1500);
+  }
+
+  /** Kick from an impact, 0..1. */
+  jolt(amount: number): void {
+    this.shake = Math.max(this.shake, amount);
+  }
+
+  /** Jump behind the car instead of sweeping across the map. */
+  snap(): void {
+    this.initialised = false;
   }
 
   cycleMode(): CameraMode {
@@ -85,7 +102,7 @@ export class ChaseCamera {
     if (!this.initialised) {
       this.yaw = targetYaw;
       this.smoothedTarget.copy(position);
-      this.camera.position
+      this.eased
         .copy(position)
         .add(_offset.set(-Math.sin(targetYaw), 0, Math.cos(targetYaw)).multiplyScalar(CHASE_DISTANCE))
         .setY(position.y + CHASE_HEIGHT);
@@ -105,11 +122,24 @@ export class ChaseCamera {
     _desired.copy(position).add(_offset);
 
     this.smoothedTarget.lerp(position, smoothing(9, dt));
-    this.camera.position.lerp(_desired, smoothing(7.5, dt));
+    this.eased.lerp(_desired, smoothing(7.5, dt));
+    this.camera.position.copy(this.eased);
 
     // Look slightly ahead of the car so corner entry is visible before it arrives.
     _lookAt.copy(this.smoothedTarget).setY(this.smoothedTarget.y + 1.1);
     _lookAt.addScaledVector(_flatVelocity, 0.12);
+
+    // Buildings: pull in along the line of sight, without disturbing the
+    // smoothed position the camera eases back out to.
+    _pivot.copy(position).setY(position.y + 1.2);
+    const clear = this.sightline(_pivot, this.eased);
+    if (clear < 1) this.camera.position.lerpVectors(_pivot, this.eased, Math.max(clear, 0.18));
+
+    if (this.shake > 0.005) {
+      this.camera.position.x += (Math.random() - 0.5) * this.shake * 0.5;
+      this.camera.position.y += (Math.random() - 0.5) * this.shake * 0.5;
+      this.shake *= Math.exp(-dt * 9);
+    }
     this.camera.lookAt(_lookAt);
 
     this.setSpeedFov(telemetry.speed);

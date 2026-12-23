@@ -1,0 +1,139 @@
+import { formatTime, medalFor, type RaceDef, type Races } from "./races";
+
+/**
+ * The player's screen: speed, street sign, map, and whatever a race needs. Every
+ * element exists from the start and is only shown, hidden or retexted.
+ */
+
+const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+
+const MEDAL_NAMES = { gold: "Gold", silver: "Silver", bronze: "Bronze" } as const;
+
+export class GameUi {
+  readonly mini = $<HTMLCanvasElement>("minimap");
+  readonly full = $<HTMLCanvasElement>("fullmap");
+
+  private readonly speed = $("speed-value");
+  private readonly gear = $("gear");
+  private readonly street = $("street");
+  private readonly district = $("district");
+  private readonly prompt = $("prompt");
+  private readonly raceBar = $("race-bar");
+  private readonly raceTime = $("race-time");
+  private readonly raceLeft = $("race-left");
+  private readonly raceAim = $("race-aim");
+  private readonly raceDistance = $("race-distance");
+  private readonly raceArrow = $("race-arrow");
+  private readonly count = $("count");
+  private readonly result = $("result");
+  private readonly toastEl = $("toast");
+  private readonly mapPanel = $("map-panel");
+  private readonly intro = $("intro");
+  private promptId = "";
+  private toastTimer = 0;
+  private countTimer = 0;
+
+  get mapOpen(): boolean {
+    return !this.mapPanel.hidden;
+  }
+
+  toggleMap(open = !this.mapOpen): void {
+    this.mapPanel.hidden = !open;
+  }
+
+  dismissIntro(): void {
+    this.intro.classList.add("gone");
+  }
+
+  drive(speed: number, gear: number): void {
+    text(this.speed, String(Math.round(speed * 3.6)));
+    text(this.gear, gear === -1 ? "R" : String(gear));
+  }
+
+  place(street: string, district: string): void {
+    text(this.street, street);
+    text(this.district, district);
+  }
+
+  /** `bearing` is the target direction relative to the view, 0 = straight ahead. */
+  race(races: Races, aim: { bearing: number; distance: number } | null): void {
+    const { phase, current } = races;
+    this.showPrompt(phase === "roam" ? races.nearby : null, races);
+
+    const active = current !== null && (phase === "racing" || phase === "countdown");
+    this.raceBar.hidden = !active;
+    if (!active || !current) return;
+    text(this.raceTime, formatTime(races.seconds));
+    const done = races.collected.filter(Boolean).length;
+    text(this.raceLeft, `${done} of ${current.checkpoints.length}`);
+    const medal = medalFor(current, races.seconds);
+    text(
+      this.raceAim,
+      medal ? `${MEDAL_NAMES[medal]} until ${formatTime(current.medals[medal === "gold" ? 0 : medal === "silver" ? 1 : 2])}` : "Keep going",
+    );
+    if (aim) {
+      this.raceArrow.style.transform = `rotate(${aim.bearing}rad)`;
+      text(this.raceDistance, `${Math.round(aim.distance / 10) * 10} m`);
+    }
+  }
+
+  counting(n: number): void {
+    clearTimeout(this.countTimer);
+    this.count.hidden = false;
+    text(this.count, n > 0 ? String(n) : "Go");
+    // Restart the pop animation.
+    this.count.classList.remove("pop");
+    void this.count.offsetWidth;
+    this.count.classList.add("pop");
+    if (n === 0) this.countTimer = window.setTimeout(() => (this.count.hidden = true), 700);
+  }
+
+  showResult(races: Races): void {
+    const r = races.result;
+    if (!r) return;
+    text($("result-name"), r.race.name);
+    text($("result-time"), formatTime(r.seconds));
+    const medal = $("result-medal");
+    medal.dataset.medal = r.medal ?? "none";
+    text(medal, r.medal ? `${MEDAL_NAMES[r.medal]} medal` : `Bronze is ${formatTime(r.race.medals[2])}`);
+    text(
+      $("result-note"),
+      r.isBest
+        ? r.previousBest === null
+          ? "Your first time here. Race again to chase your ghost."
+          : `New best, ${(r.previousBest - r.seconds).toFixed(2)} s quicker.`
+        : `Your best is ${formatTime(r.previousBest!)}.`,
+    );
+    this.result.hidden = false;
+  }
+
+  hideRace(): void {
+    this.result.hidden = true;
+    this.count.hidden = true;
+  }
+
+  toast(title: string, detail = ""): void {
+    clearTimeout(this.toastTimer);
+    text($("toast-title"), title);
+    text($("toast-detail"), detail);
+    this.toastEl.classList.add("show");
+    this.toastTimer = window.setTimeout(() => this.toastEl.classList.remove("show"), 2600);
+  }
+
+  private showPrompt(race: RaceDef | null, races: Races): void {
+    const id = race?.id ?? "";
+    if (id === this.promptId) return;
+    this.promptId = id;
+    this.prompt.hidden = race === null;
+    if (!race) return;
+    this.dismissIntro();
+    text($("prompt-name"), race.name);
+    text($("prompt-blurb"), race.blurb);
+    const best = races.bestFor(race);
+    text($("prompt-best"), best === null ? `Gold: ${formatTime(race.medals[0])}` : `Your best: ${formatTime(best)}`);
+  }
+}
+
+function text(el: HTMLElement, value: string): void {
+  if (el.textContent !== value) el.textContent = value;
+}

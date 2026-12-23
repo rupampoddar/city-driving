@@ -1,8 +1,8 @@
 import * as THREE from "three";
-import { WHEEL_RADIUS, WHEEL_WIDTH, type WheelState } from "./vehicle";
+import { HALF_WHEELBASE, WHEEL_RADIUS, WHEEL_WIDTH, type WheelState } from "./vehicle";
 
 /**
- * Low-poly car built from boxes and cylinders, plus a blob shadow.
+ * Low-poly hatchback built from two extruded profiles, plus a blob shadow.
  *
  * The blob shadow is the technique from the plan: instead of a shadow map, one
  * textured quad is placed at the average wheel contact point and oriented to the
@@ -32,38 +32,62 @@ export class CarMesh {
   private readonly brakeLights: THREE.MeshBasicMaterial;
 
   constructor() {
-    const bodyMaterial = new THREE.MeshLambertMaterial({ color: 0xd9532c, flatShading: true });
-    const trimMaterial = new THREE.MeshLambertMaterial({ color: 0x2b2f36, flatShading: true });
-    const glassMaterial = new THREE.MeshLambertMaterial({ color: 0x18324a, flatShading: true });
+    const bodyMaterial = new THREE.MeshLambertMaterial({ color: 0xd9472b, flatShading: true });
+    const roofMaterial = new THREE.MeshLambertMaterial({ color: 0xf1ead9, flatShading: true });
+    const trimMaterial = new THREE.MeshLambertMaterial({ color: 0x24282e, flatShading: true });
+    const glassMaterial = new THREE.MeshLambertMaterial({ color: 0x1b3244, flatShading: true });
 
-    // At static ride height the wheel centres sit at body-space y ≈ -0.33 and the
-    // wheels reach out to x = ±0.91. The body is deliberately narrower and higher
-    // than that, so the wheels are visibly proud of it — a car whose bodywork
-    // swallows its wheels reads as a brick, and you lose all sense of suspension.
-    const hull = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.5, 4.1), bodyMaterial);
-    hull.position.y = -0.05;
+    // At static ride height the wheel centres sit at body-space y ≈ -0.33. The
+    // body is a side profile with real wheel arches cut into it, pulled across
+    // the width of the car; the wheels stand just proud of it.
+    const side = new THREE.Shape();
+    side.moveTo(-2.02, -0.24);
+    side.lineTo(-2.06, 0.04);
+    side.lineTo(-1.9, 0.17);
+    side.lineTo(-0.82, 0.3);
+    side.lineTo(1.72, 0.36);
+    side.lineTo(2.0, 0.3);
+    side.lineTo(2.04, -0.2);
+    side.lineTo(HALF_WHEELBASE + 0.42, -0.26);
+    side.absarc(HALF_WHEELBASE, -0.28, 0.42, 0, Math.PI, false);
+    side.lineTo(-HALF_WHEELBASE + 0.42, -0.28);
+    side.absarc(-HALF_WHEELBASE, -0.28, 0.42, 0, Math.PI, false);
+    side.closePath();
+    const hull = new THREE.Mesh(acrossCar(side, 1.62, 0.05), bodyMaterial);
 
-    const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.44, 1.85), glassMaterial);
-    cabin.position.set(0, 0.42, 0.15);
+    const glass = new THREE.Shape();
+    glass.moveTo(-0.86, 0.28);
+    glass.lineTo(-0.18, 0.74);
+    glass.lineTo(1.28, 0.76);
+    glass.lineTo(1.78, 0.34);
+    glass.closePath();
+    const cabin = new THREE.Mesh(taperTop(acrossCar(glass, 1.42, 0.02), 0.3, 0.76, 0.82), glassMaterial);
 
-    const roof = new THREE.Mesh(new THREE.BoxGeometry(1.24, 0.08, 1.45), bodyMaterial);
-    roof.position.set(0, 0.66, 0.22);
+    const roof = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.06, 1.5), roofMaterial);
+    roof.position.set(0, 0.79, 0.56);
+    const spoiler = new THREE.Mesh(new THREE.BoxGeometry(1.22, 0.05, 0.3), bodyMaterial);
+    spoiler.position.set(0, 0.79, 1.42);
+    spoiler.rotation.x = -0.12;
 
-    // A visible nose makes the car's heading readable in a chase camera.
-    const nose = new THREE.Mesh(new THREE.BoxGeometry(1.44, 0.2, 0.45), trimMaterial);
-    nose.position.set(0, -0.02, -2.0);
+    const bumperFront = new THREE.Mesh(new THREE.BoxGeometry(1.68, 0.16, 0.2), trimMaterial);
+    bumperFront.position.set(0, -0.2, -2.02);
+    const bumperRear = new THREE.Mesh(new THREE.BoxGeometry(1.68, 0.2, 0.2), trimMaterial);
+    bumperRear.position.set(0, -0.18, 2.0);
+    const plate = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.12, 0.02), roofMaterial);
+    plate.position.set(0, 0.0, 2.1);
 
-    const splitter = new THREE.Mesh(new THREE.BoxGeometry(1.56, 0.07, 0.28), trimMaterial);
-    splitter.position.set(0, -0.28, -2.06);
-
-    const wing = new THREE.Mesh(new THREE.BoxGeometry(1.36, 0.06, 0.3), trimMaterial);
-    wing.position.set(0, 0.44, 1.95);
-
+    const headMaterial = new THREE.MeshBasicMaterial({ color: 0xfff3cf });
     this.brakeLights = new THREE.MeshBasicMaterial({ color: 0x3d0a06 });
-    const tail = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.14, 0.07), this.brakeLights);
-    tail.position.set(0, 0.02, 2.08);
-
-    this.group.add(hull, cabin, roof, nose, splitter, wing, tail);
+    this.group.add(hull, cabin, roof, spoiler, bumperFront, bumperRear, plate);
+    for (const x of [-0.6, 0.6]) {
+      const head = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.14, 0.08), headMaterial);
+      head.position.set(x, 0.05, -2.07);
+      const tail = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.17, 0.06), this.brakeLights);
+      tail.position.set(x, 0.17, 2.07);
+      const mirror = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.13, 0.12), bodyMaterial);
+      mirror.position.set(x * 1.46, 0.42, -0.5);
+      this.group.add(head, tail, mirror);
+    }
 
     // Cylinder's axis is +Y by default; roll it onto +X so it becomes a wheel.
     const wheelGeometry = new THREE.CylinderGeometry(
@@ -188,6 +212,30 @@ export class CarMesh {
     _shadowBasis.makeBasis(_shadowRight, _avgNormal, _shadowBack);
     this.shadow.quaternion.setFromRotationMatrix(_shadowBasis);
   }
+}
+
+/** Extrudes a side profile (x = along the car, y = up) across the car's width. */
+function acrossCar(shape: THREE.Shape, width: number, bevel: number): THREE.BufferGeometry {
+  const geometry = new THREE.ExtrudeGeometry(shape, {
+    depth: width - bevel * 2,
+    bevelEnabled: true,
+    bevelSize: bevel,
+    bevelThickness: bevel,
+    bevelSegments: 1,
+    curveSegments: 7,
+  });
+  return geometry.translate(0, 0, -(width / 2 - bevel)).rotateY(-Math.PI / 2);
+}
+
+/** Narrows a shape towards its top, so a cabin leans inwards. */
+function taperTop(geometry: THREE.BufferGeometry, y0: number, y1: number, narrow: number): THREE.BufferGeometry {
+  const p = geometry.getAttribute("position");
+  for (let i = 0; i < p.count; i++) {
+    const t = THREE.MathUtils.clamp((p.getY(i) - y0) / (y1 - y0), 0, 1);
+    p.setX(i, p.getX(i) * (1 - t * (1 - narrow)));
+  }
+  geometry.computeVertexNormals();
+  return geometry;
 }
 
 function makeBlobTexture(): THREE.Texture {

@@ -28,9 +28,10 @@ export interface Tuning {
 
   // Steering
   steerMax: number;
-  steerAtSpeed: number;
+  corneringG: number;
   steerRate: number;
   counterSteer: number;
+  stability: number;
 
   // Drivetrain
   peakTorque: number;
@@ -46,7 +47,45 @@ export interface Tuning {
   downforce: number;
 }
 
+/**
+ * The city car: a warm hatchback. Calm on a keyboard at any speed, slides only
+ * when you pull the handbrake, soft enough to land jumps.
+ */
 export const DEFAULT_TUNING: Tuning = {
+  mass: 1200,
+  comHeight: -0.3,
+
+  springRate: 42000,
+  damperCompression: 3200,
+  damperRebound: 4200,
+  restLength: 0.44,
+  antiRollFront: 9000,
+  antiRollRear: 7000,
+
+  gripFront: 1.8,
+  gripRear: 1.68,
+  latGain: 0.66,
+  loadSensitivity: 0.26,
+
+  steerMax: 32,
+  corneringG: 0.95,
+  steerRate: 3.2,
+  counterSteer: 0.6,
+  stability: 6,
+
+  peakTorque: 205,
+  driveSplit: 0.7,
+  brakeForce: 12500,
+  brakeBias: 0.6,
+  handbrakeGrip: 0.55,
+  engineBrake: 1300,
+  tractionControl: 0.35,
+
+  drag: 0.95,
+  downforce: 0.9,
+};
+
+const TRACK_DAY: Tuning = {
   mass: 1250,
   comHeight: -0.16,
 
@@ -63,9 +102,10 @@ export const DEFAULT_TUNING: Tuning = {
   loadSensitivity: 0.28,
 
   steerMax: 34,
-  steerAtSpeed: 9,
+  corneringG: 1.25,
   steerRate: 4.4,
   counterSteer: 0,
+  stability: 1.5,
 
   peakTorque: 340,
   driveSplit: 1,
@@ -86,11 +126,16 @@ export interface TuningPreset {
 }
 
 /**
- * Starting points, one button each. "Track Day" is the default setup; the
+ * Starting points, one button each. "City" is the default setup; the
  * others bend the same chassis toward a personality. Every value stays
  * inside the slider ranges — presets are just shortcuts, not cheat codes.
  */
 export const PRESETS: readonly TuningPreset[] = [
+  {
+    name: "City",
+    blurb: "The default: calm at speed, and slides when you ask it to.",
+    values: { ...DEFAULT_TUNING },
+  },
   {
     name: "Commuter",
     blurb: "Soft, understeery, all-wheel drive, strong traction control. Forgiving.",
@@ -108,9 +153,10 @@ export const PRESETS: readonly TuningPreset[] = [
       latGain: 0.6,
       loadSensitivity: 0.3,
       steerMax: 30,
-      steerAtSpeed: 12,
+      corneringG: 0.8,
       steerRate: 3.5,
       counterSteer: 0.25,
+      stability: 6,
       peakTorque: 260,
       driveSplit: 0.5,
       brakeForce: 10000,
@@ -124,8 +170,8 @@ export const PRESETS: readonly TuningPreset[] = [
   },
   {
     name: "Track Day",
-    blurb: "The default setup — balanced, predictable, quick enough to bite.",
-    values: { ...DEFAULT_TUNING },
+    blurb: "Balanced, predictable, quick enough to bite.",
+    values: { ...TRACK_DAY },
   },
   {
     name: "Qualifier",
@@ -144,9 +190,10 @@ export const PRESETS: readonly TuningPreset[] = [
       latGain: 0.78,
       loadSensitivity: 0.25,
       steerMax: 38,
-      steerAtSpeed: 8,
+      corneringG: 1.4,
       steerRate: 5.5,
       counterSteer: 0,
+      stability: 1,
       peakTorque: 460,
       driveSplit: 1,
       brakeForce: 16000,
@@ -175,9 +222,10 @@ export const PRESETS: readonly TuningPreset[] = [
       latGain: 0.55,
       loadSensitivity: 0.35,
       steerMax: 52,
-      steerAtSpeed: 20,
+      corneringG: 1.7,
       steerRate: 6.5,
       counterSteer: 0.5,
+      stability: 0,
       peakTorque: 420,
       driveSplit: 1,
       brakeForce: 11000,
@@ -237,9 +285,10 @@ const SECTIONS: Section[] = [
     title: "Steering",
     knobs: [
       { key: "steerMax", label: "max angle", min: 10, max: 55, step: 0.5, unit: "°" },
-      { key: "steerAtSpeed", label: "angle @ 200km/h", min: 2, max: 40, step: 0.5, unit: "°" },
+      { key: "corneringG", label: "cornering at full lock", min: 0.4, max: 2, step: 0.05, unit: "g" },
       { key: "steerRate", label: "rate", min: 1, max: 12, step: 0.1, unit: "/s" },
       { key: "counterSteer", label: "counter-steer assist", min: 0, max: 1, step: 0.01 },
+      { key: "stability", label: "stability", min: 0, max: 12, step: 0.5 },
     ],
   },
   {
@@ -263,7 +312,7 @@ const SECTIONS: Section[] = [
   },
 ];
 
-const STORAGE_KEY = "driving-game.tuning.v1";
+const STORAGE_KEY = "city-driving.tuning.v2";
 
 export function loadTuning(): Tuning {
   const tuning = { ...DEFAULT_TUNING };

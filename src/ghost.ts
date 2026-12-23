@@ -1,12 +1,12 @@
 /**
- * Ghost car: replays a recorded personal-best lap as a translucent copy of the
+ * Ghost car: replays a recorded personal-best run as a translucent copy of the
  * car mesh.
  *
  * The recorder writes 7 floats per fixed step (x, y, z, qx, qy, qz, qw) into a
  * single Float32Array. The render loop reads sample N where N = floor(lapTime /
  * dt) and feeds it to a clone of the chassis transform.
  *
- * Memory: ~100 KB per lap. localStorage is happy with that.
+ * Memory: ~100 KB per minute. localStorage is happy with that.
  */
 
 import * as THREE from "three";
@@ -14,12 +14,15 @@ import { CarMesh } from "./car-mesh";
 import { type WheelState, WHEEL_RADIUS, HALF_TRACK, HALF_WHEELBASE } from "./vehicle";
 
 const FIXED_DT = 1 / 60;
-// v2: the circuit changed size, old ghost replays no longer match the track.
-const STORAGE_KEY = "driving-game.ghost.v2";
+const STORAGE_PREFIX = "city-driving.ghost.v1.";
 
 export class GhostReplay {
   private samples: Float32Array | null = null;
   private active = false;
+  private key = "";
+  private readonly position = new THREE.Vector3();
+  private readonly quaternion = new THREE.Quaternion();
+  private readonly wheels = fakeWheels();
 
   private readonly group = new THREE.Group();
   private readonly mesh: CarMesh;
@@ -68,18 +71,19 @@ export class GhostReplay {
     );
     const o = sampleIndex * 7;
     const s = this.samples;
-    const pos = new THREE.Vector3(s[o], s[o + 1], s[o + 2]);
-    const quat = new THREE.Quaternion(s[o + 3], s[o + 4], s[o + 5], s[o + 6]);
-    this.mesh.group.position.copy(pos);
-    this.mesh.group.quaternion.copy(quat);
+    const pos = this.position.set(s[o], s[o + 1], s[o + 2]);
+    const quat = this.quaternion.set(s[o + 3], s[o + 4], s[o + 5], s[o + 6]);
     // Wheels need an explicit update so they don't fly to the origin.
-    this.mesh.update(pos, quat, fakeWheels(), false);
+    this.mesh.update(pos, quat, this.wheels, false);
     this.group.visible = true;
   }
 
-  load(): void {
+  /** Switches to the saved run for one race. */
+  load(raceId: string): void {
+    this.key = STORAGE_PREFIX + raceId;
+    this.samples = null;
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
+      const raw = localStorage.getItem(this.key);
       if (!raw) return;
       const decoded = base64ToFloat32(raw);
       if (decoded.length >= 7) this.samples = decoded;
@@ -90,7 +94,7 @@ export class GhostReplay {
 
   private persist(samples: Float32Array): void {
     try {
-      localStorage.setItem(STORAGE_KEY, float32ToBase64(samples));
+      localStorage.setItem(this.key, float32ToBase64(samples));
     } catch {
       // Private-mode storage is non-fatal.
     }

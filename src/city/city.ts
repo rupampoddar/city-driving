@@ -1,0 +1,842 @@
+import * as THREE from "three";
+import type RAPIER from "@dimforge/rapier3d-compat";
+import {
+  AVENUES,
+  BLOCKS,
+  BRIDGES,
+  CITY_HALF,
+  DRAWBRIDGE,
+  EDGES,
+  HARBOUR,
+  KERB_HEIGHT,
+  NODES,
+  PARK,
+  RIVER,
+  RIVER_JUMP,
+  SIDEWALK,
+  WORLD_HALF,
+  makeRandom,
+  type Block,
+  type District,
+  type Rect,
+} from "./layout";
+import {
+  Batch,
+  STYLE,
+  SUN_DIRECTION,
+  bakeShadows,
+  buildSky,
+  makeFacadeMaterial,
+  receiveBakedShadow,
+  type ShadowCaster,
+} from "./geometry";
+import { Hill, distanceToClimb } from "./hill";
+import { Drawbridge } from "./drawbridge";
+import { buildLoop } from "./loop";
+import type { PropKind, PropSpawn } from "./props";
+
+/**
+ * Collision group for paving. Wheels feel kerbs through their raycasts, but the
+ * chassis ignores them — otherwise clipping a 12 cm kerb stops the car dead.
+ */
+export const KERB_GROUP = 0x0002;
+const KERB_COLLISION = (KERB_GROUP << 16) | 0xffff;
+
+const ASPHALT = 0x595c62;
+const YARD = 0x5b5b5a;
+const LAWN = 0x779c4c;
+const PAINT = 0xe4e2da;
+const PAINT_YELLOW = 0xe0ac3a;
+
+const PAVING: Record<District, number> = {
+  Downtown: 0xa9a8a6,
+  "Old Town": 0xb7a793,
+  Eastside: 0xaaa79f,
+  Riverside: 0xb0a89c,
+  Harbour: 0x969592,
+  "Hill Park": 0xaaa79f,
+};
+
+const WALLS: Record<District, number[]> = {
+  Downtown: [0x8d99a6, 0xb9b4a8, 0x71808f, 0xa38f7d, 0xc7c5bf, 0x5f6b78, 0x9d6f5a],
+  "Old Town": [0xe0b27a, 0xd98f6c, 0xe8d3a6, 0xc77458, 0xb9c4a3, 0xe3c3b0, 0x9fb4bd],
+  Eastside: [0xa65b45, 0xb87558, 0xcdbfa8, 0x8e4f41, 0xd6cbb6, 0x9b8672],
+  Riverside: [0xc9b79c, 0x9c6550, 0xd8d0c0, 0x7f98a3, 0xb58d5e, 0xe2dccf],
+  Harbour: [0x7d8f99, 0x9a5a48, 0xa7a59d, 0x5f7a80, 0xb09a72],
+  "Hill Park": [0xcdbfa8],
+};
+
+interface Building {
+  x: number;
+  z: number;
+  y: number;
+  w: number;
+  d: number;
+  h: number;
+  color: number;
+  style: number;
+}
+
+const FACADE_GEOMETRY = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0);
+
+export class City {
+  readonly hill: Hill;
+  readonly drawbridge: Drawbridge;
+  readonly propSpawns: PropSpawn[] = [];
+  /** Ground-floor footprints, for the map. */
+  readonly footprints: Rect[] = [];
+  readonly lawns: Rect[] = [];
+  readonly sky: THREE.Mesh;
+
+  private readonly random = makeRandom(7341);
+  private readonly buildings: Building[] = [];
+  private readonly gables: Building[] = [];
+  private readonly casters: ShadowCaster[] = [];
+  private readonly trees: { x: number; z: number; scale: number; inPark: boolean }[] = [];
+  private readonly paving = new Batch();
+  private readonly solid = new Batch();
+  private readonly paint = new Batch();
+  private readonly water: THREE.Mesh;
+
+  constructor(
+    private readonly scene: THREE.Scene,
+    private readonly rapier: typeof RAPIER,
+    private readonly world: RAPIER.World,
+  ) {
+    const horizon = new THREE.Color(0xdfe6e4);
+    scene.background = horizon;
+    scene.fog = new THREE.Fog(horizon, 160, 1050);
+    this.sky = buildSky(scene, horizon, new THREE.Color(0x4f93cf));
+    const sun = new THREE.DirectionalLight(0xffe9c8, 2.5);
+    sun.position.copy(SUN_DIRECTION).multiplyScalar(200);
+    scene.add(sun, new THREE.HemisphereLight(0xcfe2f5, 0x9a917f, 2.1));
+
+    this.buildGround();
+    this.buildQuays();
+    this.buildBridges();
+    for (const block of BLOCKS) this.buildBlock(block);
+    this.buildHarbour();
+    this.buildEdge();
+    this.paintStreets();
+    this.buildSignCables();
+    this.scatterParkTrees();
+    this.placeStreetFurniture();
+    this.buildRamps();
+
+    for (const b of this.buildings) {
+      this.casters.push({
+        x0: b.x - b.w / 2,
+        x1: b.x + b.w / 2,
+        z0: b.z - b.d / 2,
+        z1: b.z + b.d / 2,
+        y0: b.y,
+        height: b.h,
+      });
+    }
+    for (const t of this.trees) {
+      if (t.inPark) continue;
+      const r = 2.1 * t.scale;
+      this.casters.push({ x0: t.x - r, x1: t.x + r, z0: t.z - r, z1: t.z + r, y0: 3 * t.scale, height: 2.5 * t.scale, round: true });
+    }
+    const shade = bakeShadows(this.casters, 2048);
+
+    this.hill = new Hill(scene, rapier, world, shade);
+    this.finishBatches(shade);
+    this.finishBuildings();
+    this.finishTrees();
+    this.drawbridge = new Drawbridge(scene, rapier, world, AVENUES[DRAWBRIDGE]);
+    buildLoop(scene, rapier, world, HARBOUR.x0 + 26, HARBOUR.z1 - 34);
+
+    this.water = new THREE.Mesh(
+      new THREE.PlaneGeometry(WORLD_HALF * 4, RIVER.z1 - RIVER.z0 + 2).rotateX(-Math.PI / 2),
+      makeWaterMaterial(),
+    );
+    this.water.position.set(0, RIVER.waterY, (RIVER.z0 + RIVER.z1) / 2);
+    scene.add(this.water);
+  }
+
+  /** Ground height for placing things; ramps and bridges are not included. */
+  heightAt(x: number, z: number): number {
+    if (this.hill.contains(x, z)) return this.hill.heightAt(x, z);
+    return 0;
+  }
+
+  /** One fixed step of moving scenery. */
+  step(dt: number): void {
+    this.drawbridge.step(dt);
+  }
+
+  render(cameraPosition: THREE.Vector3, seconds: number): void {
+    this.sky.position.copy(cameraPosition);
+    (this.water.material as THREE.ShaderMaterial).uniforms.time.value = seconds;
+    this.drawbridge.render(seconds);
+  }
+
+  // --- Ground ---------------------------------------------------------------
+
+  private slab(rect: Rect, y0: number, y1: number, groups?: number): void {
+    const desc = this.rapier.ColliderDesc.cuboid(
+      (rect.x1 - rect.x0) / 2,
+      (y1 - y0) / 2,
+      (rect.z1 - rect.z0) / 2,
+    )
+      .setTranslation((rect.x0 + rect.x1) / 2, (y0 + y1) / 2, (rect.z0 + rect.z1) / 2)
+      .setFriction(1);
+    if (groups !== undefined) desc.setCollisionGroups(groups);
+    this.world.createCollider(desc);
+  }
+
+  private wall(rect: Rect, y0: number, y1: number, color: number): void {
+    this.solid.box(rect.x0, y0, rect.z0, rect.x1, y1, rect.z1, color);
+    this.slab(rect, y0, y1);
+  }
+
+  private buildGround(): void {
+    const w = WORLD_HALF;
+    for (const [z0, z1] of [[-w, RIVER.z0], [RIVER.z1, w]]) {
+      this.slab({ x0: -w, x1: w, z0, z1 }, -4, 0);
+      this.paving.flat(-w, z0, w, z1, 0, ASPHALT);
+    }
+  }
+
+  private raise(rect: Rect, color: number): void {
+    this.paving.box(rect.x0, 0, rect.z0, rect.x1, KERB_HEIGHT, rect.z1, color, 0x8c8b88);
+    this.slab(rect, -1, KERB_HEIGHT, KERB_COLLISION);
+  }
+
+  private buildQuays(): void {
+    const stone = 0x9d968a;
+    // Retaining walls down to the water.
+    const w = WORLD_HALF;
+    const depth = RIVER.waterY - 1;
+    this.solid.quad([-w, depth, RIVER.z0], [w, depth, RIVER.z0], [w, 0, RIVER.z0], [-w, 0, RIVER.z0], [0, 0, 1], stone);
+    this.solid.quad([w, depth, RIVER.z1], [-w, depth, RIVER.z1], [-w, 0, RIVER.z1], [w, 0, RIVER.z1], [0, 0, -1], stone);
+
+    // Promenades and a parapet, open wherever a street reaches the river to cross it.
+    for (let i = 0; i < AVENUES.length - 1; i++) {
+      const x0 = AVENUES[i].at + AVENUES[i].width / 2;
+      const x1 = AVENUES[i + 1].at - AVENUES[i + 1].width / 2;
+      this.raise({ x0, x1, z0: -41, z1: RIVER.z0 }, 0xb3ab9d);
+      this.raise({ x0, x1, z0: RIVER.z1, z1: 61 }, 0xb3ab9d);
+      this.wall({ x0, x1, z0: RIVER.z0 - 0.6, z1: RIVER.z0 }, 0, 1, stone);
+      this.wall({ x0, x1, z0: RIVER.z1, z1: RIVER.z1 + 0.6 }, 0, 1, stone);
+      for (let x = x0 + 9; x < x1 - 6; x += 19) {
+        this.addTree(x, -36, 0.9 + this.random() * 0.25);
+        this.addTree(x + 8, 56, 0.9 + this.random() * 0.25);
+      }
+    }
+    AVENUES.forEach((avenue, i) => {
+      if (BRIDGES.includes(i) || i === RIVER_JUMP) return;
+      const x0 = avenue.at - avenue.width / 2;
+      const x1 = avenue.at + avenue.width / 2;
+      this.wall({ x0, x1, z0: RIVER.z0 - 0.6, z1: RIVER.z0 }, 0, 1, stone);
+      this.wall({ x0, x1, z0: RIVER.z1, z1: RIVER.z1 + 0.6 }, 0, 1, stone);
+    });
+  }
+
+  private buildBridges(): void {
+    for (const i of BRIDGES) {
+      if (i === DRAWBRIDGE) continue;
+      const { at, width } = AVENUES[i];
+      const deck: Rect = { x0: at - width / 2, x1: at + width / 2, z0: RIVER.z0, z1: RIVER.z1 };
+      this.slab(deck, -1.2, 0);
+      this.paving.flat(deck.x0, deck.z0, deck.x1, deck.z1, 0, 0x53565c);
+      this.solid.box(deck.x0 - 0.8, -1.3, deck.z0, deck.x1 + 0.8, -0.02, deck.z1, 0x77736b);
+      for (const x of [deck.x0 - 0.8, deck.x1]) {
+        this.wall({ x0: x, x1: x + 0.8, z0: deck.z0 - 0.6, z1: deck.z1 + 0.6 }, 0, 1.1, 0xa79f91);
+      }
+      for (const z of [0, 20]) {
+        this.solid.box(deck.x0 + 1, RIVER.waterY - 1, z - 1.4, deck.x1 - 1, -1.2, z + 1.4, 0x8d877c);
+      }
+    }
+  }
+
+  private buildEdge(): void {
+    const c = CITY_HALF;
+    const w = WORLD_HALF;
+    const inner = 532;
+    // Verge between the ring road and the wall, broken by the river.
+    const verge = (rect: Rect) => {
+      this.raise(rect, LAWN);
+      this.lawns.push(rect);
+    };
+    for (const [z0, z1] of [[-w, RIVER.z0], [RIVER.z1, w]]) {
+      verge({ x0: -w, x1: -inner, z0, z1 });
+      verge({ x0: inner, x1: w, z0, z1 });
+    }
+    verge({ x0: -inner, x1: inner, z0: -w, z1: -inner });
+    verge({ x0: -inner, x1: inner, z0: inner, z1: w });
+
+    const concrete = 0xb9b5ab;
+    const t = 0.7;
+    const spans: Rect[] = [
+      { x0: -c - t, x1: c + t, z0: -c - t, z1: -c },
+      { x0: -c - t, x1: c + t, z0: c, z1: c + t },
+    ];
+    for (const [z0, z1] of [[-c, RIVER.z0], [RIVER.z1, c]]) {
+      spans.push({ x0: -c - t, x1: -c, z0, z1 }, { x0: c, x1: c + t, z0, z1 });
+    }
+    for (const rect of spans) {
+      this.solid.box(rect.x0, 0, rect.z0, rect.x1, 1.5, rect.z1, concrete);
+      this.slab(rect, 0, 14); // tall enough that no jump leaves the map
+    }
+    for (const x of [-c - t, c]) this.slab({ x0: x, x1: x + t, z0: RIVER.z0, z1: RIVER.z1 }, -8, 14);
+
+    for (let p = -520; p <= 520; p += 15) {
+      const j = () => (this.random() - 0.5) * 6;
+      const s = () => 1 + this.random() * 0.5;
+      this.addTree(p + j(), -561 + j(), s());
+      this.addTree(p + j(), 561 + j(), s());
+      if (p < RIVER.z0 - 6 || p > RIVER.z1 + 6) {
+        this.addTree(-561 + j(), p + j() * 0.4, s());
+        this.addTree(561 + j(), p + j() * 0.4, s());
+      }
+    }
+  }
+
+  // --- Blocks ---------------------------------------------------------------
+
+  private pick<T>(items: readonly T[]): T {
+    return items[Math.floor(this.random() * items.length)];
+  }
+
+  private buildBlock(block: Block): void {
+    this.raise(block, PAVING[block.district]);
+    const cx = (block.x0 + block.x1) / 2;
+    const cz = (block.z0 + block.z1) / 2;
+    const inner: Rect = {
+      x0: block.x0 + SIDEWALK,
+      x1: block.x1 - SIDEWALK,
+      z0: block.z0 + SIDEWALK,
+      z1: block.z1 - SIDEWALK,
+    };
+
+    const plaza =
+      (block.x0 > 0 && block.x1 < 112 && cz < -240 && cz > -330) || // Theatre Row square
+      (block.district === "Old Town" && cx < -300 && cx > -400 && cz > -240 && cz < -150);
+    if (plaza) {
+      this.buildPlaza(block, inner);
+      return;
+    }
+
+    // Every block has a cut-through down its middle, and often one across it.
+    const alley = 8;
+    const alongX = inner.x1 - inner.x0 >= inner.z1 - inner.z0;
+    const lo = alongX ? inner.x0 : inner.z0;
+    const hi = alongX ? inner.x1 : inner.z1;
+    const crossLo = alongX ? inner.z0 : inner.x0;
+    const crossHi = alongX ? inner.z1 : inner.x1;
+    const mid = (crossLo + crossHi) / 2;
+    const crossCut = this.random() < 0.55 ? lo + (hi - lo) * (0.35 + this.random() * 0.3) : null;
+
+    for (const [c0, c1] of [[crossLo, mid - alley / 2], [mid + alley / 2, crossHi]]) {
+      const runs = crossCut === null ? [[lo, hi]] : [[lo, crossCut - alley / 2], [crossCut + alley / 2, hi]];
+      for (const [r0, r1] of runs) {
+        const target = block.district === "Downtown" ? 32 : block.district === "Harbour" ? 48 : 19;
+        const count = Math.max(1, Math.round((r1 - r0) / (target * (0.85 + this.random() * 0.3))));
+        const size = (r1 - r0) / count;
+        for (let k = 0; k < count; k++) {
+          const a = r0 + k * size;
+          const rect: Rect = alongX
+            ? { x0: a, x1: a + size, z0: c0, z1: c1 }
+            : { x0: c0, x1: c1, z0: a, z1: a + size };
+          this.addBuilding(rect, block.district);
+        }
+      }
+    }
+
+    // Clutter in the alleys: exactly what you want to drive through.
+    const paveY = KERB_HEIGHT;
+    for (let a = lo + 6; a < hi - 6; a += 7 + this.random() * 9) {
+      const offset = (this.random() < 0.5 ? -1 : 1) * (1.6 + this.random() * 1.4);
+      const x = alongX ? a : mid + offset;
+      const z = alongX ? mid + offset : a;
+      const kind: PropKind = this.random() < 0.6 ? "crate" : "bin";
+      this.propSpawns.push({ kind, x, y: paveY, z, yaw: this.random() * 3 });
+      if (kind === "crate" && this.random() < 0.6) {
+        this.propSpawns.push({ kind, x: x + 0.1, y: paveY + 0.8, z, yaw: this.random() * 3 });
+      }
+    }
+
+    this.plantStreetTrees(block, alongX ? cz : cx, alongX);
+  }
+
+  private plantStreetTrees(block: Block, alleyAt: number, alleyAlongX: boolean): void {
+    const chance = { Downtown: 0.35, "Old Town": 0.45, Eastside: 0.85, Riverside: 0.6, Harbour: 0.15, "Hill Park": 1 }[block.district];
+    const inset = 3.6;
+    for (let x = block.x0 + 12; x < block.x1 - 10; x += 15) {
+      if (!alleyAlongX && Math.abs(x - alleyAt) < 7) continue;
+      if (this.random() < chance) this.addTree(x, block.z0 + inset, 0.8 + this.random() * 0.3);
+      if (this.random() < chance) this.addTree(x, block.z1 - inset, 0.8 + this.random() * 0.3);
+    }
+    for (let z = block.z0 + 12; z < block.z1 - 10; z += 15) {
+      if (alleyAlongX && Math.abs(z - alleyAt) < 7) continue;
+      if (this.random() < chance) this.addTree(block.x0 + inset, z, 0.8 + this.random() * 0.3);
+      if (this.random() < chance) this.addTree(block.x1 - inset, z, 0.8 + this.random() * 0.3);
+    }
+  }
+
+  private buildPlaza(block: Block, inner: Rect): void {
+    const cx = (block.x0 + block.x1) / 2;
+    const cz = (block.z0 + block.z1) / 2;
+    const y = KERB_HEIGHT + 0.02;
+    const path = 7;
+    for (const [x0, x1] of [[inner.x0, cx - path], [cx + path, inner.x1]]) {
+      for (const [z0, z1] of [[inner.z0, cz - path], [cz + path, inner.z1]]) {
+        this.paving.flat(x0, z0, x1, z1, y, LAWN);
+        this.lawns.push({ x0, x1, z0, z1 });
+        for (let k = 0; k < 5; k++) {
+          this.addTree(x0 + 4 + this.random() * (x1 - x0 - 8), z0 + 4 + this.random() * (z1 - z0 - 8), 1 + this.random() * 0.4);
+        }
+      }
+    }
+    // Fountain.
+    this.wall({ x0: cx - 4, x1: cx + 4, z0: cz - 4, z1: cz + 4 }, 0, 0.75, 0xc9c2b4);
+    this.solid.flat(cx - 3.5, cz - 3.5, cx + 3.5, cz + 3.5, 0.78, 0x5fa3b5);
+    this.wall({ x0: cx - 0.6, x1: cx + 0.6, z0: cz - 0.6, z1: cz + 0.6 }, 0.7, 3.6, 0xc9c2b4);
+    for (let k = 0; k < 14; k++) {
+      const a = (k / 14) * Math.PI * 2;
+      this.propSpawns.push({
+        kind: k % 2 ? "table" : "bench",
+        x: cx + Math.cos(a) * 9.5,
+        y: KERB_HEIGHT,
+        z: cz + Math.sin(a) * 9.5,
+        yaw: -a + Math.PI / 2,
+      });
+    }
+  }
+
+  private addBuilding(rect: Rect, district: District): void {
+    const r = this.random;
+    const x = (rect.x0 + rect.x1) / 2;
+    const z = (rect.z0 + rect.z1) / 2;
+    const w = rect.x1 - rect.x0 - 0.3;
+    const d = rect.z1 - rect.z0 - 0.3;
+    const color = this.pick(WALLS[district]);
+    let h: number;
+    let style: number = STYLE.punched;
+
+    if (district === "Downtown") {
+      const core = Math.exp(-((Math.hypot(x - 20, z + 235) / 165) ** 2));
+      h = 20 + 26 * r() + core * 85 * (0.35 + 0.65 * r());
+      style = r() < 0.55 ? STYLE.curtain : STYLE.punched;
+    } else if (district === "Old Town") {
+      h = 8.5 + r() * 7;
+    } else if (district === "Eastside") {
+      h = 11 + r() * 15;
+    } else if (district === "Harbour") {
+      h = 8 + r() * 5;
+      style = STYLE.corrugated;
+    } else {
+      h = 10 + r() * 20;
+      if (r() < 0.25) style = STYLE.curtain;
+    }
+
+    this.footprints.push(rect);
+    this.slab({ x0: x - w / 2, x1: x + w / 2, z0: z - d / 2, z1: z + d / 2 }, 0, h);
+
+    if (h > 48) {
+      // Podium, tower, crown.
+      const podium = 14 + r() * 8;
+      const inset = 3 + r() * 2;
+      this.buildings.push({ x, z, y: 0, w, d, h: podium, color, style });
+      const tw = w - inset * 2;
+      const td = d - inset * 2;
+      this.buildings.push({ x, z, y: podium, w: tw, d: td, h: h - podium, color, style });
+      if (r() < 0.6) {
+        const k = 0.62;
+        this.buildings.push({ x, z, y: h, w: tw * k, d: td * k, h: 6 + r() * 12, color, style });
+      }
+      return;
+    }
+
+    this.buildings.push({ x, z, y: 0, w, d, h, color, style });
+    if (district === "Old Town" || (district === "Riverside" && h < 15)) {
+      this.gables.push({ x, z, y: h, w: w + 0.6, d: d + 0.6, h: 3 + r() * 1.6, color: this.pick([0xc96a4c, 0xbd5c42, 0xd27c5b, 0x94786a]), style: 0 });
+    } else {
+      // Rooftop plant.
+      this.buildings.push({
+        x: x + (r() - 0.5) * w * 0.4,
+        z: z + (r() - 0.5) * d * 0.4,
+        y: h,
+        w: 3 + r() * 4,
+        d: 3 + r() * 4,
+        h: 1.6 + r() * 2,
+        color: 0x9a9a98,
+        style: STYLE.plain,
+      });
+    }
+  }
+
+  // --- Harbour --------------------------------------------------------------
+
+  private buildHarbour(): void {
+    const y = HARBOUR;
+    this.paving.flat(y.x0, y.z0, y.x1, y.z1, 0.012, YARD);
+    const palette = [0xb5432f, 0x2f6c8f, 0xd79a2b, 0x3e7d5a, 0x8a8f94, 0x7a3f5d];
+
+    // Container rows, with lanes between them wide enough to thread at speed.
+    const length = 12.2;
+    for (let row = 0; row < 5; row++) {
+      for (let col = 0; col < 7; col++) {
+        if (this.random() < 0.2) continue;
+        const x = y.x0 + 80 + (col % 7) * 17;
+        const z = y.z0 + 34 + row * 27;
+        const stack = 1 + Math.floor(this.random() * 3);
+        for (let level = 0; level < stack; level++) {
+          this.buildings.push({ x, z, y: level * 2.6, w: 2.5, d: length, h: 2.58, color: this.pick(palette), style: STYLE.corrugated });
+        }
+        this.slab({ x0: x - 1.25, x1: x + 1.25, z0: z - length / 2, z1: z + length / 2 }, 0, stack * 2.6);
+        this.footprints.push({ x0: x - 1.25, x1: x + 1.25, z0: z - length / 2, z1: z + length / 2 });
+      }
+    }
+
+    // Two gantry cranes: the landmark you steer by from across the river.
+    for (const cx of [y.x0 + 100, y.x0 + 160]) {
+      const cz = y.z1 - 60;
+      const red = 0xc2452d;
+      for (const dx of [-9, 9]) {
+        for (const dz of [-14, 14]) {
+          this.wall({ x0: cx + dx - 0.7, x1: cx + dx + 0.7, z0: cz + dz - 0.7, z1: cz + dz + 0.7 }, 0, 30, red);
+        }
+        this.solid.box(cx + dx - 0.6, 28.5, cz - 14, cx + dx + 0.6, 30, cz + 14, red);
+      }
+      this.solid.box(cx - 9, 30, cz - 2, cx + 9, 32, cz + 2, red);
+      this.solid.box(cx - 1.6, 32, cz - 40, cx + 1.6, 34.4, cz + 24, red);
+      this.solid.box(cx - 2.4, 27, cz - 26, cx + 2.4, 30.5, cz - 20, 0xe5e2da);
+    }
+
+    for (let k = 0; k < 46; k++) {
+      const x = y.x0 + 60 + this.random() * 135;
+      const z = y.z0 + 175 + this.random() * 60;
+      this.propSpawns.push({ kind: this.random() < 0.55 ? "drum" : "crate", x, y: 0.02, z, yaw: this.random() * 3 });
+    }
+  }
+
+  // --- Paint ----------------------------------------------------------------
+
+  private paintStreets(): void {
+    const y = 0.014;
+    for (const edge of EDGES) {
+      if (edge.bridge && edge.a.i === DRAWBRIDGE) continue;
+      const alongX = edge.axis === "x";
+      const start = alongX ? edge.a.x + edge.a.hx : edge.a.z + edge.a.hz;
+      const end = alongX ? edge.b.x - edge.b.hx : edge.b.z - edge.b.hz;
+      const centre = alongX ? edge.a.z : edge.a.x;
+      // `along` runs down the street, `across` is the offset from its centre.
+      const mark = (a0: number, a1: number, c0: number, c1: number, color: number) => {
+        if (alongX) this.paint.flat(a0, centre + c0, a1, centre + c1, y, color);
+        else this.paint.flat(centre + c0, a0, centre + c1, a1, y, color);
+      };
+      const half = edge.width / 2;
+      const crossingA = edge.a.signal ? 4.6 : 0;
+      const crossingB = edge.b.signal ? 4.6 : 0;
+      const a0 = start + crossingA + 0.8;
+      const a1 = end - crossingB - 0.8;
+
+      if (edge.width > 20) {
+        mark(a0, a1, -0.35, -0.17, PAINT_YELLOW);
+        mark(a0, a1, 0.17, 0.35, PAINT_YELLOW);
+        for (let a = a0; a < a1 - 3; a += 9) {
+          mark(a, a + 3, -6.08, -5.92, PAINT);
+          mark(a, a + 3, 5.92, 6.08, PAINT);
+        }
+      } else {
+        for (let a = a0; a < a1 - 2.5; a += 7) mark(a, a + 2.8, -0.09, 0.09, PAINT);
+      }
+      if (edge.bridge) continue;
+      // Zebra crossings and stop lines at junctions.
+      const ends: [number, number, number][] = [];
+      if (crossingA) ends.push([start + 1, start + 3.8, start + 4.6]);
+      if (crossingB) ends.push([end - 3.8, end - 1, end - 4.6]);
+      for (const [z0, z1, stop] of ends) {
+        for (let c = -half + 0.7; c < half - 0.6; c += 1.3) mark(z0, z1, c, c + 0.65, PAINT);
+        // Approaching traffic keeps right, so the stop line covers one side.
+        const towardA = stop > z1;
+        const rightSide = alongX === towardA ? -1 : 1;
+        mark(stop, stop + 0.4, rightSide < 0 ? -half + 0.4 : 0.4, rightSide < 0 ? -0.4 : half - 0.4, PAINT);
+      }
+    }
+  }
+
+  private buildSignCables(): void {
+    // Signal heads hang from cables strung corner to corner.
+    const points: number[] = [];
+    for (const node of NODES) {
+      if (!node.signal) continue;
+      const x = node.hx + 1.2;
+      const z = node.hz + 1.2;
+      points.push(node.x - x, 7.4, node.z - z, node.x, 6.9, node.z, node.x, 6.9, node.z, node.x + x, 7.4, node.z + z);
+      points.push(node.x + x, 7.4, node.z - z, node.x, 6.9, node.z, node.x, 6.9, node.z, node.x - x, 7.4, node.z + z);
+      for (const [sx, sz] of [[-1, -1], [1, 1], [1, -1], [-1, 1]]) {
+        const px = node.x + sx * x;
+        const pz = node.z + sz * z;
+        if (Math.abs(px) > 534 || Math.abs(pz) > 534) continue;
+        this.solid.box(px - 0.09, 0, pz - 0.09, px + 0.09, 7.5, pz + 0.09, 0x4b4f55);
+      }
+    }
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute("position", new THREE.Float32BufferAttribute(points, 3));
+    this.scene.add(new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({ color: 0x33373d })));
+  }
+
+  // --- Trees and furniture --------------------------------------------------
+
+  private addTree(x: number, z: number, scale: number, inPark = false): void {
+    this.trees.push({ x, z, scale, inPark });
+  }
+
+  private scatterParkTrees(): void {
+    for (let k = 0; k < 330; k++) {
+      const x = PARK.x0 + 8 + this.random() * (PARK.x1 - PARK.x0 - 16);
+      const z = PARK.z0 + 8 + this.random() * (PARK.z1 - PARK.z0 - 16);
+      // Leave the dirt road and the straight run down the south face clear.
+      if (distanceToClimb(x, z) < 11) continue;
+      if (Math.abs(x - 368) < 16 && z > 280) continue;
+      this.addTree(x, z, 1 + this.random() * 0.7, true);
+    }
+  }
+
+  private placeStreetFurniture(): void {
+    const y = KERB_HEIGHT;
+    for (const block of BLOCKS) {
+      const sides: { along: "x" | "z"; at: number; yaw: number }[] = [
+        { along: "x", at: block.z0 + 0.8, yaw: 0 },
+        { along: "x", at: block.z1 - 0.8, yaw: Math.PI },
+        { along: "z", at: block.x0 + 0.8, yaw: Math.PI / 2 },
+        { along: "z", at: block.x1 - 0.8, yaw: -Math.PI / 2 },
+      ];
+      for (const side of sides) {
+        const lo = side.along === "x" ? block.x0 : block.z0;
+        const hi = side.along === "x" ? block.x1 : block.z1;
+        const put = (kind: PropKind, a: number, inset = 0) => {
+          const dx = Math.sin(side.yaw) * inset;
+          const dz = Math.cos(side.yaw) * inset;
+          this.propSpawns.push({
+            kind,
+            x: (side.along === "x" ? a : side.at) + dx,
+            y,
+            z: (side.along === "x" ? side.at : a) + dz,
+            yaw: side.yaw,
+          });
+        };
+        const middle = (lo + hi) / 2;
+        put("lamp", middle - (hi - lo) * 0.24);
+        put("lamp", middle + (hi - lo) * 0.24);
+        if (this.random() < 0.5) put("hydrant", lo + 5 + this.random() * 4);
+        if (this.random() < 0.45) put("bin", hi - 6 - this.random() * 4, 0.3);
+        if (this.random() < 0.25) put("mailbox", middle + 4, 0.2);
+        if (this.random() < 0.3) put("bench", middle - 5, 0.6);
+        // Café terraces.
+        if (block.district !== "Harbour" && block.district !== "Eastside" && this.random() < 0.28) {
+          for (let k = 0; k < 4; k++) put("table", middle + 8 + k * 2.3, 2.4);
+        }
+      }
+    }
+  }
+
+  // --- Ramps ----------------------------------------------------------------
+
+  /** Curved kicker built from convex slices; `yaw` 0 launches north (-Z). */
+  private ramp(x: number, z: number, yaw: number, width: number, length: number, height: number): void {
+    const slices = 9;
+    const surface = new Batch();
+    const profile = (t: number) => height * t ** 1.8;
+    const toWorld = (across: number, y: number, along: number): number[] => {
+      const cos = Math.cos(yaw);
+      const sin = Math.sin(yaw);
+      // Local -Z is the launch direction.
+      return [x + across * cos - along * sin, y, z - across * sin - along * cos];
+    };
+    const half = width / 2;
+    for (let i = 0; i < slices; i++) {
+      const t0 = i / slices;
+      const t1 = (i + 1) / slices;
+      const [y0, y1, a0, a1] = [profile(t0), profile(t1), t0 * length, t1 * length];
+      const slope = Math.atan2(y1 - y0, a1 - a0);
+      const up = toWorld(0, 0, -Math.sin(slope)).map((v, k) => (k === 1 ? Math.cos(slope) : v - [x, 0, z][k]));
+      const a = toWorld(-half, y0, a0);
+      const b = toWorld(half, y0, a0);
+      const c = toWorld(half, y1, a1);
+      const d = toWorld(-half, y1, a1);
+      surface.quad(a, b, c, d, up, i % 2 ? 0xd8a63a : 0x3d4046);
+      // Down past the riverbed, so a ramp over water stands on a pier.
+      const floor = (v: number[]) => [v[0], RIVER.waterY - 1, v[2]];
+      const sideNormal = toWorld(1, 0, 0).map((v, k) => v - [x, 0, z][k]);
+      surface.quad(b, floor(b), floor(c), c, sideNormal, 0x6b6257);
+      surface.quad(a, d, floor(d), floor(a), sideNormal.map((v) => -v), 0x6b6257);
+      if (i === slices - 1) {
+        const front = toWorld(0, 0, 1).map((v, k) => v - [x, 0, z][k]);
+        surface.quad(d, c, floor(c), floor(d), front, 0x6b6257);
+      }
+      const hull = this.rapier.ColliderDesc.convexHull(
+        new Float32Array([a, b, c, d, floor(a), floor(b), floor(c), floor(d)].flat()),
+      );
+      if (hull) this.world.createCollider(hull.setFriction(1));
+    }
+    const mesh = new THREE.Mesh(
+      surface.build(),
+      new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }),
+    );
+    this.scene.add(mesh);
+  }
+
+  private buildRamps(): void {
+    const drop = AVENUES[RIVER_JUMP].at;
+    // They reach out over the water, so about 100 km/h clears it.
+    this.ramp(drop, RIVER.z1 + 24, 0, 13, 33, 5); // northbound over the river
+    this.ramp(drop, RIVER.z0 - 24, Math.PI, 13, 33, 5); // southbound
+    // Harbour: over the container rows, and a line of kickers.
+    this.ramp(HARBOUR.x0 + 97, HARBOUR.z0 + 200, 0, 8, 16, 3.2);
+    this.ramp(HARBOUR.x0 + 148, HARBOUR.z0 + 200, 0, 8, 16, 3.2);
+    this.ramp(HARBOUR.x0 + 60, HARBOUR.z0 + 60, Math.PI, 8, 12, 1.8);
+    this.ramp(HARBOUR.x0 + 60, HARBOUR.z0 + 190, 0, 8, 12, 1.8);
+    // Off the crown of the hill.
+    // (The hill's own crest is the ramp; nothing to build.)
+  }
+
+  // --- Meshes ---------------------------------------------------------------
+
+  private finishBatches(shade: THREE.Texture): void {
+    const paving = new THREE.MeshLambertMaterial({ vertexColors: true });
+    receiveBakedShadow(paving, shade);
+    this.scene.add(new THREE.Mesh(this.paving.build(), paving));
+
+    const paint = new THREE.MeshLambertMaterial({
+      vertexColors: true,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    receiveBakedShadow(paint, shade);
+    this.scene.add(new THREE.Mesh(this.paint.build(), paint));
+
+    this.scene.add(new THREE.Mesh(this.solid.build(), new THREE.MeshLambertMaterial({ vertexColors: true })));
+  }
+
+  private finishBuildings(): void {
+    const matrix = new THREE.Matrix4();
+    const color = new THREE.Color();
+    const fill = (mesh: THREE.InstancedMesh, items: Building[]) => {
+      items.forEach((b, i) => {
+        matrix.makeScale(b.w, b.h, b.d).setPosition(b.x, b.y, b.z);
+        mesh.setMatrixAt(i, matrix);
+        mesh.setColorAt(i, color.setHex(b.color));
+      });
+      mesh.frustumCulled = false;
+      this.scene.add(mesh);
+    };
+
+    const geometry = FACADE_GEOMETRY.clone();
+    const facade = new Float32Array(this.buildings.length * 3);
+    this.buildings.forEach((b, i) => facade.set([b.style, this.random(), b.y], i * 3));
+    geometry.setAttribute("aFacade", new THREE.InstancedBufferAttribute(facade, 3));
+    fill(new THREE.InstancedMesh(geometry, makeFacadeMaterial(), this.buildings.length), this.buildings);
+
+    // Pitched roofs: a unit prism with its ridge along X.
+    const roof = new Batch();
+    const n = Math.SQRT1_2;
+    roof.quad([-0.5, 0, 0.5], [0.5, 0, 0.5], [0.5, 1, 0], [-0.5, 1, 0], [0, n, n], 0xffffff);
+    roof.quad([0.5, 0, -0.5], [-0.5, 0, -0.5], [-0.5, 1, 0], [0.5, 1, 0], [0, n, -n], 0xffffff);
+    roof.quad([0.5, 0, 0.5], [0.5, 0, -0.5], [0.5, 1, 0], [0.5, 1, 0], [1, 0, 0], 0xd8cbb8);
+    roof.quad([-0.5, 0, -0.5], [-0.5, 0, 0.5], [-0.5, 1, 0], [-0.5, 1, 0], [-1, 0, 0], 0xd8cbb8);
+    fill(
+      new THREE.InstancedMesh(roof.build(), new THREE.MeshLambertMaterial({ vertexColors: true }), this.gables.length),
+      this.gables,
+    );
+  }
+
+  private finishTrees(): void {
+    const canopy = makeTree();
+    const material = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
+    // Split by area so trees behind the camera are culled.
+    const areas = new Map<string, typeof this.trees>();
+    for (const tree of this.trees) {
+      const key = `${Math.floor(tree.x / 260)},${Math.floor(tree.z / 260)}`;
+      if (!areas.has(key)) areas.set(key, []);
+      areas.get(key)!.push(tree);
+    }
+    const matrix = new THREE.Matrix4();
+    const quaternion = new THREE.Quaternion();
+    const up = new THREE.Vector3(0, 1, 0);
+    const position = new THREE.Vector3();
+    const scale = new THREE.Vector3();
+    const color = new THREE.Color();
+    for (const trees of areas.values()) {
+      const mesh = new THREE.InstancedMesh(canopy, material, trees.length);
+      trees.forEach((t, i) => {
+        const y = this.heightAt(t.x, t.z);
+        quaternion.setFromAxisAngle(up, this.random() * Math.PI * 2);
+        matrix.compose(position.set(t.x, y, t.z), quaternion, scale.setScalar(t.scale));
+        mesh.setMatrixAt(i, matrix);
+        mesh.setColorAt(i, color.setHSL(0.21 + this.random() * 0.09, 0.4 + this.random() * 0.14, 0.42 + this.random() * 0.1));
+        if (Math.abs(t.x) < CITY_HALF && Math.abs(t.z) < CITY_HALF) {
+          this.world.createCollider(
+            this.rapier.ColliderDesc.cylinder(1.6, 0.24 * t.scale).setTranslation(t.x, y + 1.6, t.z),
+          );
+        }
+      });
+      mesh.computeBoundingSphere();
+      this.scene.add(mesh);
+    }
+  }
+}
+
+/** A trunk under three overlapping low-poly blobs. */
+function makeTree(): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const colors: number[] = [];
+  const blobs = [
+    { x: 0, y: 1.5, z: 0, r: 2, shade: 1 },
+    { x: 1, y: 0.6, z: 0.5, r: 1.4, shade: 0.88 },
+    { x: -0.9, y: 0.7, z: -0.6, r: 1.45, shade: 0.93 },
+  ];
+  for (const blob of blobs) {
+    const g = new THREE.IcosahedronGeometry(blob.r, 0);
+    const p = g.getAttribute("position");
+    for (let i = 0; i < p.count; i++) {
+      const y = p.getY(i);
+      positions.push(p.getX(i) + blob.x, y * 0.92 + blob.y + 3, p.getZ(i) + blob.z);
+      const shade = blob.shade * (0.86 + 0.14 * (y / blob.r));
+      colors.push(shade, shade, shade);
+    }
+  }
+  const trunk = new THREE.CylinderGeometry(0.16, 0.24, 3.4, 5, 1, true).translate(0, 1.7, 0).toNonIndexed();
+  positions.push(...trunk.getAttribute("position").array);
+  // The instance colour is leaf green, so the bark is tinted to cancel it out.
+  for (let i = 0; i < trunk.getAttribute("position").count; i++) colors.push(0.62, 0.24, 0.5);
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
+function makeWaterMaterial(): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: { time: { value: 0 } },
+    vertexShader: `
+      varying vec3 vWorld;
+      void main() {
+        vec4 w = modelMatrix * vec4(position, 1.0);
+        vWorld = w.xyz;
+        gl_Position = projectionMatrix * viewMatrix * w;
+      }`,
+    fragmentShader: `
+      uniform float time;
+      varying vec3 vWorld;
+      void main() {
+        vec2 p = vWorld.xz;
+        float a = sin(p.x * 0.35 + time * 0.9 + sin(p.y * 0.5 + time * 0.4) * 1.6);
+        float b = sin(p.y * 0.8 - time * 0.7 + sin(p.x * 0.17) * 2.0);
+        float ripple = a * b;
+        vec3 view = normalize(cameraPosition - vWorld);
+        float fresnel = pow(1.0 - clamp(view.y, 0.0, 1.0), 3.0);
+        vec3 c = mix(vec3(0.06, 0.24, 0.29), vec3(0.62, 0.76, 0.82), fresnel * 0.8);
+        c += smoothstep(0.72, 0.98, ripple) * 0.12;
+        float haze = smoothstep(160.0, 1050.0, distance(cameraPosition, vWorld));
+        gl_FragColor = vec4(mix(c, vec3(0.738, 0.791, 0.775), haze), 1.0);
+        #include <colorspace_fragment>
+      }`,
+  });
+}

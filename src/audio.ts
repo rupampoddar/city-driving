@@ -24,6 +24,7 @@ export class EngineAudio {
   private screechGain!: GainNode;
   private screechFilter!: BiquadFilterNode;
   private master!: GainNode;
+  private noise!: AudioBuffer;
   private started = false;
   private muted = false;
   /** Auto-pause ducking: independent of the user's mute toggle. */
@@ -74,6 +75,7 @@ export class EngineAudio {
     const noiseBuffer = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
     const channel = noiseBuffer.getChannelData(0);
     for (let i = 0; i < channel.length; i++) channel[i] = Math.random() * 2 - 1;
+    this.noise = noiseBuffer;
     const noise = ctx.createBufferSource();
     noise.buffer = noiseBuffer;
     noise.loop = true;
@@ -87,6 +89,93 @@ export class EngineAudio {
     this.screechGain.gain.value = 0;
     noise.connect(this.screechFilter).connect(this.screechGain).connect(this.master);
     noise.start();
+  }
+
+  /** A crunch for impacts: a low thump under a burst of filtered noise. */
+  crash(strength: number): void {
+    const ctx = this.context;
+    if (!ctx || ctx.state !== "running") return;
+    const now = ctx.currentTime;
+    const level = Math.min(1, strength);
+    const thump = ctx.createOscillator();
+    const thumpGain = ctx.createGain();
+    thump.frequency.setValueAtTime(120, now);
+    thump.frequency.exponentialRampToValueAtTime(38, now + 0.18);
+    thumpGain.gain.setValueAtTime(0.7 * level, now);
+    thumpGain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+    thump.connect(thumpGain).connect(this.master);
+    thump.start(now);
+    thump.stop(now + 0.26);
+    this.noiseBurst(1400 + level * 1200, 0.45 * level, 0.12 + level * 0.25);
+  }
+
+  /** Light clatter for a prop going over. */
+  clatter(): void {
+    this.noiseBurst(2600, 0.16, 0.09);
+  }
+
+  splash(): void {
+    this.noiseBurst(700, 0.7, 0.9);
+  }
+
+  private noiseBurst(frequency: number, level: number, seconds: number): void {
+    const ctx = this.context;
+    if (!ctx || ctx.state !== "running") return;
+    const now = ctx.currentTime;
+    const source = ctx.createBufferSource();
+    source.buffer = this.noise;
+    const filter = ctx.createBiquadFilter();
+    filter.type = "bandpass";
+    filter.frequency.value = frequency;
+    filter.Q.value = 0.8;
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(level, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + seconds);
+    source.connect(filter).connect(gain).connect(this.master);
+    source.start(now, Math.random() * 1.2, seconds + 0.05);
+  }
+
+  /** Two-tone car horn. `pitch` separates yours from everyone else's. */
+  horn(level = 0.18, pitch = 1, seconds = 0.35): void {
+    const ctx = this.context;
+    if (!ctx || ctx.state !== "running") return;
+    const now = ctx.currentTime;
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0, now);
+    gain.gain.linearRampToValueAtTime(level, now + 0.02);
+    gain.gain.setValueAtTime(level, now + seconds - 0.05);
+    gain.gain.linearRampToValueAtTime(0, now + seconds);
+    const filter = ctx.createBiquadFilter();
+    filter.type = "lowpass";
+    filter.frequency.value = 2200;
+    filter.connect(gain).connect(this.master);
+    for (const f of [392, 494]) {
+      const osc = ctx.createOscillator();
+      osc.type = "sawtooth";
+      osc.frequency.value = f * pitch;
+      osc.connect(filter);
+      osc.start(now);
+      osc.stop(now + seconds);
+    }
+  }
+
+  /** Rising notes for checkpoints, countdowns and finishes. */
+  chime(notes: number[], spacing = 0.09, level = 0.16): void {
+    const ctx = this.context;
+    if (!ctx || ctx.state !== "running") return;
+    notes.forEach((frequency, i) => {
+      const at = ctx.currentTime + i * spacing;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "triangle";
+      osc.frequency.value = frequency;
+      gain.gain.setValueAtTime(0, at);
+      gain.gain.linearRampToValueAtTime(level, at + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.001, at + 0.32);
+      osc.connect(gain).connect(this.master);
+      osc.start(at);
+      osc.stop(at + 0.35);
+    });
   }
 
   /** Auto-pause ducks the master to zero; resumes respect the mute toggle. */

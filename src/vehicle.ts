@@ -33,6 +33,13 @@ export const HALF_TRACK = 0.79;
 export const ATTACH_Y = 0.02; // suspension mount height in body space
 export const MAX_DROOP = 0.18; // how far a wheel hangs below rest when airborne
 
+// Past this much travel the spring stiffens sharply, so landings and the loop
+// load the tyres instead of slamming the floor into the road.
+const BUMP_STOP_AT = 0.24;
+const BUMP_STOP_RATE = 160_000;
+
+const PEDAL_SECONDS = 0.45;
+
 const GEARS = [3.42, 2.11, 1.48, 1.13, 0.89, 0.72];
 const REVERSE_RATIO = 3.4;
 const FINAL_DRIVE = 3.7;
@@ -133,18 +140,28 @@ export class Vehicle {
   private readonly world: RAPIER.World;
   private readonly collider: RAPIER.Collider;
   private readonly ray: RAPIER.Ray;
-  private readonly spawn: THREE.Vector3;
+  /** Wheels roll on the world and on other cars, never up onto loose props. */
+  private readonly wheelFilter: number;
 
+  private yawInertia = 1;
+  private pedal = 0;
+  private airSeconds = 0;
   private steerAngle = 0;
   private shiftTimer = 0;
   /** Brake pedal latched into reverse; stays latched while the pedal is held. */
   private reversing = false;
   private tuning: Tuning;
 
-  constructor(rapier: typeof RAPIER, world: RAPIER.World, tuning: Tuning, spawn: THREE.Vector3) {
+  constructor(
+    rapier: typeof RAPIER,
+    world: RAPIER.World,
+    tuning: Tuning,
+    spawn: THREE.Vector3,
+    ignoreGroups = 0,
+  ) {
     this.world = world;
+    this.wheelFilter = rapier.QueryFilterFlags.EXCLUDE_DYNAMIC;
     this.tuning = tuning;
-    this.spawn = spawn.clone();
 
     const bodyDesc = rapier.RigidBodyDesc.dynamic()
       .setTranslation(spawn.x, spawn.y, spawn.z)
@@ -158,10 +175,14 @@ export class Vehicle {
 
     // Density 0: mass, centre of mass and inertia all come from tuning, so CoM
     // height is a slider rather than a side effect of the collider's shape.
-    const colliderDesc = rapier.ColliderDesc.cuboid(CHASSIS_HALF.x, CHASSIS_HALF.y, CHASSIS_HALF.z)
+    const colliderDesc = rapier.ColliderDesc.convexHull(chassisHull())!
       .setDensity(0)
-      .setFriction(0.25)
-      .setRestitution(0.08);
+      // Slippery whatever it touches: a belly scrape on a ramp or a brush along a
+      // wall should slide, not grab one corner and spin the car.
+      .setFriction(0.1)
+      .setFrictionCombineRule(rapier.CoefficientCombineRule.Min)
+      .setRestitution(0.08)
+      .setCollisionGroups((0x0001 << 16) | (0xffff & ~ignoreGroups));
     this.collider = world.createCollider(colliderDesc, this.body);
 
     for (let i = 0; i < 4; i++) {
@@ -210,6 +231,7 @@ export class Vehicle {
     _rapierInertia.x = (k * m * (h * h + l * l)) / 12;
     _rapierInertia.y = (k * m * (w * w + l * l)) / 12;
     _rapierInertia.z = (k * m * (w * w + h * h)) / 12;
+    this.yawInertia = _rapierInertia.y;
     this.body.setAdditionalMassProperties(
       m,
       _rapierVec,
@@ -223,17 +245,22 @@ export class Vehicle {
     this.tuning = tuning;
   }
 
-  reset(): void {
+  /** Puts the car down upright and stationary. `yaw` 0 faces north, positive turns east. */
+  place(position: { x: number; y: number; z: number }, yaw: number): void {
     this.body.resetForces(true);
     this.body.resetTorques(true);
-    this.body.setTranslation(this.spawn, true);
-    this.body.setRotation({ x: 0, y: 0, z: 0, w: 1 }, true);
+    this.body.setTranslation(position, true);
+    this.body.setRotation({ x: 0, y: Math.sin(-yaw / 2), z: 0, w: Math.cos(yaw / 2) }, true);
     this.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+    this.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
     this.steerAngle = 0;
     this.shiftTimer = 0;
     this.reversing = false;
     this.telemetry.gear = 1;
     this.telemetry.rpm = IDLE_RPM;
+    this.telemetry.speed = 0;
+    this.pedal = 0;
+    this.airSeconds = 0;
     _linvel.set(0, 0, 0);
     _lastLinvel.set(0, 0, 0);
     for (const wheel of this.wheels) {
@@ -283,6 +310,10 @@ export class Vehicle {
 
     this.updateSteering(input, forwardSpeed, lateralSpeed, dt);
     const drive = this.resolveDrive(input, forwardSpeed);
+    // A key is all or nothing; a foot is not. Squeeze the throttle on.
+    if (input.analog || Math.abs(drive.throttle) < Math.abs(this.pedal)) this.pedal = drive.throttle;
+    else this.pedal += clamp(drive.throttle - this.pedal, -dt / PEDAL_SECONDS, dt / PEDAL_SECONDS);
+    drive.throttle = this.pedal;
     const { driveForce, rpm, gear } = this.updateDrivetrain(drive.throttle, forwardSpeed, dt);
 
     // --- Suspension --------------------------------------------------------
@@ -306,7 +337,7 @@ export class Vehicle {
         this.ray,
         rayLength,
         true,
-        undefined,
+        this.wheelFilter,
         undefined,
         this.collider,
         this.body,
@@ -343,7 +374,9 @@ export class Vehicle {
       // A suspension pushes but never pulls, and one corner should never carry
       // more than a few times the whole car's weight.
       wheel.load = clamp(
-        t.springRate * wheel.compression + damper * suspensionVel,
+        t.springRate * wheel.compression +
+          BUMP_STOP_RATE * Math.max(0, wheel.compression - BUMP_STOP_AT) +
+          damper * suspensionVel,
         0,
         t.mass * 40,
       );
@@ -429,6 +462,36 @@ export class Vehicle {
       this.addForceAtPoint(_force, wheel.contactPoint);
     }
 
+    // --- Stability ---------------------------------------------------------
+    // Damps any rotation the front wheels did not ask for. This is what stops a
+    // correction turning into a bigger swing the other way. The handbrake
+    // releases most of it, so slides are something you choose.
+    if (t.stability > 0 && wheelsOnGround >= 2 && Math.abs(forwardSpeed) > 3) {
+      const asked = (-forwardSpeed * Math.tan(this.steerAngle)) / (HALF_WHEELBASE * 2);
+      const spin = _angvel.dot(_up);
+      const rate = t.stability * (input.handbrake > 0.5 ? 0.5 : 1);
+      const torque = (asked - spin) * rate * this.yawInertia;
+      _force.copy(_up).multiplyScalar(torque);
+      _rapierVec.x = _force.x;
+      _rapierVec.y = _force.y;
+      _rapierVec.z = _force.z;
+      this.body.addTorque(_rapierVec, true);
+    }
+
+    // --- In the air --------------------------------------------------------
+    // Levels the car gently so jumps land on the wheels. Waits a moment, so
+    // cresting a kerb or the top of the loop is left alone.
+    this.airSeconds = wheelsOnGround === 0 ? this.airSeconds + dt : 0;
+    if (t.stability > 0 && this.airSeconds > 0.12) {
+      // up x worldUp is the axis that turns the roof back to the sky.
+      _force.set(-_up.z, 0, _up.x).multiplyScalar(7);
+      _force.addScaledVector(_angvel, -2.6).multiplyScalar(this.yawInertia);
+      _rapierVec.x = _force.x;
+      _rapierVec.y = _force.y;
+      _rapierVec.z = _force.z;
+      this.body.addTorque(_rapierVec, true);
+    }
+
     // --- Aero --------------------------------------------------------------
     if (speed > 0.1) {
       const q = speed * speed;
@@ -473,24 +536,36 @@ export class Vehicle {
     dt: number,
   ): void {
     const t = this.tuning;
-    const kmh = Math.abs(forwardSpeed) * 3.6;
-    // Steering authority falls off with speed; without this the car is
-    // undriveable above ~80 km/h on a digital keyboard input.
-    const maxAngle = THREE.MathUtils.degToRad(
-      THREE.MathUtils.lerp(t.steerMax, t.steerAtSpeed, clamp(kmh / 200, 0, 1)),
-    );
+    // Full lock means "corner at `corneringG`", whatever the speed. The wheel
+    // angle that takes falls with the square of speed (about 30 degrees when
+    // parking, 3 at 100 km/h), so a linear fade always gives far too much at speed
+    // and a key press asks the front tyres for grip they do not have.
+    const v2 = Math.max(forwardSpeed * forwardSpeed, 1);
+    // More bite at street-corner speeds, easing to the set figure by 100 km/h.
+    const bite = THREE.MathUtils.lerp(1.4, 1, clamp((Math.abs(forwardSpeed) - 12) / 16, 0, 1));
+    const holds = Math.atan((HALF_WHEELBASE * 2 * t.corneringG * bite * 9.81) / v2);
+    // The handbrake frees up lock, to throw the car in with.
+    const extra = input.handbrake > 0.5 ? 1.6 : 1;
+    const maxAngle = Math.min(THREE.MathUtils.degToRad(t.steerMax), holds * extra);
 
     let target = input.steer * maxAngle;
     if (t.counterSteer > 0 && Math.abs(forwardSpeed) > 3) {
+      // Point the front wheels where the car is actually going. Only past a few
+      // degrees: below that it is ordinary cornering, not a slide.
       const sideslip = Math.atan2(lateralSpeed, Math.abs(forwardSpeed));
-      target = clamp(target + -sideslip * 1.4 * t.counterSteer, -maxAngle, maxAngle);
+      const slide = Math.sign(sideslip) * Math.max(0, Math.abs(sideslip) - 0.07);
+      const lock = THREE.MathUtils.degToRad(t.steerMax);
+      target = clamp(target + slide * t.counterSteer, -lock, lock);
     }
 
     // A gamepad stick is already a position; only the keyboard needs rate limiting.
     if (input.analog) {
       this.steerAngle = target;
     } else {
-      const maxDelta = maxAngle * t.steerRate * dt;
+      // Winds on progressively and unwinds quicker, so a tap is a nudge and
+      // letting go settles the car at once.
+      const releasing = Math.abs(target) < Math.abs(this.steerAngle) || target * this.steerAngle < 0;
+      const maxDelta = Math.max(maxAngle, Math.abs(this.steerAngle)) * t.steerRate * (releasing ? 2 : 1) * dt;
       this.steerAngle += clamp(target - this.steerAngle, -maxDelta, maxDelta);
     }
 
@@ -606,6 +681,18 @@ export class Vehicle {
     _rapierVec.z = force.z;
     this.body.addForceAtPoint(_rapierVec, point, true);
   }
+}
+
+/**
+ * Collision shape: a box with the floor raised at both ends. A square nose digs
+ * into the foot of every ramp; an angled one rides up it.
+ */
+function chassisHull(): Float32Array {
+  const { x, y, z } = CHASSIS_HALF;
+  const profile: [number, number][] = [
+    [-z, -0.02], [-z, 0.2], [-1.2, y], [1.6, y], [z, 0.3], [z, -0.02], [1.25, -0.27], [-1.25, -0.27],
+  ];
+  return new Float32Array(profile.flatMap(([pz, py]) => [-x, py, pz, x, py, pz]));
 }
 
 function rpmFor(wheelOmega: number, ratio: number): number {

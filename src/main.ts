@@ -11,39 +11,44 @@ import {
 import { Vehicle } from "./vehicle";
 import { CarMesh } from "./car-mesh";
 import { SkidMarks } from "./skidmarks";
-import { Track } from "./track";
 import { ChaseCamera } from "./chase-camera";
 import { EngineAudio } from "./audio";
 import { Hud, type FrameStats } from "./hud";
 import { Input, type InputState } from "./input";
 import { buildTuningPanel, loadTuning } from "./tuning";
-import { LapTimer } from "./lap";
 import { GhostReplay } from "./ghost";
-import { GameUi } from "./menu";
+import { GameUi } from "./game-ui";
+import { CityMap } from "./map";
+import { Races, type RaceDef } from "./races";
+import { City, KERB_GROUP } from "./city/city";
+import { Props } from "./city/props";
+import { Traffic, type PlayerProbe } from "./city/traffic";
+import { Pedestrians } from "./city/pedestrians";
+import { RIVER, districtAt, nearestRoad } from "./city/layout";
 
 /**
- * Hot Lap — Phase 1.
+ * City Driving.
  *
- * The fixed 60 Hz physics is unchanged from Phase 0: a deterministic step the
- * render loop and any scripted test share exactly. What the step *does* has
- * gained a lap timer and a gate-crossing check; what the render loop paints
- * has gained an overlay UI and an optional ghost replay of the player's PB.
- *
- * Dev mode (F1) hides the game overlays and brings back the Phase-0 panels
- * (tuning, telemetry, perf, structures) so you can keep iterating on the car
- * between laps.
+ * You start on a street and you drive. Everything the simulation needs happens in
+ * `step`, at a fixed 60 Hz, shared by the render loop and scripted tests; the
+ * frame loop only interpolates, draws and updates the screen.
  */
 
 const FIXED_DT = 1 / 60;
 const MAX_STEPS_PER_FRAME = 5;
-const SLOW_MO_SCALE = 0.25;
+const RIDE_HEIGHT = 0.75;
+const START = { x: 6, z: -190, yaw: 0 };
+const BEST_JUMP_KEY = "city-driving.jump.v1";
+
+const HOLD: InputState = { steer: 0, throttle: 0, brake: 0, handbrake: 1, analog: true };
 
 async function boot(): Promise<void> {
   const bootEl = document.getElementById("boot")!;
   const bootMsg = document.getElementById("boot-msg")!;
 
   await RAPIER.init();
-  bootMsg.textContent = "building world…";
+  bootMsg.textContent = "Building the city";
+  await new Promise((resolve) => setTimeout(resolve, 30)); // let that paint
 
   // --- Renderer ------------------------------------------------------------
   let gfxName = loadGfx();
@@ -71,83 +76,136 @@ async function boot(): Promise<void> {
   const world = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
   world.integrationParameters.dt = FIXED_DT;
 
+  const city = new City(scene, RAPIER, world);
+  const props = new Props(scene, RAPIER, world, city.propSpawns);
+  const traffic = new Traffic(scene, RAPIER, world);
+  const pedestrians = new Pedestrians(scene);
+  const races = new Races(scene, (x, z) => city.heightAt(x, z));
+
   const tuning = loadTuning();
-  const track = new Track(scene, RAPIER, world);
-  const vehicle = new Vehicle(RAPIER, world, tuning, track.spawn);
+  const vehicle = new Vehicle(
+    RAPIER,
+    world,
+    tuning,
+    new THREE.Vector3(START.x, RIDE_HEIGHT, START.z),
+    KERB_GROUP,
+  );
   const carMesh = new CarMesh();
   carMesh.addTo(scene);
   const skidMarks = new SkidMarks();
   scene.add(skidMarks.mesh);
+  const ghost = new GhostReplay();
+  ghost.addTo(scene);
 
   const chase = new ChaseCamera(innerWidth / innerHeight);
   const input = new Input();
   const audio = new EngineAudio();
-  const lap = new LapTimer(track);
-  const ghost = new GhostReplay();
-  ghost.load();
-  ghost.addTo(scene);
-  const ui = new GameUi(document.getElementById("game-ui")!);
-  const hud = new Hud(
-    document.getElementById("perf")!,
-    document.getElementById("telemetry")!,
-    [document.getElementById("tuning")!, document.getElementById("help")!],
-  );
+  const ui = new GameUi();
+  const map = new CityMap(ui.mini, ui.full, city.footprints, city.lawns);
 
-  buildTuningPanel(document.getElementById("tuning")!, tuning, (key) => {
+  // The camera only cares about solid scenery, not traffic or loose props.
+  const sight = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 1 });
+  chase.sightline = (from, to) => {
+    const length = from.distanceTo(to);
+    sight.origin = from;
+    sight.dir = { x: (to.x - from.x) / length, y: (to.y - from.y) / length, z: (to.z - from.z) / length };
+    const hit = world.castRay(sight, length + 0.4, true, RAPIER.QueryFilterFlags.ONLY_FIXED);
+    return hit ? Math.max(0, hit.timeOfImpact - 0.4) / length : 1;
+  };
+
+  // --- Developer panels ----------------------------------------------------
+  const devPanels = ["perf", "telemetry", "tuning", "gfx"].map((id) => document.getElementById(id)!);
+  const hud = new Hud(devPanels[0], devPanels[1], [devPanels[2], devPanels[3]]);
+  buildTuningPanel(devPanels[2], tuning, (key) => {
     if (key === "mass" || key === "comHeight") vehicle.applyMassProperties();
   });
-  const gfxPanel = buildGfxPanel(document.getElementById("help")!, gfxName, applyGfx);
-
-  // --- Dev mode toggle -----------------------------------------------------
-  // F1 swaps between the game UI and the Phase-0 developer panels. Default
-  // is the game UI so the first thing the player sees is "drive".
+  const gfxPanel = buildGfxPanel(devPanels[3], gfxName, applyGfx);
   let devMode = false;
-  const devPanels = [
-    document.getElementById("perf")!,
-    document.getElementById("telemetry")!,
-    document.getElementById("help")!,
-  ];
-  const tuningPanel = document.getElementById("tuning")!;
-  const gameUiEl = document.getElementById("game-ui")!;
-  const applyDevMode = (on: boolean) => {
-    devMode = on;
-    for (const el of devPanels) el.classList.toggle("hidden", !on);
-    tuningPanel.classList.toggle("hidden", on);
-    gameUiEl.style.display = on ? "none" : "";
+  input.onPress("F1", () => {
+    devMode = !devMode;
+    for (const el of devPanels) el.classList.toggle("hidden", !devMode);
+    document.getElementById("game-ui")!.style.display = devMode ? "none" : "";
+  });
+
+  // --- Getting around ------------------------------------------------------
+  const forward = new THREE.Vector3();
+  const headingYaw = (): number => {
+    forward.set(0, 0, -1).applyQuaternion(vehicle.quaternion);
+    return Math.atan2(forward.x, -forward.z);
   };
-  input.onPress("F1", () => applyDevMode(!devMode));
+
+  function putCar(x: number, z: number, yaw: number): void {
+    vehicle.place({ x, y: city.heightAt(x, z) + RIDE_HEIGHT, z }, yaw);
+    traffic.clear(vehicle.position, 9);
+    chase.snap();
+    airborne = null;
+  }
+
+  /** Rights the car on the nearest street, in the lane that matches its heading. */
+  function backOnTheRoad(): void {
+    const road = nearestRoad(vehicle.position.x, vehicle.position.z, false);
+    const yaw = headingYaw();
+    const alongX = road.edge.axis === "x";
+    const sign = alongX ? (Math.sin(yaw) >= 0 ? 1 : -1) : Math.cos(yaw) >= 0 ? -1 : 1;
+    const lane = road.edge.width / 4;
+    if (alongX) putCar(road.x, road.z + sign * lane, sign > 0 ? Math.PI / 2 : -Math.PI / 2);
+    else putCar(road.x - sign * lane, road.z, sign < 0 ? 0 : Math.PI);
+  }
+
+  function startRace(race: RaceDef): void {
+    ui.hideRace();
+    skidMarks.clear();
+    putCar(race.start.x, race.start.z, race.start.yaw);
+    traffic.clear(vehicle.position, 34);
+    ghost.load(race.id);
+    races.begin(race);
+  }
+
+  function leaveRace(): void {
+    races.leave();
+    ghost.stop();
+    ui.hideRace();
+  }
+
+  races.onCount = (n) => {
+    ui.counting(n);
+    audio.chime([n > 0 ? 440 : 880], 0.09, 0.2);
+    if (n === 0) ghost.start();
+  };
+  races.onCheckpoint = () => audio.chime([660, 990]);
+  races.onFinish = (result, samples) => {
+    ghost.stop();
+    if (result.isBest) ghost.setSamples(samples);
+    audio.chime(result.medal ? [523, 659, 784, 1047] : [523, 659], 0.12);
+    ui.showResult(races);
+  };
+  traffic.onHonk = (distance) => audio.horn(0.12 * Math.max(0, 1 - distance / 50), 0.84, 0.5);
 
   // --- Bindings ------------------------------------------------------------
+  let paused = false;
+  let hornUntil = 0;
   input.onPress("KeyR", () => {
-    vehicle.reset();
-    skidMarks.clear();
-    if (!devMode) {
-      // R is the universal "start over" — restart the lap immediately.
-      lap.reset();
-      ghost.stop();
-      lap.beginCountdown();
-      ghost.start();
-    }
+    if (races.phase !== "countdown") backOnTheRoad();
+  });
+  input.onPress("KeyE", () => {
+    if (races.phase === "roam" && races.nearby) startRace(races.nearby);
+    else if (races.phase === "finished" && races.current) startRace(races.current);
+  });
+  input.onPress("Escape", () => {
+    if (ui.mapOpen) ui.toggleMap(false);
+    else if (races.phase !== "roam") leaveRace();
+  });
+  input.onPress("KeyM", () => ui.toggleMap());
+  input.onPress("KeyH", () => {
+    audio.horn();
+    hornUntil = simSeconds + 1;
   });
   input.onPress("KeyC", () => chase.cycleMode());
-  input.onPress("KeyH", () => {
-    if (devMode) hud.toggle();
-  });
-  input.onPress("KeyM", () => audio.toggleMute());
-  input.onPress("KeyK", () => skidMarks.clear());
-  input.onPress("KeyG", () =>
-    applyGfx(GFX_ORDER[(GFX_ORDER.indexOf(gfxName) + 1) % GFX_ORDER.length]),
-  );
-  input.onPress("Escape", () => {
-    if (!devMode) {
-      // Esc from the menu is a no-op; from a race, it parks you back at the menu.
-      if (lap.snapshot.state !== "idle") {
-        lap.reset();
-        vehicle.reset();
-        skidMarks.clear();
-        ghost.stop();
-      }
-    }
+  input.onPress("KeyN", () => ui.toast(audio.toggleMute() ? "Sound off" : "Sound on"));
+  input.onPress("KeyP", () => (paused = !paused));
+  input.onPress("KeyG", () => {
+    applyGfx(GFX_ORDER[(GFX_ORDER.indexOf(gfxName) + 1) % GFX_ORDER.length]);
+    ui.toast(`${preset.label} graphics`);
   });
 
   function applyGfx(name: GfxName): void {
@@ -170,38 +228,15 @@ async function boot(): Promise<void> {
     gfxPanel.set(name);
   }
 
-  let paused = false;
-  input.onPress("KeyP", () => {
-    // P from the menu would freeze the physics right as the countdown starts;
-    // it only matters once the player is actually driving.
-    if (!devMode && lap.snapshot.state === "idle") return;
-    paused = !paused;
-  });
-
-  // Any-key-to-start: only when the menu is visible. Game-start lives on the
-  // first keydown after the countdown ends, not on every press.
-  const onStartKey = (e: KeyboardEvent | MouseEvent) => {
-    if (!ui.captureAnyKey()) return;
-    if (e instanceof KeyboardEvent && (e.code === "F1" || e.code === "Escape")) return;
-    if (e instanceof KeyboardEvent && e.repeat) return;
-    e.preventDefault();
-    input.setMuted(true);
-    lap.beginCountdown();
-    ghost.start();
-  };
-  addEventListener("keydown", onStartKey);
-  addEventListener("pointerdown", onStartKey);
-
-  // --- Auto-pause ---------------------------------------------------------
+  // --- Auto-pause ----------------------------------------------------------
   const IDLE_TIMEOUT_MS = 180_000;
   const PAUSED_RENDER_MS = 500;
   const pauseOverlay = document.getElementById("paused")!;
   const pauseReason = document.getElementById("paused-reason")!;
-
   let blurred = false;
   let lastActivity = performance.now();
   let lastPausedRender = 0;
-  let autoPaused = false;
+  let stopped = false;
   let dropNextDt = false;
 
   const bumpActivity = () => {
@@ -209,9 +244,7 @@ async function boot(): Promise<void> {
   };
   addEventListener("keydown", bumpActivity);
   addEventListener("pointerdown", bumpActivity);
-  addEventListener("blur", () => {
-    blurred = true;
-  });
+  addEventListener("blur", () => (blurred = true));
   addEventListener("focus", () => {
     blurred = false;
     bumpActivity();
@@ -222,48 +255,9 @@ async function boot(): Promise<void> {
       dropNextDt = true;
     }
   });
-
-  // Console handle for scripting repeatable laps.
-  if (import.meta.env.DEV) {
-    (window as unknown as Record<string, unknown>).__game = {
-      vehicle,
-      track,
-      world,
-      tuning,
-      get renderer() {
-        return renderer;
-      },
-      scene,
-      skidMarks,
-      chase,
-      carMesh,
-      lap,
-      ghost,
-      setPaused: (value: boolean) => {
-        paused = value;
-      },
-      start: () => {
-        lap.beginCountdown();
-        ghost.start();
-      },
-      drive: (overrides: Partial<InputState>, steps: number) => {
-        const state: InputState = {
-          steer: 0,
-          throttle: 0,
-          brake: 0,
-          handbrake: 0,
-          analog: true,
-          ...overrides,
-        };
-        for (let i = 0; i < steps; i++) step(state);
-      },
-    };
-  }
-
   const startAudio = () => audio.start();
   addEventListener("keydown", startAudio, { once: true });
   addEventListener("pointerdown", startAudio, { once: true });
-
   addEventListener("resize", () => {
     basePixelRatio = Math.min(devicePixelRatio, preset.maxPixelRatio);
     renderer.setPixelRatio(basePixelRatio * renderScale);
@@ -271,11 +265,118 @@ async function boot(): Promise<void> {
     chase.resize(innerWidth / innerHeight);
   });
 
-  // --- Loop ----------------------------------------------------------------
-  const interpolatedPosition = new THREE.Vector3();
-  const interpolatedQuaternion = new THREE.Quaternion();
+  // --- Simulation ----------------------------------------------------------
+  let simSeconds = 0;
+  let upended = 0;
+  let airborne: { x: number; z: number; seconds: number } | null = null;
+  let bestJump = Number(readStorage(BEST_JUMP_KEY)) || 0;
   const velocity = new THREE.Vector3();
+  const probe: PlayerProbe = {
+    position: vehicle.position,
+    velocity,
+    heading: new THREE.Vector3(0, 0, -1),
+  };
 
+  /** One fixed step. The render loop and any scripted test share this exactly. */
+  function step(state: InputState): void {
+    simSeconds += FIXED_DT;
+    const held = races.phase === "countdown";
+    city.step(FIXED_DT);
+    vehicle.update(held ? HOLD : state, FIXED_DT);
+    probe.heading.set(0, 0, -1).applyQuaternion(vehicle.quaternion).setY(0).normalize();
+    traffic.step(FIXED_DT, probe);
+
+    const before = vehicle.body.linvel();
+    world.step();
+    vehicle.syncTransform();
+    const after = vehicle.body.linvel();
+    velocity.set(after.x, after.y, after.z);
+
+    // Tyres can only change speed by a fraction of a metre per second in one
+    // step; anything sharper was a collision.
+    const jolt = Math.hypot(after.x - before.x, after.z - before.z);
+    if (jolt > 1.1) {
+      audio.crash(jolt / 9);
+      chase.jolt(Math.min(1, jolt / 10));
+    }
+    if (props.step(vehicle.position) > 0) audio.clatter();
+
+    skidMarks.update(vehicle.wheels);
+    trackJump();
+    races.step(FIXED_DT, vehicle.position, vehicle.quaternion);
+
+    // On its roof or side and going nowhere: set it back on its wheels.
+    const upright = 1 - 2 * (vehicle.quaternion.x ** 2 + vehicle.quaternion.z ** 2);
+    upended = upright < 0.35 && vehicle.telemetry.speed < 4 ? upended + FIXED_DT : 0;
+    if (upended > 1.2) {
+      upended = 0;
+      putCar(vehicle.position.x, vehicle.position.z, headingYaw());
+    }
+
+    if (vehicle.position.y < RIVER.waterY + 1.2) {
+      audio.splash();
+      ui.toast("In the river", "Back on the road you go.");
+      backOnTheRoad();
+    }
+  }
+
+  function trackJump(): void {
+    const { x, z } = vehicle.position;
+    if (vehicle.telemetry.wheelsOnGround === 0) {
+      airborne ??= { x, z, seconds: 0 };
+      airborne.seconds += FIXED_DT;
+      return;
+    }
+    if (!airborne) return;
+    const { x: x0, z: z0, seconds } = airborne;
+    airborne = null;
+    const metres = Math.hypot(x - x0, z - z0);
+    if (seconds < 0.75 || metres < 14) return;
+    const cleared = (z0 > RIVER.z1 - 8 && z < RIVER.z0) || (z0 < RIVER.z0 + 8 && z > RIVER.z1);
+    const record = metres > bestJump + 0.5;
+    if (record) {
+      bestJump = metres;
+      writeStorage(BEST_JUMP_KEY, metres.toFixed(1));
+    }
+    ui.toast(
+      cleared ? "River cleared" : `${Math.round(metres)} m jump`,
+      record ? (cleared ? `${Math.round(metres)} m, your longest jump` : "Your longest yet") : cleared ? `${Math.round(metres)} m` : "",
+    );
+  }
+
+  traffic.populate(vehicle.position);
+
+  if (import.meta.env.DEV) {
+    const { makeAutopilot } = await import("./dev/autopilot");
+    const { makeHandlingProbe } = await import("./dev/handling");
+    const game = {
+      vehicle, city, props, traffic, races, world, tuning, scene, chase, ui, putCar, startRace,
+      get renderer() {
+        return renderer;
+      },
+      setPaused: (value: boolean) => (paused = value),
+      /** Runs `steps` fixed steps; `control` may be a state or a per-step function. */
+      drive: (control: Partial<InputState> | ((i: number) => Partial<InputState>), steps: number) => {
+        for (let i = 0; i < steps; i++) {
+          const overrides = typeof control === "function" ? control(i) : control;
+          step({ steer: 0, throttle: 0, brake: 0, handbrake: 0, analog: true, ...overrides });
+        }
+      },
+      /** Draws one frame with the camera settled, for screenshots of a hidden tab. */
+      draw: () => {
+        chase.snap();
+        for (let i = 0; i < 40; i++) draw(1, FIXED_DT);
+      },
+    };
+    (window as unknown as Record<string, unknown>).__game = Object.assign(game, {
+      auto: makeAutopilot(game),
+      handling: makeHandlingProbe(game),
+    });
+  }
+
+  // --- Frame ---------------------------------------------------------------
+  const position = new THREE.Vector3();
+  const quaternion = new THREE.Quaternion();
   const stats: FrameStats = {
     frameMs: 0,
     cpuMs: 0,
@@ -289,21 +390,62 @@ async function boot(): Promise<void> {
   let slowFrames = 0;
   let fastFrames = 0;
   let rafTick = 0;
+  let drawTick = 0;
+  let streetName = "";
+  let introGone = false;
 
-  // Reusable scratch vector — crossing checks are 60 Hz and must not allocate.
-  const _prevPos = new THREE.Vector3();
+  function draw(alpha: number, dt: number): void {
+    position.lerpVectors(vehicle.prevPosition, vehicle.position, alpha);
+    quaternion.slerpQuaternions(vehicle.prevQuaternion, vehicle.quaternion, alpha);
+    const seconds = simSeconds + alpha * FIXED_DT;
 
-  /** One fixed step. The render loop and any scripted test share this exactly. */
-  function step(state: InputState): void {
-    _prevPos.copy(vehicle.position);
-    vehicle.update(state, FIXED_DT);
-    world.step();
-    vehicle.syncTransform();
-    skidMarks.update(vehicle.wheels);
-    if (vehicle.position.y < -25) vehicle.reset();
-    lap.step(FIXED_DT, _prevPos, vehicle.position, vehicle.quaternion, (samples) => {
-      ghost.setSamples(samples);
-    });
+    carMesh.update(position, quaternion, vehicle.wheels, vehicle.telemetry.brake > 0.05);
+    chase.update(position, quaternion, velocity, vehicle.telemetry, dt);
+    props.render();
+    traffic.render();
+    pedestrians.update(dt, vehicle.position, velocity, simSeconds < hornUntil);
+    city.render(chase.camera.position, seconds);
+    races.render(seconds, chase.camera.position);
+    audio.update(vehicle.telemetry);
+    ghost.update(races.seconds);
+    renderer.render(scene, chase.camera);
+
+    if (devMode) {
+      hud.update(stats, renderer.info, vehicle.telemetry, vehicle.wheels, chase.mode, dt);
+      return;
+    }
+
+    const yaw = headingYaw();
+    ui.drive(vehicle.telemetry.speed, vehicle.telemetry.gear);
+    // The map redraws every other frame; nobody can tell, and it halves the cost.
+    if (drawTick++ % 2 === 0) map.drawMini(position.x, position.z, yaw, vehicle.telemetry.speed, races);
+    if (ui.mapOpen) map.drawFull(position.x, position.z, yaw, races);
+    if (drawTick % 15 === 0) {
+      const district = districtAt(position.x, position.z);
+      const road = nearestRoad(position.x, position.z);
+      // Hold the last name through junctions so the sign doesn't flicker.
+      if (road.distance < road.edge.width / 2 + 2) streetName = road.edge.street.name;
+      else if (district === "Hill Park") streetName = "Lookout Road";
+      else if (district === "Harbour" && road.distance > 25) streetName = "Container Yard";
+      ui.place(streetName, district);
+    }
+
+    const target = races.target(position);
+    let aim = null;
+    if (target) {
+      const dx = target.x - position.x;
+      const dz = target.z - position.z;
+      chase.camera.getWorldDirection(forward);
+      aim = {
+        bearing: Math.atan2(dx, -dz) - Math.atan2(forward.x, -forward.z),
+        distance: Math.hypot(dx, dz),
+      };
+    }
+    ui.race(races, aim);
+    if (!introGone && simSeconds > 14) {
+      introGone = true;
+      ui.dismissIntro();
+    }
   }
 
   bootEl.classList.add("hidden");
@@ -321,89 +463,44 @@ async function boot(): Promise<void> {
     }
 
     const sampled = input.sample();
-    if (sampled.throttle || sampled.brake || sampled.handbrake || sampled.steer) {
-      bumpActivity();
-    }
+    if (sampled.throttle || sampled.brake || sampled.handbrake || sampled.steer) bumpActivity();
 
     const idle = now - lastActivity >= IDLE_TIMEOUT_MS;
-    const shouldPause = document.hidden || blurred || idle;
-    if (shouldPause !== autoPaused) {
-      autoPaused = shouldPause;
+    const shouldStop = document.hidden || blurred || idle || paused || ui.mapOpen;
+    if (shouldStop !== stopped) {
+      stopped = shouldStop;
       accumulator = 0;
-      pauseOverlay.classList.toggle("hidden", !autoPaused);
-      if (autoPaused) {
-        pauseReason.textContent = document.hidden ? "tab hidden" : blurred ? "window unfocused" : "idle";
-      }
-      audio.setDucked(autoPaused);
+      audio.setDucked(stopped);
     }
-
-    if (autoPaused) {
-      if (now - lastPausedRender >= PAUSED_RENDER_MS) {
+    pauseOverlay.classList.toggle("hidden", !stopped || ui.mapOpen);
+    if (stopped) {
+      pauseReason.textContent = paused ? "Press P to carry on." : "Click or press any key to carry on.";
+      if (ui.mapOpen || now - lastPausedRender >= PAUSED_RENDER_MS) {
         lastPausedRender = now;
-        renderer.render(scene, chase.camera);
+        if (ui.mapOpen) map.drawFull(vehicle.position.x, vehicle.position.z, headingYaw(), races);
+        else renderer.render(scene, chase.camera);
       }
-      stats.cpuMs = performance.now() - frameStart;
       return;
     }
 
-    const timeScale = input.isDown("KeyT") ? SLOW_MO_SCALE : 1;
-    accumulator += realDt * timeScale;
-
+    accumulator += realDt;
     const physicsStart = performance.now();
     let steps = 0;
-    if (paused) accumulator = 0;
     while (accumulator >= FIXED_DT && steps < MAX_STEPS_PER_FRAME) {
       step(input.sample());
       accumulator -= FIXED_DT;
       steps++;
     }
-    // Unmute input once the countdown finishes — held keys from "press any
-    // key to start" must not drive the car the instant the race begins.
-    // Re-mute when we return to the menu so held throttle/brake doesn't bleed
-    // into the next lap.
-    if (lap.snapshot.state === "racing" && input.isMuted()) {
-      input.setMuted(false);
-    } else if (lap.snapshot.state !== "racing" && !input.isMuted()) {
-      input.setMuted(true);
-    }
     if (steps === MAX_STEPS_PER_FRAME) accumulator = 0;
     stats.physicsMs = performance.now() - physicsStart;
     stats.steps = steps;
 
-    const alpha = accumulator / FIXED_DT;
-    interpolatedPosition.lerpVectors(vehicle.prevPosition, vehicle.position, alpha);
-    interpolatedQuaternion.slerpQuaternions(vehicle.prevQuaternion, vehicle.quaternion, alpha);
+    draw(accumulator / FIXED_DT, realDt);
 
-    const linvel = vehicle.body.linvel();
-    velocity.set(linvel.x, linvel.y, linvel.z);
-
-    carMesh.update(
-      interpolatedPosition,
-      interpolatedQuaternion,
-      vehicle.wheels,
-      vehicle.telemetry.brake > 0.05,
-    );
-    chase.update(
-      interpolatedPosition,
-      interpolatedQuaternion,
-      velocity,
-      vehicle.telemetry,
-      realDt,
-    );
-    audio.update(vehicle.telemetry);
-    ghost.update(lap.snapshot.currentLapSeconds);
-
-    renderer.render(scene, chase.camera);
     stats.cpuMs = performance.now() - frameStart;
-
     stats.frameMs = realDt * 1000;
     stats.renderScale = renderScale;
     stats.preset = preset.label;
-    if (devMode) {
-      hud.update(stats, renderer.info, vehicle.telemetry, vehicle.wheels, chase.mode, realDt);
-    } else {
-      ui.update(lap.snapshot);
-    }
 
     const slowMs = 20 * preset.frameInterval;
     const fastMs = 18 * preset.frameInterval;
@@ -428,8 +525,24 @@ async function boot(): Promise<void> {
   requestAnimationFrame(frame);
 }
 
+function readStorage(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writeStorage(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // Nothing to do: the record just isn't kept.
+  }
+}
+
 boot().catch((error: unknown) => {
   console.error(error);
   const bootMsg = document.getElementById("boot-msg");
-  if (bootMsg) bootMsg.textContent = `failed to start: ${String(error)}`;
+  if (bootMsg) bootMsg.textContent = "Couldn't start. Your browser needs WebGL 2 for this game.";
 });

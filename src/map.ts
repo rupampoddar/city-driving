@@ -1,0 +1,237 @@
+import { EDGES, HARBOUR, PARK, RIVER, WORLD_HALF, type Rect } from "./city/layout";
+import { CLIMB } from "./city/hill";
+import { RACES, type RacePoint, type Races } from "./races";
+
+/**
+ * The city map: drawn once to an offscreen canvas, then shown two ways — a
+ * heading-up minimap while driving, and the full map on M.
+ */
+
+/** Worth finding, so they are on the map but never announced. */
+const STUNTS = [
+  ["Drawbridge", 0, 10],
+  ["River jump", -200, 10],
+  ["Loop", -482, 446],
+] as const;
+
+const BASE_SIZE = 1240; // one pixel per metre
+const COLORS = {
+  land: "#3a4147",
+  water: "#4d8ea8",
+  street: "#aab2b6",
+  ring: "#c9cfd0",
+  building: "#525b62",
+  green: "#5d8051",
+  dirt: "#c2a273",
+  yard: "#6b7073",
+  race: "#ffb020",
+  gate: "#28d7c4",
+};
+
+export class CityMap {
+  readonly base: HTMLCanvasElement;
+  private readonly mini: CanvasRenderingContext2D;
+  private readonly full: CanvasRenderingContext2D;
+  private readonly miniSize: number;
+  private readonly fullSize: number;
+  private zoom = 150;
+
+  constructor(
+    mini: HTMLCanvasElement,
+    full: HTMLCanvasElement,
+    footprints: Rect[],
+    lawns: Rect[],
+  ) {
+    this.base = drawBase(footprints, lawns);
+    this.miniSize = mini.clientWidth || 196;
+    this.fullSize = 640;
+    this.mini = fit(mini, this.miniSize);
+    this.full = fit(full, this.fullSize);
+  }
+
+  /** `yaw` 0 is north; positive turns east. */
+  drawMini(x: number, z: number, yaw: number, speed: number, races: Races): void {
+    const ctx = this.mini;
+    const size = this.miniSize;
+    const half = size / 2;
+    this.zoom += (150 + Math.min(speed, 60) * 1.7 - this.zoom) * 0.04;
+    const scale = half / this.zoom;
+
+    ctx.fillStyle = COLORS.green;
+    ctx.fillRect(0, 0, size, size);
+    ctx.save();
+    ctx.translate(half, half * 1.24); // more road ahead than behind
+    ctx.rotate(-yaw);
+    ctx.scale(scale, scale);
+    ctx.translate(-x, -z);
+    ctx.drawImage(this.base, -WORLD_HALF, -WORLD_HALF, WORLD_HALF * 2, WORLD_HALF * 2);
+    ctx.restore();
+
+    const sin = Math.sin(-yaw);
+    const cos = Math.cos(-yaw);
+    const mark = (p: RacePoint, color: string, pinned: boolean) => {
+      const dx = (p.x - x) * scale;
+      const dz = (p.z - z) * scale;
+      let mx = half + dx * cos - dz * sin;
+      let my = half * 1.24 + dx * sin + dz * cos;
+      const inset = 10;
+      const off = mx < inset || my < inset || mx > size - inset || my > size - inset;
+      if (off && !pinned) return;
+      mx = Math.min(size - inset, Math.max(inset, mx));
+      my = Math.min(size - inset, Math.max(inset, my));
+      dot(ctx, mx, my, off ? 4 : 6, color);
+    };
+    if (races.phase === "roam") for (const race of RACES) mark(race.start, COLORS.race, true);
+    else {
+      races.current?.checkpoints.forEach((p, i) => {
+        const next = races.collected.indexOf(false);
+        if (!races.collected[i] && (races.current!.anyOrder || i <= next + 1)) mark(p, COLORS.gate, true);
+      });
+    }
+
+    arrow(ctx, half, half * 1.24, 0, 8);
+  }
+
+  drawFull(x: number, z: number, yaw: number, races: Races): void {
+    const ctx = this.full;
+    const size = this.fullSize;
+    const span = 1130; // trims the empty verge
+    const scale = size / span;
+    ctx.fillStyle = COLORS.green;
+    ctx.fillRect(0, 0, size, size);
+    const pad = BASE_SIZE / 2 - span / 2;
+    ctx.drawImage(this.base, pad, pad, span, span, 0, 0, size, size);
+    const to = (p: RacePoint): [number, number] => [size / 2 + p.x * scale, size / 2 + p.z * scale];
+
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.font = "600 15px ui-sans-serif, system-ui, sans-serif";
+    for (const [name, lx, lz] of [
+      ["Old Town", -350, -285],
+      ["Downtown", 5, -285],
+      ["Eastside", 370, -285],
+      ["Harbour", -410, 350],
+      ["Riverside", 5, 260],
+      ["Hill Park", 370, 400],
+    ] as const) {
+      const [mx, my] = to({ x: lx, z: lz });
+      label(ctx, name, mx, my, "#ffffff");
+    }
+
+    ctx.font = "600 12px ui-sans-serif, system-ui, sans-serif";
+    for (const [name, sx, sz] of STUNTS) {
+      const [mx, my] = to({ x: sx, z: sz });
+      diamond(ctx, mx, my, 5);
+      label(ctx, name, mx, my - 13, "#ffffff");
+    }
+    if (races.phase === "roam") {
+      for (const race of RACES) {
+        const [mx, my] = to(race.start);
+        dot(ctx, mx, my, 7, COLORS.race);
+        ctx.textAlign = mx > size - 90 ? "right" : "center";
+        label(ctx, race.name, mx > size - 90 ? mx - 12 : mx, mx > size - 90 ? my : my + 17, "#ffd488");
+      }
+    } else {
+      races.current?.checkpoints.forEach((p, i) => {
+        if (races.collected[i]) return;
+        const [mx, my] = to(p);
+        dot(ctx, mx, my, 7, COLORS.gate);
+      });
+    }
+    const [px, py] = to({ x, z });
+    arrow(ctx, px, py, yaw, 10);
+  }
+}
+
+function drawBase(footprints: Rect[], lawns: Rect[]): HTMLCanvasElement {
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = BASE_SIZE;
+  const ctx = canvas.getContext("2d")!;
+  const w = WORLD_HALF;
+  ctx.translate(BASE_SIZE / 2, BASE_SIZE / 2);
+  const rect = (r: Rect, color: string) => {
+    ctx.fillStyle = color;
+    ctx.fillRect(r.x0, r.z0, r.x1 - r.x0, r.z1 - r.z0);
+  };
+  rect({ x0: -w, z0: -w, x1: w, z1: w }, COLORS.land);
+  for (const lawn of lawns) rect(lawn, COLORS.green);
+  rect(PARK, COLORS.green);
+  rect(HARBOUR, COLORS.yard);
+  rect({ x0: -w, x1: w, z0: RIVER.z0, z1: RIVER.z1 }, COLORS.water);
+  for (const f of footprints) rect(f, COLORS.building);
+  for (const e of EDGES) {
+    const half = e.width / 2;
+    rect(
+      e.axis === "x"
+        ? { x0: e.a.x - half, x1: e.b.x + half, z0: e.a.z - half, z1: e.a.z + half }
+        : { x0: e.a.x - half, x1: e.a.x + half, z0: e.a.z - half, z1: e.b.z + half },
+      e.width > 20 ? COLORS.ring : COLORS.street,
+    );
+  }
+  ctx.strokeStyle = COLORS.dirt;
+  ctx.lineWidth = 9;
+  ctx.lineJoin = "round";
+  ctx.beginPath();
+  CLIMB.forEach((p, i) => (i ? ctx.lineTo(p.x, p.z) : ctx.moveTo(p.x, p.z)));
+  ctx.stroke();
+  return canvas;
+}
+
+function fit(canvas: HTMLCanvasElement, size: number): CanvasRenderingContext2D {
+  const dpr = Math.min(devicePixelRatio, 2);
+  canvas.width = canvas.height = Math.round(size * dpr);
+  const ctx = canvas.getContext("2d")!;
+  ctx.scale(dpr, dpr);
+  return ctx;
+}
+
+function dot(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, color: string): void {
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.fillStyle = color;
+  ctx.fill();
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = "rgba(16, 20, 24, 0.85)";
+  ctx.stroke();
+}
+
+function diamond(ctx: CanvasRenderingContext2D, x: number, y: number, r: number): void {
+  ctx.beginPath();
+  ctx.moveTo(x, y - r);
+  ctx.lineTo(x + r, y);
+  ctx.lineTo(x, y + r);
+  ctx.lineTo(x - r, y);
+  ctx.closePath();
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = "rgba(16, 20, 24, 0.85)";
+  ctx.stroke();
+  ctx.fillStyle = "#ffffff";
+  ctx.fill();
+}
+
+function arrow(ctx: CanvasRenderingContext2D, x: number, y: number, yaw: number, size: number): void {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(yaw);
+  ctx.beginPath();
+  ctx.moveTo(0, -size);
+  ctx.lineTo(size * 0.72, size * 0.8);
+  ctx.lineTo(0, size * 0.42);
+  ctx.lineTo(-size * 0.72, size * 0.8);
+  ctx.closePath();
+  ctx.fillStyle = "#ffffff";
+  ctx.strokeStyle = "rgba(16, 20, 24, 0.9)";
+  ctx.lineWidth = 2.5;
+  ctx.stroke();
+  ctx.fill();
+  ctx.restore();
+}
+
+function label(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, color: string): void {
+  ctx.lineWidth = 4;
+  ctx.lineJoin = "round";
+  ctx.strokeStyle = "rgba(20, 25, 29, 0.85)";
+  ctx.strokeText(text, x, y);
+  ctx.fillStyle = color;
+  ctx.fillText(text, x, y);
+}
