@@ -161,7 +161,8 @@ export class GameUi {
   }
 
   private showPrompt(race: RaceDef | null, races: Races): void {
-    const id = race?.id ?? "";
+    // The best time shown belongs to one car, so switching cars refreshes it.
+    const id = race ? `${race.id}:${races.car.id}` : "";
     if (id === this.promptId) return;
     this.promptId = id;
     this.prompt.hidden = race === null;

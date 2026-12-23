@@ -2,7 +2,7 @@ import * as THREE from "three";
 import type RAPIER from "@dimforge/rapier3d-compat";
 import type { Tuning } from "./tuning";
 import type { InputState } from "./input";
-import { standingHeight, type CarSpec } from "./cars";
+import { restingDroop, standingHeight, type CarSpec } from "./cars";
 
 /**
  * Raycast vehicle.
@@ -200,7 +200,7 @@ export class Vehicle {
         load: 0,
         steer: 0,
         spin: 0,
-        droop: spec.tuning.restLength,
+        droop: restingDroop(spec),
         slipRatio: 0,
         lateralSlip: 0,
         slipOmega: 0,
@@ -239,16 +239,31 @@ export class Vehicle {
     const at = this.swapPosition(spec);
     this.world.removeCollider(this.collider, false);
     this.collider = this.world.createCollider(this.colliderFor(spec), this.body);
+    const before = this.wheels;
     this.wheels = this.wheelsFor(spec);
+    // Until the next step measures the ground, stand where the old wheels stood.
+    this.wheels.forEach((wheel, i) => {
+      wheel.contact = before[i].contact;
+      wheel.normal.copy(before[i].normal);
+    });
     this.spec = spec;
     this.tuning = tuning;
     this.applyMassProperties();
     this.body.setTranslation(at, true);
-    // Lands in a sensible gear for the speed it is doing, not in first.
-    this.telemetry.gear = 1;
+    this.telemetry.gear = this.gearForSpeed();
     this.shiftTimer = 0;
     this.steerAngle = 0;
     this.syncTransform(true);
+  }
+
+  /** The lowest gear that doesn't over-rev at the current speed. */
+  private gearForSpeed(): number {
+    const { wheelRadius, gears, finalDrive } = this.spec.shape;
+    const v = this.body.linvel();
+    const forwardSpeed = -new THREE.Vector3(v.x, v.y, v.z).applyQuaternion(this.quaternion.clone().invert()).z;
+    if (forwardSpeed <= 0) return 1;
+    const gear = gears.findIndex((ratio) => rpmFor(forwardSpeed / wheelRadius, ratio * finalDrive) <= SHIFT_UP_RPM);
+    return gear === -1 ? gears.length : gear + 1;
   }
 
   /** Re-derives mass, CoM and inertia. Call after mass or CoM height changes. */
