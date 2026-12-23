@@ -153,6 +153,7 @@ async function boot(): Promise<void> {
 
   function putCar(x: number, z: number, yaw: number): void {
     vehicle.place({ x, y: city.heightAt(x, z) + vehicle.spec.rideHeight, z }, yaw);
+    skidMarks.lift();
     traffic.clear(vehicle.position, 7 + vehicle.spec.shape.reach[1]);
     chase.snap();
     airborne = null;
@@ -163,6 +164,9 @@ async function boot(): Promise<void> {
     carMesh.root.visible = false;
     carMesh = meshFor(spec);
     carMesh.root.visible = true;
+    // Pose it now: while paused, no frame comes along to do it.
+    carMesh.update(vehicle.position, vehicle.quaternion, vehicle.wheels, vehicle.telemetry.brake > 0.05);
+    skidMarks.lift();
     chase.rig = spec.camera;
     audio.voice = spec.voice;
     pedestrians.reach = spec.shape.reach;

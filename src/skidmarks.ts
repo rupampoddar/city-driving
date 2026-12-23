@@ -109,11 +109,16 @@ export class SkidMarks {
     }
   }
 
+  /** Ends the marks in progress, so the next ones start fresh instead of joining on. */
+  lift(): void {
+    this.hasLast.fill(false);
+  }
+
   clear(): void {
     this.colors.fill(0);
     this.positions.fill(0);
     this.cursor = 0;
-    for (let i = 0; i < this.hasLast.length; i++) this.hasLast[i] = false;
+    this.lift();
     this.geometry.getAttribute("position").needsUpdate = true;
     this.geometry.getAttribute("color").needsUpdate = true;
   }
