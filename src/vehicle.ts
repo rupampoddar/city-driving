@@ -406,7 +406,8 @@ export class Vehicle {
       wheel.contact = true;
       const distance = hit.timeOfImpact;
       wheel.compression = springReach - distance;
-      wheel.center.copy(_attach).addScaledVector(_down, distance - radius);
+      wheel.droop = distance - radius;
+      wheel.center.copy(_attach).addScaledVector(_down, wheel.droop);
       wheel.contactPoint.copy(_attach).addScaledVector(_down, distance);
       wheel.normal.set(hit.normal.x, hit.normal.y, hit.normal.z);
 
