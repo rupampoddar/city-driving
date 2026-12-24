@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { CITY_HALF, WORLD_HALF } from "./layout";
+import { WORLD_HALF } from "./layout";
 
 /**
  * Batched geometry and the shared "sun".
@@ -14,6 +14,15 @@ export const SUN_DIRECTION = new THREE.Vector3(-0.5, 1, 0.42).normalize();
 /** Horizontal shadow offset per metre of height. */
 const SHADOW_X = -SUN_DIRECTION.x / SUN_DIRECTION.y;
 const SHADOW_Z = -SUN_DIRECTION.z / SUN_DIRECTION.y;
+
+/** Where haze starts and where it hides everything, in metres. */
+export const HAZE_NEAR = 220;
+export const HAZE_FAR = 2300;
+/** Radii of the two rings of distant hills, nearest last. */
+const HILL_RINGS = [2250, 1950];
+/** Beyond the hills from anywhere in the city; the camera has to reach further. */
+const SKY_RADIUS = 3300;
+export const VIEW_DISTANCE = 3500;
 
 const _color = new THREE.Color();
 
@@ -127,7 +136,7 @@ export function receiveBakedShadow(material: THREE.Material, texture: THREE.Text
 }
 
 /** Façade styles, passed per instance. */
-export const STYLE = { plain: 0, punched: 1, curtain: 2, corrugated: 3 } as const;
+export const STYLE = { plain: 0, punched: 1, curtain: 2, corrugated: 3, mega: 4 } as const;
 
 /**
  * One material for every building. Windows, shopfronts and cladding are drawn in
@@ -145,6 +154,7 @@ export function makeFacadeMaterial(): THREE.MeshLambertMaterial {
         varying vec3 vWall;
         varying vec3 vWallNormal;
         varying float vHeight;
+        varying float vSpan;
         varying vec3 vFacade;`,
       )
       .replace(
@@ -153,6 +163,7 @@ export function makeFacadeMaterial(): THREE.MeshLambertMaterial {
         vec3 wallScale = vec3(length(instanceMatrix[0].xyz), length(instanceMatrix[1].xyz), length(instanceMatrix[2].xyz));
         vWall = (position + vec3(0.5, 0.0, 0.5)) * wallScale;
         vHeight = wallScale.y;
+        vSpan = abs(normal.x) > 0.5 ? wallScale.z : wallScale.x;
         vWallNormal = normal;
         vFacade = aFacade;`,
       );
@@ -163,6 +174,7 @@ export function makeFacadeMaterial(): THREE.MeshLambertMaterial {
         varying vec3 vWall;
         varying vec3 vWallNormal;
         varying float vHeight;
+        varying float vSpan;
         varying vec3 vFacade;
         float hash21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
         // Antialiased 0..1 box between lo and hi within a unit cell.
@@ -211,13 +223,32 @@ export function makeFacadeMaterial(): THREE.MeshLambertMaterial {
               diffuseColor.rgb = mix(wall * 0.82, vec3(0.1, 0.14, 0.16) + hs * 0.05, glazed);
               diffuseColor.rgb = mix(diffuseColor.rgb, fascia, band);
             }
+          } else if (style > 3.5) {
+            // A giant: glass that takes on the sky as it climbs, stone fins, and a
+            // dark plant floor every so often to give the eye something to count.
+            float total = vFacade.z + y;
+            vec2 cell = vec2(u / 1.9, total / 4.0);
+            float win = cellBox(cell.x, 0.1, 0.9) * cellBox(cell.y, 0.12, 0.97);
+            float edge = min(u, vSpan - u);
+            float inside = smoothstep(0.7, 0.8, edge) * step(y, vHeight - 1.6);
+            float h = hash21(floor(cell) + seed * 91.0);
+            float lift = clamp(total / 260.0, 0.0, 1.0);
+            vec3 glass = mix(vec3(0.07, 0.12, 0.17), vec3(0.4, 0.55, 0.66), 0.1 + 0.62 * lift + 0.16 * h);
+            glass = mix(glass, glass * wall * 2.6, 0.45);
+            float fin = cellBox(u / 7.6, 0.0, 0.09);
+            float plant = cellBox(total / 46.0, 0.905, 1.0) * inside;
+            diffuseColor.rgb = mix(wall, glass, win * inside * (1.0 - fin));
+            diffuseColor.rgb = mix(diffuseColor.rgb, wall * 0.34, plant);
+            // A tall glazed lobby at street level.
+            float lobby = grounded * step(y, 9.0) * step(0.6, y) * cellBox(u / 6.4, 0.08, 0.92) * inside;
+            diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.13, 0.17, 0.19), lobby);
           } else if (style > 2.5) {
             diffuseColor.rgb *= 0.86 + 0.14 * cellBox(u / 0.55, 0.0, 0.55);
           }
           // Contact darkening where a wall meets the ground.
           diffuseColor.rgb *= mix(mix(1.0, 0.72, grounded), 1.0, smoothstep(0.0, 2.2, y));
         } else {
-          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.3, 0.3, 0.31), style > 0.5 && style < 2.5 ? 0.75 : 0.0);
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.3, 0.3, 0.31), (style > 0.5 && style < 2.5) || style > 3.5 ? 0.75 : 0.0);
         }`,
       );
   };
@@ -226,7 +257,7 @@ export function makeFacadeMaterial(): THREE.MeshLambertMaterial {
 
 export function buildSky(scene: THREE.Scene, horizon: THREE.Color, zenith: THREE.Color): THREE.Mesh {
   const sky = new THREE.Mesh(
-    new THREE.SphereGeometry(1300, 24, 16),
+    new THREE.SphereGeometry(SKY_RADIUS, 24, 16),
     new THREE.ShaderMaterial({
       side: THREE.BackSide,
       depthWrite: false,
@@ -266,10 +297,10 @@ export function buildSky(scene: THREE.Scene, horizon: THREE.Color, zenith: THREE
   const steps = 120;
   const heightAt = (i: number) => {
     const t = ((i % steps) / steps) * Math.PI * 2;
-    return 62 + 34 * Math.sin(t * 5 + 1) + 22 * Math.sin(t * 11) + 12 * Math.sin(t * 23 + 2);
+    return 126 + 70 * Math.sin(t * 5 + 1) + 45 * Math.sin(t * 11) + 25 * Math.sin(t * 23 + 2);
   };
   for (let ring = 0; ring < 2; ring++) {
-    const radius = ring === 0 ? CITY_HALF * 2.1 : CITY_HALF * 1.85;
+    const radius = HILL_RINGS[ring];
     const top = horizon.clone().lerp(new THREE.Color(0x5f8391), ring === 0 ? 0.3 : 0.5);
     for (let i = 0; i < steps; i++) {
       const a0 = (i / steps) * Math.PI * 2;

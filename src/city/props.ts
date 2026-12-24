@@ -6,9 +6,11 @@ import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js
  * Everything you can knock over.
  *
  * Each prop is a real rigid body that starts asleep, so a thousand of them cost
- * nothing until you hit one. One instanced mesh per kind, and only awake bodies
- * rewrite their matrix. Anything you have scattered quietly puts itself back once
- * you are far enough away not to see it happen.
+ * nothing until you hit one. Only awake bodies rewrite their matrix. There is one
+ * instanced mesh per kind, refilled every frame with just the pieces that are near
+ * and in view, so the number of props in the city doesn't decide what a frame costs.
+ * Anything you have scattered quietly puts itself back once you are far enough away
+ * not to see it happen.
  */
 
 export type PropKind =
@@ -37,6 +39,14 @@ interface KindSpec {
 }
 
 const RESTORE_DISTANCE = 170;
+
+/** How far away small props and street lamps are drawn, in metres. */
+const DRAW_DISTANCE = 210;
+const LAMP_DRAW_DISTANCE = 340;
+/** Props grow from nothing over this last share of the distance, so none pops up. */
+const GROW_IN = 0.18;
+/** Roomy enough for the largest prop lying in any direction. */
+const CULL_RADIUS = 3.6;
 
 /** Collision groups: everything, and everything but the player's car (group 1). */
 const SOLID = 0xffffffff;
@@ -130,6 +140,17 @@ const KINDS: Record<PropKind, KindSpec> = {
   },
 };
 
+/** Every prop of one kind, and the mesh that shows those worth drawing. */
+interface Pool {
+  mesh: THREE.InstancedMesh;
+  /** All transforms, 16 numbers each. The mesh gets a copy of the visible ones. */
+  matrices: Float32Array;
+  count: number;
+  distance: number;
+  /** Half the standing height, to keep a shrunken prop on the ground. */
+  halfHeight: number;
+}
+
 interface Prop {
   kind: PropKind;
   index: number;
@@ -144,19 +165,20 @@ const _position = new THREE.Vector3();
 const _quaternion = new THREE.Quaternion();
 const _one = new THREE.Vector3(1, 1, 1);
 const Y_AXIS = new THREE.Vector3(0, 1, 0);
+const _frustum = new THREE.Frustum();
+const _viewProjection = new THREE.Matrix4();
 
 export class Props {
   /** Pieces knocked from their place this session. */
   toppled = 0;
 
-  private readonly meshes = new Map<PropKind, THREE.InstancedMesh>();
+  private readonly pools = new Map<PropKind, Pool>();
   private readonly byHandle = new Map<number, Prop>();
   private readonly moved = new Set<Prop>();
   /** Props a car got stuck on top of, which it now passes through. */
   private readonly under = new Set<Prop>();
   /** Bodies restored one step ago so Rapier updates their broadphase AABB before sleeping. */
   private readonly toSleep = new Set<Prop>();
-  private readonly dirty = new Set<PropKind>();
 
   constructor(
     scene: THREE.Scene,
@@ -173,7 +195,14 @@ export class Props {
       mesh.frustumCulled = false;
       mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       scene.add(mesh);
-      this.meshes.set(kind, mesh);
+      const pool: Pool = {
+        mesh,
+        matrices: new Float32Array(mine.length * 16),
+        count: mine.length,
+        distance: kind === "lamp" ? LAMP_DRAW_DISTANCE : DRAW_DISTANCE,
+        halfHeight: spec.half[1],
+      };
+      this.pools.set(kind, pool);
 
       mine.forEach((spawn, index) => {
         const home = new THREE.Vector3(spawn.x, spawn.y + spec.half[1] + 0.005, spawn.z);
@@ -192,7 +221,7 @@ export class Props {
         );
         const prop: Prop = { kind, index, body, home, yaw: spawn.yaw, moved: false };
         this.byHandle.set(body.handle, prop);
-        mesh.setMatrixAt(index, _matrix.compose(home, _quaternion, _one));
+        _matrix.compose(home, _quaternion, _one).toArray(pool.matrices, index * 16);
       });
     }
   }
@@ -212,11 +241,7 @@ export class Props {
       const t = body.translation();
       const r = body.rotation();
       _position.set(t.x, t.y, t.z);
-      this.meshes.get(prop.kind)!.setMatrixAt(
-        prop.index,
-        _matrix.compose(_position, _quaternion.set(r.x, r.y, r.z, r.w), _one),
-      );
-      this.dirty.add(prop.kind);
+      this.setMatrix(prop, _position, _quaternion.set(r.x, r.y, r.z, r.w));
       if (!prop.moved && _position.distanceToSquared(prop.home) > 0.06) {
         prop.moved = true;
         this.moved.add(prop);
@@ -254,10 +279,49 @@ export class Props {
     this.under.delete(prop);
   }
 
-  /** Uploads changed matrices; called once per rendered frame. */
-  render(): void {
-    for (const kind of this.dirty) this.meshes.get(kind)!.instanceMatrix.needsUpdate = true;
-    this.dirty.clear();
+  private setMatrix(prop: Prop, position: THREE.Vector3, quaternion: THREE.Quaternion): void {
+    _matrix.compose(position, quaternion, _one).toArray(this.pools.get(prop.kind)!.matrices, prop.index * 16);
+  }
+
+  /** Picks what to draw this frame; call once the camera is in place. */
+  render(camera: THREE.PerspectiveCamera): void {
+    camera.updateMatrixWorld();
+    _viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    // The far plane is left out: the draw distance is much shorter.
+    const planes = _frustum.setFromProjectionMatrix(_viewProjection, camera.coordinateSystem).planes;
+    const { x: cx, y: cy, z: cz } = camera.position;
+    for (const { mesh, matrices, count, distance, halfHeight } of this.pools.values()) {
+      const out = mesh.instanceMatrix.array as Float32Array;
+      const limit = distance * distance;
+      const full = distance * (1 - GROW_IN);
+      let shown = 0;
+      for (let i = 0; i < count; i++) {
+        const o = i * 16;
+        const x = matrices[o + 12];
+        const y = matrices[o + 13];
+        const z = matrices[o + 14];
+        const d2 = (x - cx) ** 2 + (y - cy) ** 2 + (z - cz) ** 2;
+        if (d2 > limit) continue;
+        let inside = true;
+        for (let k = 0; k < 4 && inside; k++) {
+          const { normal, constant } = planes[k];
+          inside = normal.x * x + normal.y * y + normal.z * z + constant > -CULL_RADIUS;
+        }
+        if (!inside) continue;
+        const to = shown++ * 16;
+        for (let k = 0; k < 16; k++) out[to + k] = matrices[o + k];
+        if (d2 > full * full) {
+          const scale = (distance - Math.sqrt(d2)) / (distance - full);
+          for (let k = 0; k < 11; k++) out[to + k] *= scale;
+          out[to + 13] -= halfHeight * (1 - scale);
+        }
+      }
+      mesh.count = shown;
+      mesh.visible = shown > 0;
+      mesh.instanceMatrix.clearUpdateRanges();
+      mesh.instanceMatrix.addUpdateRange(0, shown * 16);
+      if (shown > 0) mesh.instanceMatrix.needsUpdate = true;
+    }
   }
 
   private restore(prop: Prop): void {
@@ -271,7 +335,6 @@ export class Props {
     this.toSleep.add(prop);
     prop.moved = false;
     this.moved.delete(prop);
-    this.meshes.get(prop.kind)!.setMatrixAt(prop.index, _matrix.compose(prop.home, _quaternion, _one));
-    this.dirty.add(prop.kind);
+    this.setMatrix(prop, prop.home, _quaternion);
   }
 }
