@@ -380,6 +380,9 @@ async function boot(): Promise<void> {
       chase.jolt(Math.min(1, jolt / 10));
     }
     if (props.step(vehicle.position) > 0) audio.clatter();
+    if (vehicle.telemetry.speed < 1.5 && vehicle.telemetry.wheelsOnGround < 4) {
+      props.slipOutFromUnder(vehicle.body.collider(0));
+    }
 
     skidMarks.update(vehicle.wheels, vehicle.spec.shape.wheelWidth);
     trackJump();

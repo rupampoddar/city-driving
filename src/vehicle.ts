@@ -37,6 +37,16 @@ const TORQUE_RPM = [900, 2000, 3200, 4400, 5200, 6200, 7200];
 const TORQUE_FACTOR = [0.55, 0.78, 0.93, 1.0, 0.98, 0.88, 0.7];
 
 const ROLLING_RESISTANCE = 0.015; // fraction of vertical load
+/** Reverse never gets the whole engine. */
+const REVERSE_THROTTLE = 0.55;
+/** Nose-down tilt that still counts as level. */
+const REVERSE_LEVEL = 0.04;
+/** Below this speed, in m/s, a tyre pushing the body into a wall starts to let go. */
+const WALL_GRIP_SPEED = 8;
+/** Share of its grip such a tyre keeps once the car is slow. */
+const WALL_GRIP = 0.04;
+/** Gap, in metres, that still counts as touching a wall. */
+const WALL_TOUCH = 0.04;
 const SLIP_REFERENCE = 9; // m/s of slip that reads as "fully sliding"
 
 export interface WheelState {
@@ -125,6 +135,8 @@ export class Vehicle {
   /** Wheels roll on the world and on other cars, never up onto loose props. */
   private readonly wheelFilter: number;
 
+  /** Directions out of the walls and trees the body is touching, as flat x, z pairs. */
+  private readonly walls: number[] = [];
   private yawInertia = 1;
   private pedal = 0;
   private airSeconds = 0;
@@ -360,7 +372,14 @@ export class Vehicle {
     if (input.analog || Math.abs(drive.throttle) < Math.abs(this.pedal)) this.pedal = drive.throttle;
     else this.pedal += clamp(drive.throttle - this.pedal, -dt / PEDAL_SECONDS, dt / PEDAL_SECONDS);
     drive.throttle = this.pedal;
-    const { driveForce, rpm, gear } = this.updateDrivetrain(drive.throttle, forwardSpeed, dt);
+    const { driveForce: engineForce, rpm, gear } = this.updateDrivetrain(drive.throttle, forwardSpeed, dt);
+    let driveForce = engineForce;
+    if (drive.throttle < 0) {
+      // Reverse is too weak for the park hill, so it carries the car's weight up a
+      // slope. Otherwise a tree downhill of the nose is a trap. Flat ground: no change.
+      const uphill = clamp(-_fwd.y - REVERSE_LEVEL, 0, 0.5);
+      driveForce += (drive.throttle / REVERSE_THROTTLE) * t.mass * 9.81 * uphill;
+    }
 
     // --- Suspension --------------------------------------------------------
     // Spring travel ends at `springReach`; the ray is cast further so a wheel
@@ -433,6 +452,9 @@ export class Vehicle {
     this.applyAntiRoll(2, 3, t.antiRollRear);
 
     // --- Tyres -------------------------------------------------------------
+    // How far tyres that shove the body into a wall are let go: 1 when slow, 0 at speed.
+    const slack = clamp((WALL_GRIP_SPEED - speed) / (WALL_GRIP_SPEED / 2), 0, 1);
+    this.findWalls(slack > 0);
     let worstSlip = 0;
     for (const wheel of this.wheels) {
       if (!wheel.contact) continue;
@@ -462,6 +484,12 @@ export class Vehicle {
       // Lateral: the force that would cancel sideways slip this step, softened.
       const cornerMass = Math.max(wheel.load / 9.81, 40);
       let latForce = (-vLat * cornerMass * t.latGain) / dt;
+      if (this.pushesIntoWall(latForce)) {
+        // The wall holds the car still, so a turned wheel would only scrub, and
+        // that brakes harder than reverse gear pulls. Let it slide along instead.
+        const most = gripLimit * (1 - slack * (1 - WALL_GRIP));
+        latForce = clamp(latForce, -most, most);
+      }
 
       // Longitudinal: engine, brakes, rolling resistance.
       const share = driveShare(wheel, t.driveSplit);
@@ -562,6 +590,33 @@ export class Vehicle {
     _accel.copy(_linvel).sub(_lastLinvel).multiplyScalar(1 / dt);
     tel.gLat = tel.gLat * 0.85 + (_accel.dot(_right) / 9.81) * 0.15;
     tel.gLong = tel.gLong * 0.85 + (_accel.dot(_fwd) / 9.81) * 0.15;
+  }
+
+  /** Notes which way is out of every wall, tree or post the body is touching. */
+  private findWalls(near: boolean): void {
+    this.walls.length = 0;
+    if (!near) return;
+    this.world.contactPairsWith(this.collider, (other) => {
+      if (other.parent()?.isDynamic()) return;
+      this.world.contactPair(this.collider, other, (manifold, flipped) => {
+        for (let i = 0; i < manifold.numContacts(); i++) {
+          if (manifold.contactDist(i) > WALL_TOUCH) continue;
+          const normal = manifold.normal();
+          // The normal points from the first collider to the second.
+          const out = flipped ? 1 : -1;
+          if (Math.abs(normal.y) < 0.5) this.walls.push(normal.x * out, normal.z * out);
+          return;
+        }
+      });
+    });
+  }
+
+  /** Whether a sideways force on the current tyre presses the body into a wall. */
+  private pushesIntoWall(latForce: number): boolean {
+    for (let i = 0; i < this.walls.length; i += 2) {
+      if ((_tyreLat.x * this.walls[i] + _tyreLat.z * this.walls[i + 1]) * latForce < 0) return true;
+    }
+    return false;
   }
 
   /** Copies the authoritative transform out of Rapier after a world step. */
@@ -700,7 +755,7 @@ export class Vehicle {
         else if (forwardSpeed > -0.6) this.reversing = true;
         else brake = Math.max(brake, input.brake);
       }
-      if (this.reversing) throttle = -input.brake * 0.55;
+      if (this.reversing) throttle = -input.brake * REVERSE_THROTTLE;
     } else {
       this.reversing = false;
     }
