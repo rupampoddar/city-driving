@@ -1502,7 +1502,7 @@ export class WorldEvents {
       this.eventProps.some((p) => {
         if (!p.active) return false;
         const t = p.body.translation();
-        return Math.hypot(t.x - player.position.x, t.z - player.position.z) < 75 && inFrontOfPlayer(t.x, t.z, player);
+        return Math.hypot(t.x - player.position.x, t.z - player.position.z) < 140 && inFrontOfPlayer(t.x, t.z, player);
       });
 
     if (this.vanLoose) {
@@ -1511,7 +1511,8 @@ export class WorldEvents {
       return;
     }
 
-    if (dist > 295 || (this.elapsed > 55 && dist > 65 && !visible && !anyPropVisibleNear())) {
+    // The dropped cargo goes when the van does, so the van stays on while the player can still see any of it.
+    if ((dist > 295 || (this.elapsed > 55 && dist > 65 && !visible)) && !anyPropVisibleNear()) {
       this.clear();
       return;
     }

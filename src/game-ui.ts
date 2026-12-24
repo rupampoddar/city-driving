@@ -176,8 +176,9 @@ export class GameUi {
     this.dismissIntro();
     this.prompt.classList.remove("car");
     text($("prompt-name"), "Street racer");
-    text($("prompt-blurb"), "Quick dash to a beacon across town. Press H to race.");
-    text($("prompt-action"), "Honk (H)");
+    text($("prompt-blurb"), "Quick dash to a beacon across town. Honk to race.");
+    text($("prompt-key"), "H");
+    text($("prompt-action"), "Honk");
     text($("prompt-best"), "Or ignore it");
   }
 
@@ -190,6 +191,7 @@ export class GameUi {
     this.prompt.classList.add("car");
     text($("prompt-name"), car.name);
     text($("prompt-blurb"), `${car.blurb}.`);
+    text($("prompt-key"), "E");
     text($("prompt-action"), "Take it");
     text($("prompt-best"), `Hidden car ${cars.owned.length} of ${cars.total}`);
   }
@@ -203,6 +205,7 @@ export class GameUi {
     if (!race) return;
     this.dismissIntro();
     this.prompt.classList.remove("car");
+    text($("prompt-key"), "E");
     text($("prompt-action"), "Race");
     text($("prompt-name"), race.name);
     text($("prompt-blurb"), race.blurb);
