@@ -211,6 +211,7 @@ function lay(plan: RoadPlan): void {
   if (pins[1]) points[last] = [pins[1].x, pins[1].z];
   const { x, z, step, length } = trace(points, plan.softness);
   const count = x.length;
+  const inCity = points.every(([px, pz]) => outsideCity(px, pz) === 0);
 
   // Heights: follow the ground, but ease over its bumps and lift clear of water.
   const wet = (i: number) => Math.abs(x[i]) > CITY_HALF && Math.abs(z[i] - 10) < 118;
@@ -263,8 +264,8 @@ function lay(plan: RoadPlan): void {
     dz[i] = (z[b] - z[a]) / l;
   }
   const road: Road = {
-    inCity: points.every(([px, pz]) => outsideCity(px, pz) === 0),
-    name: plan.name, kind: plan.kind, half: plan.half, x, z, y: Float64Array.from(y), dx, dz, count, step, length, bridge,
+    inCity,
+    name: plan.name, kind: plan.kind, half: plan.half, x, z, y: inCity ? new Float64Array(count) : Float64Array.from(y), dx, dz, count, step, length, bridge,
   };
   ROADS.push(road);
   pins.forEach((pin, end) => {
@@ -355,14 +356,25 @@ export function deckAt(x: number, z: number): number | null {
     const from = Math.max(0, Math.floor((bridge[0] - 12) / step));
     const to = Math.min(xs.length - 1, Math.ceil((bridge[1] + 12) / step));
     if (Math.abs(xs[from] - x) > (to - from) * step + half + 1) continue;
+    let nearest = (half + 0.9) ** 2;
+    let height: number | null = null;
     for (let i = from; i < to; i++) {
       const dx = xs[i + 1] - xs[i];
       const dz = zs[i + 1] - zs[i];
-      const t = ((x - xs[i]) * dx + (z - zs[i]) * dz) / (dx * dx + dz * dz);
-      if (t >= 0 && t <= 1 && Math.hypot(x - xs[i] - t * dx, z - zs[i] - t * dz) < half + 0.9) {
-        return mix(ys[i], ys[i + 1], t);
+      const u = ((x - xs[i]) * dx + (z - zs[i]) * dz) / (dx * dx + dz * dz);
+      // Include the wedges outside bends, but stop at the two deck end planes.
+      if ((i === from && u < 0) || (i === to - 1 && u > 1)) {
+        height = null;
+        break;
+      }
+      const t = clamp(u, 0, 1);
+      const distanceSq = (x - xs[i] - t * dx) ** 2 + (z - zs[i] - t * dz) ** 2;
+      if (distanceSq < nearest) {
+        nearest = distanceSq;
+        height = mix(ys[i], ys[i + 1], t);
       }
     }
+    if (height !== null) return height;
   }
   return null;
 }

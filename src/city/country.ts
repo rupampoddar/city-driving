@@ -35,6 +35,8 @@ const PAINT_YELLOW = 0xe0ac3a;
 const STONE = 0xa79f91;
 /** Road surfaces lie this far above the ground they follow. */
 const LIFT = 0.035;
+// Flush city links sit between the paving (0.008) and wear marks (0.016).
+const roadLift = (road: Road) => road.inCity ? 0.012 : LIFT;
 /** Roads are drawn in squares this big, so the ones out of view are skipped. */
 const TILE = 320;
 
@@ -143,7 +145,7 @@ export class Country {
     for (let i = 0; i < n; i++) {
       const s0 = from + ((to - from) * i) / n;
       const s1 = from + ((to - from) * (i + 1)) / n;
-      this.strip(this.surface, road, s0, s1, -road.half, road.half, color, LIFT);
+      this.strip(this.surface, road, s0, s1, -road.half, road.half, color, roadLift(road));
     }
   }
 
@@ -162,7 +164,7 @@ export class Country {
       if (near < 6) gaps.push(at);
     }
     const open = (s: number) => gaps.every((g) => Math.abs(s - g) > 17);
-    const lift = LIFT + 0.012;
+    const lift = roadLift(road) + 0.012;
     const wide = road.kind === "highway";
     const gap = 9;
     for (let s = from + 1; s < to - gap; s += gap) {
