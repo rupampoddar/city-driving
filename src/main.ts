@@ -379,7 +379,7 @@ async function boot(): Promise<void> {
     city.step(FIXED_DT);
     vehicle.update(held ? HOLD : state, FIXED_DT);
     probe.heading.set(0, 0, -1).applyQuaternion(vehicle.quaternion).setY(0).normalize();
-    events.step(FIXED_DT, roaming, probe);
+    events.step(FIXED_DT, roaming, probe, traffic);
     traffic.step(FIXED_DT, probe, events.hazard());
 
     const before = vehicle.body.linvel();
@@ -464,7 +464,7 @@ async function boot(): Promise<void> {
     const game = {
       vehicle, city, props, traffic, races, world, scene, chase, ui, audio, hiddenCars, surprises, events,
       putCar, startRace, switchCar,
-      spawnEvent: (kind: EventKind, near = true) => events.spawn(kind, probe, near),
+      spawnEvent: (kind: EventKind, near = true) => events.spawn(kind, probe, traffic, near),
       get tuning() {
         return tuningFor(vehicle.spec);
       },

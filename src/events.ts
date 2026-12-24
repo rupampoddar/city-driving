@@ -2,7 +2,7 @@ import * as THREE from "three";
 import type RAPIER from "@dimforge/rapier3d-compat";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { EDGES, clamp, makeRandom, type Edge, type Node } from "./city/layout";
-import type { PlayerProbe } from "./city/traffic";
+import type { PlayerProbe, Traffic } from "./city/traffic";
 import { clearOfHidingSpots } from "./hidden-cars";
 import { RACES } from "./races";
 
@@ -22,8 +22,9 @@ const ALL_EVENTS: readonly EventKind[] = ["ramp-truck", "fire-engine"];
 export interface EventHazard {
   readonly position: THREE.Vector3;
   readonly velocity: THREE.Vector3;
+  readonly heading: THREE.Vector2;
   readonly reach: readonly [number, number];
-  /** True when approaching with a siren so pedestrians dive early. */
+  /** True when approaching with a siren so pedestrians dive early and traffic yields. */
   readonly early: boolean;
 }
 
@@ -43,10 +44,12 @@ const MAX_WAIT = 90;
 
 // Ramp truck: 3.6 m wide, 11.4 m ramp climbing 6° -> 10° to 1.78 m so all five
 // cars (including the 2.64 m wide, 10.5 m long bus and the 4x4) ride up smoothly.
+// Rolls continuously along streets so it never parks in and blocks a lane.
 const RAMP_HALF_W = 1.8;
 const RAMP_LENGTH = 11.4;
 const RAMP_HEIGHT = 1.78;
 const RAMP_REACH: readonly [number, number] = [1.85, 5.8];
+const RAMP_SPEED = 6.5;
 
 // Fire engine: heavy pumper using traffic bus crash weight (2600).
 const FIRE_HALF: readonly [number, number, number] = [1.15, 1.35, 4.4];
@@ -78,11 +81,11 @@ export class WorldEvents {
   private readonly rampBody: RAPIER.RigidBody;
   private readonly rampPos = new THREE.Vector3(0, -100, 0);
   private readonly rampVel = new THREE.Vector3();
-  private rampYaw = 0;
-  private rampDirX = 0;
-  private rampDirZ = -1;
-  private rampRemain = 0;
-  private rampSpeed = 0;
+  private readonly rampHeading = new THREE.Vector2(0, -1);
+  private rampLeg: Leg | null = null;
+  private rampS = 0;
+  private rampLane = 3.2;
+  private rampSpeed = RAMP_SPEED;
 
   // Preallocated fire engine
   private readonly fireGroup: THREE.Group;
@@ -101,11 +104,13 @@ export class WorldEvents {
   private readonly hazardBuf: {
     position: THREE.Vector3;
     velocity: THREE.Vector3;
+    heading: THREE.Vector2;
     reach: readonly [number, number];
     early: boolean;
   } = {
     position: new THREE.Vector3(),
     velocity: new THREE.Vector3(),
+    heading: new THREE.Vector2(0, -1),
     reach: FIRE_REACH,
     early: false,
   };
@@ -116,6 +121,7 @@ export class WorldEvents {
     world: RAPIER.World,
   ) {
     this.cooldown = INITIAL_MIN_WAIT + this.random() * (INITIAL_MAX_WAIT - INITIAL_MIN_WAIT);
+
     // --- Ramp truck pool ---------------------------------------------------
     this.rampLamps = new THREE.MeshBasicMaterial({ color: 0xffa818 });
     this.rampGroup = buildRampTruckMesh(this.rampLamps);
@@ -125,7 +131,7 @@ export class WorldEvents {
     this.rampBody = world.createRigidBody(
       rapier.RigidBodyDesc.kinematicPositionBased().setTranslation(0, -100, 0).setEnabled(false),
     );
-    // Two smooth wedge segments (gentle 6° entry toe -> 10° main slope -> short launch lip)
+    // Two smooth wedge segments (gentle 6° entry toe -> 10° main slope)
     // so neither the bus belly nor the sofa nose ever catches on the entry lip.
     const zBack = RAMP_LENGTH / 2; // +5.7 (rear entry)
     const zMid = zBack - 3.4; // +2.3
@@ -179,6 +185,7 @@ export class WorldEvents {
     if (this.active === "ramp-truck") {
       this.hazardBuf.position.copy(this.rampPos);
       this.hazardBuf.velocity.copy(this.rampVel);
+      this.hazardBuf.heading.copy(this.rampHeading);
       this.hazardBuf.reach = RAMP_REACH;
       this.hazardBuf.early = false;
       return this.hazardBuf;
@@ -186,6 +193,7 @@ export class WorldEvents {
     if (this.active === "fire-engine") {
       this.hazardBuf.position.copy(this.firePos);
       this.hazardBuf.velocity.copy(this.fireVel);
+      this.hazardBuf.heading.copy(this.fireHeading);
       this.hazardBuf.reach = FIRE_REACH;
       this.hazardBuf.early = !this.fireLoose;
       return this.hazardBuf;
@@ -203,6 +211,7 @@ export class WorldEvents {
     this.rampBody.setEnabled(false);
     this.rampBody.setTranslation({ x: 0, y: -100, z: 0 }, false);
     this.rampVel.set(0, 0, 0);
+    this.rampLeg = null;
 
     this.fireGroup.visible = false;
     this.fireBody.setEnabled(false);
@@ -218,7 +227,7 @@ export class WorldEvents {
   }
 
   /** Fixed 60 Hz step. */
-  step(dt: number, roaming: boolean, player: PlayerProbe): void {
+  step(dt: number, roaming: boolean, player: PlayerProbe, traffic: Traffic): void {
     if (!roaming) {
       if (this.active) this.clear();
       return;
@@ -231,10 +240,10 @@ export class WorldEvents {
       this.cooldown -= dt;
       if (this.cooldown <= 0) {
         const next = this.drawNext();
-        if (this.spawn(next, player)) {
+        if (this.spawn(next, player, traffic, false)) {
           this.lastKind = next;
         } else {
-          // Retry shortly if player is deep in Hill Park or off-grid.
+          // Retry shortly if player is deep in Hill Park or traffic crowded the spots.
           this.cooldown = 8;
         }
       }
@@ -242,14 +251,14 @@ export class WorldEvents {
     }
 
     this.elapsed += dt;
-    if (this.active === "ramp-truck") this.stepRampTruck(dt, player);
-    else if (this.active === "fire-engine") this.stepFireEngine(dt, player);
+    if (this.active === "ramp-truck") this.stepRampTruck(dt, player, traffic);
+    else if (this.active === "fire-engine") this.stepFireEngine(dt, player, traffic);
   }
 
   render(seconds: number): void {
     if (this.active === "ramp-truck") {
       this.rampGroup.position.copy(this.rampPos);
-      this.rampGroup.quaternion.setFromAxisAngle(Y_AXIS, this.rampYaw);
+      this.rampGroup.quaternion.setFromAxisAngle(Y_AXIS, Math.atan2(-this.rampHeading.x, -this.rampHeading.y));
       const blink = Math.floor(seconds * 3.5) % 2 === 0;
       this.rampLamps.color.setHex(blink ? 0xffb824 : 0x5c3b08);
     } else if (this.active === "fire-engine") {
@@ -266,10 +275,13 @@ export class WorldEvents {
     }
   }
 
-  /** Spawns a chosen event on a suitable street near the player. Returns true if placed. */
-  spawn(kind: EventKind, player: PlayerProbe, near = false): boolean {
+  /** Spawns a chosen event on a clear street near the player. Returns true if placed. */
+  spawn(kind: EventKind, player: PlayerProbe, traffic: Traffic, near = false): boolean {
     if (this.active) this.clear();
-    const ok = kind === "ramp-truck" ? this.spawnRampTruck(player, near) : this.spawnFireEngine(player, near);
+    const ok =
+      kind === "ramp-truck"
+        ? this.spawnRampTruck(player, traffic, near)
+        : this.spawnFireEngine(player, traffic, near);
     if (ok) {
       this.active = kind;
       this.elapsed = 0;
@@ -296,64 +308,54 @@ export class WorldEvents {
     return this.bag.pop()!;
   }
 
-  // --- Event 1: Flatbed ramp truck -----------------------------------------
+  // --- Event 1: Rolling flatbed ramp truck ---------------------------------
 
-  private spawnRampTruck(player: PlayerProbe, near: boolean): boolean {
-    const minDist = near ? 32 : 70;
-    const maxDist = near ? 130 : 155;
-    let best: {
-      x: number;
-      z: number;
-      dirX: number;
-      dirZ: number;
-      remain: number;
-      score: number;
-    } | null = null;
+  private spawnRampTruck(player: PlayerProbe, traffic: Traffic, near: boolean): boolean {
+    // Match ordinary traffic's spawn ring (>= 115 m) so it never pops in right ahead.
+    const minDist = near ? 35 : 115;
+    const maxDist = near ? 160 : 210;
+    let best: { leg: Leg; s: number; lane: number; score: number } | null = null;
 
     for (const edge of EDGES) {
       if (!edge.traffic || edge.bridge) continue;
-      const alongX = edge.axis === "x";
-      const start = alongX ? edge.a.x + edge.a.hx + 16 : edge.a.z + edge.a.hz + 16;
-      const end = alongX ? edge.b.x - edge.b.hx - 16 : edge.b.z - edge.b.hz - 16;
-      const usable = end - start;
-      if (usable < 36) continue;
-
       const lane = edge.width > 20 ? 3.2 : edge.width / 4;
-      for (const dir of [1, -1] as const) {
-        const dirX = alongX ? dir : 0;
-        const dirZ = alongX ? 0 : dir;
-        // Right-hand lane for travel direction (dirX, dirZ).
-        const mid = (start + end) * 0.5;
-        const x = (alongX ? mid : edge.a.x) - dirZ * lane;
-        const z = (alongX ? edge.a.z : mid) + dirX * lane;
-
+      for (const from of [edge.a, edge.b]) {
+        const leg = makeStreetLeg(edge, from, lane);
+        if (leg.length < 36) continue;
+        const s = leg.length * 0.25;
+        const x = leg.p0.x + ((leg.p2.x - leg.p0.x) * s) / leg.length;
+        const z = leg.p0.y + ((leg.p2.y - leg.p0.y) * s) / leg.length;
         const dx = x - player.position.x;
         const dz = z - player.position.z;
         const dist = Math.hypot(dx, dz);
         if (dist < minDist || dist > maxDist) continue;
         if (!clearOfRaceStarts(x, z, 36) || !clearOfHidingSpots({ x, z })) continue;
 
+        const dirX = (leg.p2.x - leg.p0.x) / leg.length;
+        const dirZ = (leg.p2.y - leg.p0.y) / leg.length;
+        // Must not spawn on top of or right behind a traffic car.
+        if (!traffic.isClear(x, z, RAMP_LENGTH / 2 + 12)) continue;
+        if (traffic.aheadGap(x, z, dirX, dirZ, RAMP_HALF_W, RAMP_LENGTH / 2, 24) < 16) continue;
+
         const aheadDot = (dx * player.heading.x + dz * player.heading.z) / dist;
         const alignDot = dirX * player.heading.x + dirZ * player.heading.z;
-        // Prefer streets ahead of the player and facing the same direction so
-        // the rear ramp faces the player naturally.
-        const score = aheadDot * 2.2 + alignDot * 1.4 - dist / 180;
-        if (!best || score > best.score) {
-          best = { x, z, dirX, dirZ, remain: usable * 0.45, score };
-        }
+        // Outside near-test mode, avoid popping directly down the centreline closer than 135 m.
+        if (!near && aheadDot > 0.75 && dist < 135) continue;
+
+        const score = aheadDot * 1.4 + alignDot * 1.2 + (edge.width > 20 ? 0.6 : 0) - dist / 240;
+        if (!best || score > best.score) best = { leg, s, lane, score };
       }
     }
 
     if (!best) return false;
-    this.rampPos.set(best.x, 0, best.z);
-    this.rampDirX = best.dirX;
-    this.rampDirZ = best.dirZ;
-    this.rampYaw = Math.atan2(-best.dirX, -best.dirZ);
-    this.rampRemain = best.remain;
-    this.rampSpeed = 3.5;
-    this.rampVel.set(this.rampDirX * this.rampSpeed, 0, this.rampDirZ * this.rampSpeed);
+    this.rampLeg = best.leg;
+    this.rampS = best.s;
+    this.rampLane = best.lane;
+    this.rampSpeed = RAMP_SPEED;
 
-    _quat.setFromAxisAngle(Y_AXIS, this.rampYaw);
+    this.poseLeg(this.rampLeg, this.rampS, this.rampPos, this.rampHeading);
+    this.rampVel.set(this.rampHeading.x * this.rampSpeed, 0, this.rampHeading.y * this.rampSpeed);
+    _quat.setFromAxisAngle(Y_AXIS, Math.atan2(-this.rampHeading.x, -this.rampHeading.y));
     this.rampBody.setTranslation(this.rampPos, true);
     this.rampBody.setRotation(_quat, true);
     this.rampBody.setEnabled(true);
@@ -363,33 +365,65 @@ export class WorldEvents {
     return true;
   }
 
-  private stepRampTruck(dt: number, player: PlayerProbe): void {
+  private stepRampTruck(dt: number, player: PlayerProbe, traffic: Traffic): void {
     const dist = Math.hypot(this.rampPos.x - player.position.x, this.rampPos.z - player.position.z);
-    if ((dist > 220 && this.elapsed > 5) || (this.elapsed > 60 && dist > 42)) {
+    const visible = inFrontOfPlayer(this.rampPos.x, this.rampPos.z, player);
+    // Only despawn when far past the fog ring, or after its run once out of the player's view.
+    if (dist > 295 || (this.elapsed > 60 && dist > 65 && !visible)) {
       this.clear();
       return;
     }
 
-    // Cruise gently forward until near the junction end of the block, then hold
-    // kerbside with hazards flashing so it's easy to line up and jump.
-    const targetSpeed = this.rampRemain > 6 ? 3.5 : 0;
-    this.rampSpeed += clamp(targetSpeed - this.rampSpeed, -5 * dt, 3 * dt);
-    const stepDist = this.rampSpeed * dt;
-    this.rampRemain = Math.max(0, this.rampRemain - stepDist);
-    this.rampPos.x += this.rampDirX * stepDist;
-    this.rampPos.z += this.rampDirZ * stepDist;
-    this.rampVel.set(this.rampDirX * this.rampSpeed, 0, this.rampDirZ * this.rampSpeed);
+    const leg = this.rampLeg!;
+    let target = leg.to ? RAMP_SPEED : 5;
 
+    // Obey red signals so it doesn't cross perpendicular traffic at junctions.
+    if (leg.to?.signal) {
+      const remaining = leg.length - this.rampS - RAMP_LENGTH / 2 - 5;
+      const phase = traffic.phase(leg.to, leg.edge.axis);
+      if (phase !== "green" && remaining > -1.5) {
+        const stopping = (this.rampSpeed * this.rampSpeed) / (2 * 5);
+        if (phase === "red" || remaining > stopping) {
+          target = Math.min(target, Math.sqrt(Math.max(0, 2 * 4 * remaining)));
+        }
+      }
+    }
+
+    // Brake smoothly behind any traffic car in its corridor — never overlap traffic.
+    const look = 14 + this.rampSpeed * 2;
+    const gap = traffic.aheadGap(
+      this.rampPos.x,
+      this.rampPos.z,
+      this.rampHeading.x,
+      this.rampHeading.y,
+      RAMP_HALF_W + 0.25,
+      RAMP_LENGTH / 2,
+      look,
+    );
+    if (gap < Infinity) target = Math.min(target, Math.sqrt(Math.max(0, 2 * 5 * (gap - 3.2))));
+
+    const rate = gap < 3.2 ? 32 : target < this.rampSpeed ? 12 : 3.2;
+    this.rampSpeed += clamp(target - this.rampSpeed, -rate * dt, rate * dt);
+    this.rampS += this.rampSpeed * dt;
+    if (this.rampS >= leg.length) {
+      this.rampS -= leg.length;
+      this.rampLeg = leg.to
+        ? this.turnVehicle(leg, leg.to, false, (lane) => (this.rampLane = lane))
+        : makeStreetLeg(leg.edge, exitNode(leg), this.rampLane);
+    }
+
+    this.poseLeg(this.rampLeg!, this.rampS, this.rampPos, this.rampHeading);
+    this.rampVel.set(this.rampHeading.x * this.rampSpeed, 0, this.rampHeading.y * this.rampSpeed);
     this.rampBody.setNextKinematicTranslation(this.rampPos);
-    _quat.setFromAxisAngle(Y_AXIS, this.rampYaw);
+    _quat.setFromAxisAngle(Y_AXIS, Math.atan2(-this.rampHeading.x, -this.rampHeading.y));
     this.rampBody.setNextKinematicRotation(_quat);
   }
 
   // --- Event 2: Fire engine run --------------------------------------------
 
-  private spawnFireEngine(player: PlayerProbe, near: boolean): boolean {
-    const minDist = near ? 40 : 90;
-    const maxDist = near ? 210 : 210;
+  private spawnFireEngine(player: PlayerProbe, traffic: Traffic, near: boolean): boolean {
+    const minDist = near ? 45 : 115;
+    const maxDist = 210;
     let best: { leg: Leg; s: number; lane: number; score: number } | null = null;
 
     for (const edge of EDGES) {
@@ -407,7 +441,10 @@ export class WorldEvents {
 
         const dirX = (leg.p2.x - leg.p0.x) / leg.length;
         const dirZ = (leg.p2.y - leg.p0.y) / leg.length;
-        // Prefer wide avenues heading toward or across the player's neighbourhood.
+        // Must spawn in clear space, never on top of or immediately behind traffic.
+        if (!traffic.isClear(x, z, FIRE_HALF[2] + 12)) continue;
+        if (traffic.aheadGap(x, z, dirX, dirZ, FIRE_HALF[0], FIRE_HALF[2], 28) < 18) continue;
+
         const toward = (-dx * dirX - dz * dirZ) / dist;
         const wideBonus = edge.width >= 18 ? 1.2 : 0;
         const score = toward * 1.8 + wideBonus - dist / 220;
@@ -422,7 +459,7 @@ export class WorldEvents {
     this.fireSpeed = FIRE_SPEED;
     this.fireLoose = false;
 
-    this.poseFireEngine();
+    this.poseLeg(this.fireLeg, this.fireS, this.firePos, this.fireHeading);
     this.fireBody.setBodyType(this.rapier.RigidBodyType.KinematicPositionBased, false);
     this.fireBody.setLinvel({ x: 0, y: 0, z: 0 }, false);
     this.fireBody.setAngvel({ x: 0, y: 0, z: 0 }, false);
@@ -437,9 +474,10 @@ export class WorldEvents {
     return true;
   }
 
-  private stepFireEngine(dt: number, player: PlayerProbe): void {
+  private stepFireEngine(dt: number, player: PlayerProbe, traffic: Traffic): void {
     const dist = Math.hypot(this.firePos.x - player.position.x, this.firePos.z - player.position.z);
-    if ((dist > 260 && this.elapsed > 6) || this.firePos.y < -8 || (this.elapsed > 45 && dist > 60)) {
+    const visible = inFrontOfPlayer(this.firePos.x, this.firePos.z, player);
+    if (dist > 295 || this.firePos.y < -8 || (this.elapsed > 45 && dist > 65 && !visible)) {
       this.clear();
       return;
     }
@@ -453,7 +491,7 @@ export class WorldEvents {
       _local.set(0, 0, -1).applyQuaternion(_quat.set(r.x, r.y, r.z, r.w));
       if (Math.hypot(_local.x, _local.z) > 0.2) this.fireHeading.set(_local.x, _local.z).normalize();
       this.sirenDistance = null;
-      if (dist > 130) this.clear();
+      if (dist > 130 && !visible) this.clear();
       return;
     }
 
@@ -469,37 +507,53 @@ export class WorldEvents {
     }
 
     const leg = this.fireLeg!;
-    const target = leg.to ? FIRE_SPEED : 10;
-    this.fireSpeed += clamp(target - this.fireSpeed, -10 * dt, 7 * dt);
+    let target = leg.to ? FIRE_SPEED : 10;
+
+    // Traffic pulls over to the right kerb ahead of the siren, and the fire engine
+    // also brakes for any car still occupying its corridor (e.g. cross-traffic).
+    const look = 16 + this.fireSpeed * 1.8;
+    const gap = traffic.aheadGap(
+      this.firePos.x,
+      this.firePos.z,
+      this.fireHeading.x,
+      this.fireHeading.y,
+      FIRE_HALF[0] + 0.25,
+      FIRE_HALF[2],
+      look,
+    );
+    if (gap < Infinity) target = Math.min(target, Math.sqrt(Math.max(0, 2 * 9 * (gap - 3.2))));
+
+    const rate = gap < 3.2 ? 36 : target < this.fireSpeed ? 16 : 7;
+    this.fireSpeed += clamp(target - this.fireSpeed, -rate * dt, rate * dt);
     this.fireS += this.fireSpeed * dt;
     if (this.fireS >= leg.length) {
       this.fireS -= leg.length;
       this.fireLeg = leg.to
-        ? this.turnFireEngine(leg, leg.to)
+        ? this.turnVehicle(leg, leg.to, true, (lane) => (this.fireLane = lane))
         : makeStreetLeg(leg.edge, exitNode(leg), this.fireLane);
     }
 
-    this.poseFireEngine();
+    this.poseLeg(this.fireLeg!, this.fireS, this.firePos, this.fireHeading);
     this.fireVel.set(this.fireHeading.x * this.fireSpeed, 0, this.fireHeading.y * this.fireSpeed);
     this.fireBody.setNextKinematicTranslation(this.firePos);
     _quat.setFromAxisAngle(Y_AXIS, Math.atan2(-this.fireHeading.x, -this.fireHeading.y));
     this.fireBody.setNextKinematicRotation(_quat);
   }
 
-  private poseFireEngine(): void {
-    const { p0, p1, p2, length } = this.fireLeg!;
-    const t = clamp(this.fireS / length, 0, 1);
+  private poseLeg(leg: Leg, s: number, pos: THREE.Vector3, heading: THREE.Vector2): void {
+    const { p0, p1, p2, length } = leg;
+    const t = clamp(s / length, 0, 1);
     const u = 1 - t;
     _point.set(u * u * p0.x + 2 * u * t * p1.x + t * t * p2.x, u * u * p0.y + 2 * u * t * p1.y + t * t * p2.y);
     _tangent.set(u * (p1.x - p0.x) + t * (p2.x - p1.x), u * (p1.y - p0.y) + t * (p2.y - p1.y)).normalize();
-    this.firePos.set(_point.x, 0, _point.y);
-    this.fireHeading.copy(_tangent);
+    pos.set(_point.x, 0, _point.y);
+    heading.copy(_tangent);
   }
 
-  private turnFireEngine(fromLeg: Leg, node: Node): Leg {
+  private turnVehicle(fromLeg: Leg, node: Node, preferWide: boolean, setLane: (lane: number) => void): Leg {
     const from = fromLeg.edge;
-    const options = node.edges.filter((e) => e !== from && e.traffic);
-    const wide = options.filter((e) => e.width >= 18);
+    const options = node.edges.filter((e) => e !== from && e.traffic && (preferWide || !e.bridge));
+    const wide = preferWide ? options.filter((e) => e.width >= 18) : [];
     const pool = wide.length > 0 ? wide : options;
     const straight = pool.find((e) => e.axis === from.axis);
     const next =
@@ -508,9 +562,10 @@ export class WorldEvents {
         : straight && this.random() < 0.78
           ? straight
           : pool[Math.floor(this.random() * pool.length)];
-    this.fireLane = next.width > 20 ? 3.2 : next.width / 4;
+    const lane = next.width > 20 ? 3.2 : next.width / 4;
+    setLane(lane);
     const p0 = fromLeg.p2.clone();
-    const p2 = lanePoint(next, node, this.fireLane, true);
+    const p2 = lanePoint(next, node, lane, true);
     const p1 =
       next.axis === from.axis
         ? p0.clone().lerp(p2, 0.5)
@@ -545,6 +600,17 @@ export class WorldEvents {
       Math.abs(dx * -pz + dz * px) < pw + l * cross + w * dot + margin
     );
   }
+}
+
+/** True when (x, z) is within the player's forward sight cone and visibility range. */
+function inFrontOfPlayer(x: number, z: number, player: PlayerProbe): boolean {
+  const dx = x - player.position.x;
+  const dz = z - player.position.z;
+  const dist = Math.hypot(dx, dz);
+  if (dist < 1) return true;
+  if (dist > 285) return false;
+  const dot = (dx * player.heading.x + dz * player.heading.z) / dist;
+  return dot > 0.05;
 }
 
 // --- Geometry helpers ------------------------------------------------------
@@ -582,7 +648,6 @@ function buildRampTruckMesh(lampMaterial: THREE.MeshBasicMaterial): THREE.Group 
   const zFront = -RAMP_LENGTH / 2;
   const yMid = 0.36;
 
-  // Wedge ramp surface built with exact matching profile to the physics collider.
   const positions: number[] = [];
   const colors: number[] = [];
   const pushQuad = (a: number[], b: number[], c: number[], d: number[], hex: number) => {
@@ -600,13 +665,10 @@ function buildRampTruckMesh(lampMaterial: THREE.MeshBasicMaterial): THREE.Group 
     [zMid - 5.3, 1.3, zFront, RAMP_HEIGHT, 0xe2a824],
   ];
   for (const [z0, y0, z1, y1, deckHex] of slices) {
-    // Top deck
     pushQuad([-hw, y0, z0], [hw, y0, z0], [hw, y1, z1], [-hw, y1, z1], deckHex);
-    // Side skirts (safety yellow)
     pushQuad([hw, 0.25, z0], [hw, 0.25, z1], [hw, y1, z1], [hw, y0, z0], 0xd99b1e);
     pushQuad([-hw, 0.25, z1], [-hw, 0.25, z0], [-hw, y0, z0], [-hw, y1, z1], 0xd99b1e);
   }
-  // Front nose face
   pushQuad([-hw, 0.25, zFront], [hw, 0.25, zFront], [hw, RAMP_HEIGHT, zFront], [-hw, RAMP_HEIGHT, zFront], 0xc48616);
 
   const rampGeo = new THREE.BufferGeometry();
@@ -615,7 +677,6 @@ function buildRampTruckMesh(lampMaterial: THREE.MeshBasicMaterial): THREE.Group 
   rampGeo.computeVertexNormals();
 
   const detail = mergeGeometries([
-    // Front windscreen inset on the vertical nose + headlights
     part(2.6, 0.55, 0.08, 0, 1.15, zFront - 0.02, 0x1b2a36),
     part(0.45, 0.2, 0.08, -1.25, 0.58, zFront - 0.02, 0xfff4cf),
     part(0.45, 0.2, 0.08, 1.25, 0.58, zFront - 0.02, 0xfff4cf),
@@ -626,7 +687,6 @@ function buildRampTruckMesh(lampMaterial: THREE.MeshBasicMaterial): THREE.Group 
   const mat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
   group.add(new THREE.Mesh(rampGeo, mat), new THREE.Mesh(detail, mat));
 
-  // Rear flashing amber beacons sitting just outside the wheel track.
   const lampGeo = new THREE.BoxGeometry(0.24, 0.22, 0.24);
   for (const sx of [-1, 1]) {
     const lamp = new THREE.Mesh(lampGeo, lampMaterial);
@@ -648,18 +708,12 @@ function buildFireEngineMesh(
   const glass = 0x1b2a36;
 
   const body = mergeGeometries([
-    // Main pumper body + cab
     part(hw * 2, 1.85, hl * 2 - 0.2, 0, 1.4, 0, red),
-    // White stripe down both sides
     part(hw * 2 + 0.04, 0.24, hl * 2 - 0.4, 0, 1.25, 0, white),
-    // Silver equipment shutters on rear sides
     part(hw * 2 + 0.05, 1.0, 4.4, 0, 1.35, 1.3, silver),
-    // Front cab windscreen + chrome bumper
     part(hw * 1.82, 0.85, 0.12, 0, 1.8, -hl + 0.08, glass),
     part(hw * 2 + 0.08, 0.34, 0.3, 0, 0.62, -hl - 0.05, silver),
-    // Rooftop extension ladder
     part(0.65, 0.22, 5.6, 0, 2.46, 0.9, 0xd8dde0),
-    // Headlights and taillights
     part(0.36, 0.2, 0.08, -0.78, 0.88, -hl - 0.02, 0xfff4cf),
     part(0.36, 0.2, 0.08, 0.78, 0.88, -hl - 0.02, 0xfff4cf),
     part(0.36, 0.2, 0.08, -0.78, 0.95, hl + 0.02, 0x9c1712),
@@ -668,7 +722,6 @@ function buildFireEngineMesh(
   ]);
   group.add(new THREE.Mesh(body, new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true })));
 
-  // Roof lightbar: alternating red & blue beacons.
   const bar = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.14, 0.32), new THREE.MeshLambertMaterial({ color: 0x262a2e }));
   bar.position.set(0, 2.38, -2.5);
   const lampGeo = new THREE.BoxGeometry(0.62, 0.22, 0.34);

@@ -197,6 +197,7 @@ export class Surprises {
   private readonly pins: PinBody[] = [];
   private pinsDirty = false;
   private pinsTouched = false;
+  private pinsSleepNext = false;
   private strikeReported = false;
 
   // Secret 4: loop-the-loop
@@ -529,6 +530,14 @@ export class Surprises {
   }
 
   private stepPins(roaming: boolean, player: THREE.Vector3): void {
+    if (this.pinsSleepNext) {
+      for (const pin of this.pins) {
+        pin.body.setLinvel({ x: 0, y: 0, z: 0 }, false);
+        pin.body.setAngvel({ x: 0, y: 0, z: 0 }, false);
+        pin.body.sleep();
+      }
+      this.pinsSleepNext = false;
+    }
     let down = 0;
     let newlyHit = false;
     for (const pin of this.pins) {
@@ -562,14 +571,15 @@ export class Surprises {
 
     if (this.pinsTouched && Math.hypot(player.x - PINS_ORIGIN.x, player.z - PINS_ORIGIN.z) > PIN_RESTORE_DISTANCE) {
       for (const pin of this.pins) {
-        pin.body.setTranslation(pin.home, false);
-        pin.body.setRotation(_identityQuat, false);
+        // Wake for one step so Rapier updates the broadphase AABB at `home`, then sleep on the next step.
+        pin.body.setTranslation(pin.home, true);
+        pin.body.setRotation(_identityQuat, true);
         pin.body.setLinvel({ x: 0, y: 0, z: 0 }, false);
         pin.body.setAngvel({ x: 0, y: 0, z: 0 }, false);
-        pin.body.sleep();
         pin.moved = false;
         this.pinMesh.setMatrixAt(pin.index, _matrix.compose(pin.home, _identityQuat, _one));
       }
+      this.pinsSleepNext = true;
       this.pinsDirty = true;
       this.pinsTouched = false;
       this.strikeReported = false;
