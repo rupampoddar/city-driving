@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import type RAPIER from "@dimforge/rapier3d-compat";
 import type { Tuning } from "./tuning";
+import { roadBump } from "./city/wear";
 import type { InputState } from "./input";
 import { restingDroop, standingHeight, type CarSpec } from "./cars";
 
@@ -410,6 +411,13 @@ export class Vehicle {
         this.collider,
         this.body,
       );
+      // Roads are flat to the physics; the wheels feel every pothole all the same.
+      if (hit && hit.normal.y > 0.97 && !hit.collider.parent()) {
+        hit.timeOfImpact -= roadBump(
+          _attach.x + _down.x * hit.timeOfImpact,
+          _attach.z + _down.z * hit.timeOfImpact,
+        );
+      }
 
       if (!hit || hit.timeOfImpact > springReach) {
         wheel.contact = false;
