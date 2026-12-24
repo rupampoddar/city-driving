@@ -40,6 +40,13 @@ const _color = new THREE.Color();
 
 const CLOTHES = [0xc4473a, 0x2e5f8a, 0xe0b04a, 0x4d7a57, 0xe8e2d5, 0x6b4a78, 0x2c3036, 0xd77f52];
 
+export interface PedestrianHazard {
+  readonly position: THREE.Vector3;
+  readonly velocity: THREE.Vector3;
+  readonly reach: readonly [number, number];
+  readonly early?: boolean;
+}
+
 export class Pedestrians {
   /** Half-width and half-length of what they have to get out of the way of. */
   reach = FIRST_CAR.shape.reach;
@@ -73,12 +80,47 @@ export class Pedestrians {
   }
 
   /** `horn` sends anyone in front of you running early. */
-  update(dt: number, player: THREE.Vector3, velocity: THREE.Vector3, horn: boolean): void {
+  update(
+    dt: number,
+    player: THREE.Vector3,
+    velocity: THREE.Vector3,
+    horn: boolean,
+    extra: PedestrianHazard | null = null,
+  ): void {
     this.clock += dt;
     const speed = Math.hypot(velocity.x, velocity.z);
     const vx = speed > 0.1 ? velocity.x / speed : 0;
     const vz = speed > 0.1 ? velocity.z / speed : 0;
     const [halfWidth, halfLength] = this.reach;
+
+    const exSpeed = extra ? Math.hypot(extra.velocity.x, extra.velocity.z) : 0;
+    const evx = exSpeed > 0.1 ? extra!.velocity.x / exSpeed : 0;
+    const evz = exSpeed > 0.1 ? extra!.velocity.z / exSpeed : 0;
+
+    const checkDodge = (
+      w: Walker,
+      cx: number,
+      cz: number,
+      dirX: number,
+      dirZ: number,
+      spd: number,
+      hw: number,
+      hl: number,
+      early: boolean,
+    ): void => {
+      if (w.dive >= 0 || spd <= 3.5) return;
+      const dx = w.x - cx;
+      const dz = w.z - cz;
+      const ahead = dx * dirX + dz * dirZ;
+      const side = dx * -dirZ + dz * dirX;
+      const reach = spd * (early ? 1.4 : 0.75) + 0.9 + hl;
+      if (ahead > 1.1 - hl && ahead < reach && Math.abs(side) < 1.4 + hw) {
+        const away = side >= 0 ? 1 : -1;
+        w.dive = 0;
+        w.diveX = -dirZ * away;
+        w.diveZ = dirX * away;
+      }
+    };
 
     this.walkers.forEach((w, i) => {
       if (Math.hypot(w.x - player.x, w.z - player.z) > NEAR) this.relocate(w, player);
@@ -93,18 +135,19 @@ export class Pedestrians {
       w.x = _position.x + w.offsetX;
       w.z = _position.z + w.offsetZ;
 
-      if (w.dive < 0 && speed > 3.5) {
-        const dx = w.x - player.x;
-        const dz = w.z - player.z;
-        const ahead = dx * vx + dz * vz;
-        const side = dx * -vz + dz * vx;
-        const reach = speed * (horn ? 1.4 : 0.75) + 0.9 + halfLength;
-        if (ahead > 1.1 - halfLength && ahead < reach && Math.abs(side) < 1.4 + halfWidth) {
-          const away = side >= 0 ? 1 : -1;
-          w.dive = 0;
-          w.diveX = -vz * away;
-          w.diveZ = vx * away;
-        }
+      checkDodge(w, player.x, player.z, vx, vz, speed, halfWidth, halfLength, horn);
+      if (extra) {
+        checkDodge(
+          w,
+          extra.position.x,
+          extra.position.z,
+          evx,
+          evz,
+          exSpeed,
+          extra.reach[0],
+          extra.reach[1],
+          Boolean(extra.early),
+        );
       }
 
       let y = KERB_HEIGHT + Math.abs(Math.sin(this.clock * w.pace * 4.5 + w.phase)) * 0.05;

@@ -173,6 +173,11 @@ export interface PlayerProbe {
   reach: readonly [number, number];
 }
 
+export interface TrafficObstacle {
+  readonly position: THREE.Vector3;
+  readonly reach: readonly [number, number];
+}
+
 export class Traffic {
   readonly cars: Car[] = [];
   /** Fired when a car sounds its horn, with the distance to the player. */
@@ -289,7 +294,7 @@ export class Traffic {
     }
   }
 
-  step(dt: number, player: PlayerProbe): void {
+  step(dt: number, player: PlayerProbe, extra: TrafficObstacle | null = null): void {
     this.clock += dt;
     this.paintSignals();
 
@@ -309,7 +314,7 @@ export class Traffic {
         this.letGo(car);
         continue;
       }
-      this.drive(car, dt, player, distance);
+      this.drive(car, dt, player, distance, extra);
     }
   }
 
@@ -362,7 +367,7 @@ export class Traffic {
 
   // --- Driving --------------------------------------------------------------
 
-  private drive(car: Car, dt: number, player: PlayerProbe, distance: number): void {
+  private drive(car: Car, dt: number, player: PlayerProbe, distance: number, extra: TrafficObstacle | null): void {
     const spec = MODELS[car.model];
     let target = car.cruise;
     if (!car.leg.to) target = Math.min(target, car.leg.length < 11 ? 5 : 7.5);
@@ -396,6 +401,7 @@ export class Traffic {
       if (other !== car) scan(other.position.x, other.position.z, MODELS[other.model].half[2]);
     }
     const playerAhead = distance < 40 && scan(player.position.x, player.position.z, player.reach[1] + 0.1);
+    if (extra) scan(extra.position.x, extra.position.z, extra.reach[1] + 0.4);
     if (gap < Infinity) target = Math.min(target, Math.sqrt(Math.max(0, 2 * 5 * (gap - 2.2))));
 
     const rate = target < car.speed ? 9 : 3.4;

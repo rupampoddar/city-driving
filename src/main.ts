@@ -22,6 +22,8 @@ import { GhostReplay } from "./ghost";
 import { GameUi } from "./game-ui";
 import { CityMap } from "./map";
 import { Races, type RaceDef } from "./races";
+import { Surprises } from "./surprises";
+import { WorldEvents, type EventKind } from "./events";
 import { City, KERB_GROUP } from "./city/city";
 import { Props } from "./city/props";
 import { Traffic, type PlayerProbe } from "./city/traffic";
@@ -84,6 +86,8 @@ async function boot(): Promise<void> {
   const races = new Races(scene, (x, z) => city.heightAt(x, z));
 
   const hiddenCars = new HiddenCars(scene, RAPIER, world, (x, z) => city.heightAt(x, z));
+  const surprises = new Surprises(scene, RAPIER, world);
+  const events = new WorldEvents(scene, RAPIER, world);
 
   // --- Your cars -----------------------------------------------------------
   const tunings = new Map<CarId, Tuning>();
@@ -157,6 +161,7 @@ async function boot(): Promise<void> {
     traffic.clear(vehicle.position, 7 + vehicle.spec.shape.reach[1]);
     chase.snap();
     airborne = null;
+    surprises.resetTransient();
   }
 
   /** Points everything that cares about the car at the one you are in now. */
@@ -176,6 +181,8 @@ async function boot(): Promise<void> {
       if (key === "mass" || key === "comHeight") vehicle.applyMassProperties();
     });
     ui.garage(hiddenCars.owned, spec, hiddenCars.hints());
+    ui.discoveries(surprises.summary());
+    surprises.resetTransient();
   }
 
   function takeHiddenCar(spec: CarSpec): void {
@@ -229,6 +236,8 @@ async function boot(): Promise<void> {
   }
 
   function startRace(race: RaceDef): void {
+    events.clear();
+    audio.setSiren(null);
     ui.hideRace();
     skidMarks.clear();
     putCar(race.start.x, race.start.z, race.start.yaw);
@@ -256,6 +265,11 @@ async function boot(): Promise<void> {
     ui.showResult(races);
   };
   traffic.onHonk = (distance) => audio.horn(0.12 * Math.max(0, 1 - distance / 50), 0.84, 0.5);
+  surprises.onToast = (t) => ui.toast(t.title, t.detail);
+  surprises.onTrapFlash = () => audio.chime([780, 1040], 0.055, 0.14);
+  surprises.onSecret = () => audio.chime([523, 659, 784, 1047], 0.09, 0.16);
+  surprises.onClatter = () => audio.clatter();
+  surprises.onChange = () => ui.discoveries(surprises.summary());
 
   // --- Bindings ------------------------------------------------------------
   let paused = false;
@@ -361,10 +375,12 @@ async function boot(): Promise<void> {
   function step(state: InputState): void {
     simSeconds += FIXED_DT;
     const held = races.phase === "countdown";
+    const roaming = races.phase === "roam";
     city.step(FIXED_DT);
     vehicle.update(held ? HOLD : state, FIXED_DT);
     probe.heading.set(0, 0, -1).applyQuaternion(vehicle.quaternion).setY(0).normalize();
-    traffic.step(FIXED_DT, probe);
+    events.step(FIXED_DT, roaming, probe);
+    traffic.step(FIXED_DT, probe, events.hazard());
 
     const before = vehicle.body.linvel();
     world.step();
@@ -385,6 +401,16 @@ async function boot(): Promise<void> {
     trackJump();
     races.step(FIXED_DT, vehicle.position, vehicle.quaternion);
     hiddenCars.step(vehicle.position, vehicle.spec.shape.reach[1]);
+    surprises.step(
+      FIXED_DT,
+      roaming,
+      vehicle.position,
+      vehicle.quaternion,
+      vehicle.telemetry.speed,
+      vehicle.telemetry.wheelsOnGround,
+      jolt,
+      vehicle.spec,
+    );
 
     // On its roof or side and going nowhere: set it back on its wheels.
     const upright = 1 - 2 * (vehicle.quaternion.x ** 2 + vehicle.quaternion.z ** 2);
@@ -402,6 +428,10 @@ async function boot(): Promise<void> {
   }
 
   function trackJump(): void {
+    if (races.phase !== "roam") {
+      airborne = null;
+      return;
+    }
     const { x, z } = vehicle.position;
     if (vehicle.telemetry.wheelsOnGround === 0) {
       airborne ??= { x, z, seconds: 0 };
@@ -413,16 +443,14 @@ async function boot(): Promise<void> {
     airborne = null;
     const metres = Math.hypot(x - x0, z - z0);
     if (seconds < 0.75 || metres < 14) return;
-    const cleared = (z0 > RIVER.z1 - 8 && z < RIVER.z0) || (z0 < RIVER.z0 + 8 && z > RIVER.z1);
     const record = metres > bestJump + 0.5;
     if (record) {
       bestJump = metres;
       writeStorage(BEST_JUMP_KEY, metres.toFixed(1));
     }
-    ui.toast(
-      cleared ? "River cleared" : `${Math.round(metres)} m jump`,
-      record ? (cleared ? `${Math.round(metres)} m, your longest jump` : "Your longest yet") : cleared ? `${Math.round(metres)} m` : "",
-    );
+    const toast = surprises.recordJump(x0, z0, z, metres, vehicle.spec, record);
+    if (toast.fanfare) audio.chime([587, 880], 0.08, 0.15);
+    ui.toast(toast.title, toast.detail);
   }
 
   traffic.populate(vehicle.position);
@@ -431,7 +459,9 @@ async function boot(): Promise<void> {
     const { makeAutopilot } = await import("./dev/autopilot");
     const { makeHandlingProbe } = await import("./dev/handling");
     const game = {
-      vehicle, city, props, traffic, races, world, scene, chase, ui, audio, hiddenCars, putCar, startRace, switchCar,
+      vehicle, city, props, traffic, races, world, scene, chase, ui, audio, hiddenCars, surprises, events,
+      putCar, startRace, switchCar,
+      spawnEvent: (kind: EventKind, near = true) => events.spawn(kind, probe, near),
       get tuning() {
         return tuningFor(vehicle.spec);
       },
@@ -494,11 +524,14 @@ async function boot(): Promise<void> {
     chase.update(position, quaternion, velocity, vehicle.telemetry, dt);
     props.render();
     traffic.render();
-    pedestrians.update(dt, vehicle.position, velocity, simSeconds < hornUntil);
+    events.render(seconds);
+    surprises.render(chase.camera.position);
+    pedestrians.update(dt, vehicle.position, velocity, simSeconds < hornUntil, events.hazard());
     city.render(chase.camera.position, seconds);
     races.render(seconds, chase.camera.position);
     hiddenCars.render(seconds, chase.camera.position);
     audio.update(vehicle.telemetry);
+    audio.setSiren(events.sirenDistance, dt);
     ghost.update(races.seconds);
     renderer.render(scene, chase.camera);
 
@@ -511,7 +544,16 @@ async function boot(): Promise<void> {
     ui.drive(vehicle.telemetry.speed, vehicle.telemetry.gear);
     // The map redraws every other frame; nobody can tell, and it halves the cost.
     if (drawTick++ % 2 === 0) map.drawMini(position.x, position.z, yaw, vehicle.telemetry.speed, races);
-    if (ui.mapOpen) map.drawFull(position.x, position.z, yaw, races);
+    if (ui.mapOpen) {
+      map.drawFull(
+        position.x,
+        position.z,
+        yaw,
+        races,
+        surprises.foundTraps(vehicle.spec.id),
+        surprises.foundJumps(vehicle.spec.id),
+      );
+    }
     if (drawTick % 15 === 0) {
       const district = districtAt(position.x, position.z);
       const road = nearestRoad(position.x, position.z);
@@ -569,7 +611,16 @@ async function boot(): Promise<void> {
       pauseReason.textContent = paused ? "Press P to carry on." : "Click or press any key to carry on.";
       if (ui.mapOpen || now - lastPausedRender >= PAUSED_RENDER_MS) {
         lastPausedRender = now;
-        if (ui.mapOpen) map.drawFull(vehicle.position.x, vehicle.position.z, headingYaw(), races);
+        if (ui.mapOpen) {
+          map.drawFull(
+            vehicle.position.x,
+            vehicle.position.z,
+            headingYaw(),
+            races,
+            surprises.foundTraps(vehicle.spec.id),
+            surprises.foundJumps(vehicle.spec.id),
+          );
+        }
         else renderer.render(scene, chase.camera);
       }
       return;

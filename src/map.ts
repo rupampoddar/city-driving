@@ -1,6 +1,7 @@
 import { EDGES, HARBOUR, PARK, RIVER, WORLD_HALF, type Rect } from "./city/layout";
 import { CLIMB } from "./city/hill";
 import { RACES, type RacePoint, type Races } from "./races";
+import type { MapJumpMarker, MapTrapMarker } from "./surprises";
 
 /**
  * The city map: drawn once to an offscreen canvas, then shown two ways — a
@@ -26,6 +27,7 @@ const COLORS = {
   yard: "#6b7073",
   race: "#ffb020",
   gate: "#28d7c4",
+  trap: "#60b8ff",
 };
 
 export class CityMap {
@@ -92,7 +94,14 @@ export class CityMap {
     arrow(ctx, half, half * 1.24, 0, 8);
   }
 
-  drawFull(x: number, z: number, yaw: number, races: Races): void {
+  drawFull(
+    x: number,
+    z: number,
+    yaw: number,
+    races: Races,
+    traps: readonly MapTrapMarker[] = [],
+    jumps: readonly MapJumpMarker[] = [],
+  ): void {
     const ctx = this.full;
     const size = this.fullSize;
     const span = 1130; // trims the empty verge
@@ -124,6 +133,25 @@ export class CityMap {
       diamond(ctx, mx, my, 5);
       label(ctx, name, mx, my - 13, "#ffffff");
     }
+    for (const jump of jumps) {
+      const [mx, my] = to(jump);
+      if (!jump.onBaseMap) {
+        diamond(ctx, mx, my, 5);
+        label(ctx, jump.bestMetres ? `${jump.name} (${Math.round(jump.bestMetres)} m)` : jump.name, mx, my - 13, "#d8f5ec");
+      } else if (jump.bestMetres) {
+        label(ctx, `${Math.round(jump.bestMetres)} m`, mx, my + 13, "#d8f5ec");
+      }
+    }
+    for (const trap of traps) {
+      const [mx, my] = to(trap);
+      dot(ctx, mx, my, 5, COLORS.trap);
+      const side = mx > size - 90 ? "right" : mx < 90 ? "left" : trap.x > 0 && trap.z < -200 ? "left" : trap.z === 70 ? "right" : "center";
+      ctx.textAlign = side;
+      const lx = side === "right" ? mx - 10 : side === "left" ? mx + 10 : mx;
+      const ly = side === "center" ? my + 15 : my;
+      label(ctx, trap.bestKmh ? `${trap.bestKmh} km/h` : trap.name, lx, ly, "#b9e0ff");
+    }
+    ctx.textAlign = "center";
     if (races.phase === "roam") {
       for (const race of RACES) {
         const [mx, my] = to(race.start);
