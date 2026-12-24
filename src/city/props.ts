@@ -38,6 +38,12 @@ interface KindSpec {
 
 const RESTORE_DISTANCE = 170;
 
+/** Collision groups: everything, and everything but the player's car (group 1). */
+const SOLID = 0xffffffff;
+const SOLID_BUT_FOR_CAR = 0xfffffffe;
+/** Far enough, in metres, for any car to have cleared a prop it was sitting on. */
+const CLEAR_OF_CAR = 8;
+
 function part(geometry: THREE.BufferGeometry, color: number, x = 0, y = 0, z = 0): THREE.BufferGeometry {
   const g = geometry.index ? geometry.toNonIndexed() : geometry;
   g.deleteAttribute("uv");
@@ -146,6 +152,8 @@ export class Props {
   private readonly meshes = new Map<PropKind, THREE.InstancedMesh>();
   private readonly byHandle = new Map<number, Prop>();
   private readonly moved = new Set<Prop>();
+  /** Props a car got stuck on top of, which it now passes through. */
+  private readonly under = new Set<Prop>();
   private readonly dirty = new Set<PropKind>();
 
   constructor(
@@ -213,7 +221,29 @@ export class Props {
       const far = Math.hypot(t.x - player.x, t.z - player.z) > RESTORE_DISTANCE;
       if (far && prop.home.distanceTo(player) > RESTORE_DISTANCE) this.restore(prop);
     }
+    for (const prop of this.under) {
+      const t = prop.body.translation();
+      if (Math.hypot(t.x - player.x, t.z - player.z) > CLEAR_OF_CAR) this.solidify(prop);
+    }
     return fresh;
+  }
+
+  /** Drops a car back on its wheels when it is sitting on a table or a crate. */
+  slipOutFromUnder(car: RAPIER.Collider): void {
+    this.world.contactPairsWith(car, (other) => {
+      const prop = this.byHandle.get(other.parent()?.handle ?? -1);
+      if (!prop || this.under.has(prop)) return;
+      this.world.contactPair(car, other, (manifold, flipped) => {
+        const up = manifold.normal().y * (flipped ? 1 : -1);
+        if (manifold.numSolverContacts() > 0 && up > 0.5) this.under.add(prop);
+      });
+    });
+    for (const prop of this.under) prop.body.collider(0).setCollisionGroups(SOLID_BUT_FOR_CAR);
+  }
+
+  private solidify(prop: Prop): void {
+    prop.body.collider(0).setCollisionGroups(SOLID);
+    this.under.delete(prop);
   }
 
   /** Uploads changed matrices; called once per rendered frame. */
@@ -223,6 +253,7 @@ export class Props {
   }
 
   private restore(prop: Prop): void {
+    if (this.under.has(prop)) this.solidify(prop);
     _quaternion.setFromAxisAngle(Y_AXIS, prop.yaw);
     prop.body.setTranslation(prop.home, false);
     prop.body.setRotation(_quaternion, false);
