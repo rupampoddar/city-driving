@@ -47,8 +47,6 @@ export class CarAudio {
   /** 0 while the revs are climbing, 1 once they have held steady for a while. */
   private settled = 0;
   private rolling = false;
-  /** Seconds the car has been skidding in a straight line. */
-  private skidding = 0;
 
   set voice(voice: EngineVoice) {
     this.car = voice;
@@ -299,13 +297,11 @@ export class CarAudio {
     this.set(this.wind, pace * pace * 0.075 * gust, 240 + pace * 260 * gust);
 
     const slip = Math.min(1, Math.max(0, (telemetry.slip - 0.3) / 0.5)) * Math.min(1, speed / 6);
-    const sideways = Math.min(1, Math.abs(telemetry.sideslip) / 0.3);
-    // The brake key is all or nothing, so every ordinary stop skids a little. Let
-    // that chirp and fade; only a car going sideways gets the full squeal.
-    this.skidding = slip > 0.1 ? this.skidding + dt : 0;
-    const chirp = 0.18 + 0.27 * Math.exp(-this.skidding / 0.25);
+    // Only a car going sideways is heard. The brake key is all or nothing, so every
+    // ordinary stop skids a little, and a noise each time soon gets tiring.
+    const sideways = Math.min(1, Math.max(0, Math.abs(telemetry.sideslip) - 0.04) / 0.3);
     if (this.tyres) {
-      this.tyres.parameters.get("slide")!.value = slip * Math.max(chirp, sideways);
+      this.tyres.parameters.get("slide")!.value = slip * sideways;
       this.tyres.parameters.get("pace")!.value = pace;
     }
 

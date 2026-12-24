@@ -54,7 +54,7 @@ const GAUGE_REDLINE = 7200;
 const MAX_CYLINDERS = 8;
 
 /** Second-order filter; coefficients follow the RBJ cookbook. */
-class Biquad {
+export class Biquad {
   private b0 = 1;
   private b1 = 0;
   private b2 = 0;

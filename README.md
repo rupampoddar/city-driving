@@ -61,7 +61,7 @@ Defined in `src/races.ts`. Two are any-order checkpoint races and two are fixed 
 
 - `main.ts`: boot, input, the fixed 60 Hz `step`, and the frame loop.
 - `cars.ts`: every car's size, handling, gears and camera. Start here to add or change one.
-- `engine-synth.ts`: how each car's engine sounds, one puff of exhaust at a time. `tyre-synth.ts` does the same for squealing tyres. Both run on the browser's audio thread (`car-worklet.ts`).
+- `engine-synth.ts`: how each car's engine sounds, one puff of exhaust at a time. `tyre-synth.ts` does the same for sliding tyres. Both run on the browser's audio thread (`car-worklet.ts`).
 - `audio.ts`: road, wind, crashes and horns, and how loud everything is.
 - `car-models.ts`: builds each car's shape. `car-mesh.ts` draws it.
 - `vehicle.ts`: raycast car (suspension, tyres, gearbox) that can become any car in `cars.ts`. `tuning.ts` holds the default handling and the `F1` sliders.
