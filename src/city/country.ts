@@ -1,6 +1,8 @@
+import { CIRCLE, LIGHTHOUSE, TOWER_PLAZA, TUNNEL } from "./plan";
+import { NORTH_TOWERS, towerHeight } from "./towers";
 import * as THREE from "three";
 import type RAPIER from "@dimforge/rapier3d-compat";
-import { CITY_HALF, RIVER, clamp, makeRandom } from "./layout";
+import { CITY_HALF, RIVER, outerDistrictAt, clamp, makeRandom } from "./layout";
 import { Batch, STYLE, type ShadowCaster } from "./geometry";
 import {
   JUNCTIONS,
@@ -34,7 +36,7 @@ const STONE = 0xa79f91;
 /** Road surfaces lie this far above the ground they follow. */
 const LIFT = 0.035;
 /** Roads are drawn in squares this big, so the ones out of view are skipped. */
-const TILE = 480;
+const TILE = 320;
 
 const WALLS = [0xe0b27a, 0xe8d3a6, 0xd9e0dc, 0x9fb4bd, 0xe3c3b0, 0xc9b79c, 0xb9c4a3, 0xefe9dc, 0xc98f6b];
 const ROOFS = [0xc96a4c, 0xbd5c42, 0x94786a, 0x6f7a80, 0x8a5a48];
@@ -49,6 +51,7 @@ interface House {
   yaw: number;
   color: number;
   roof: number;
+  style: number;
 }
 
 export interface CountryTree {
@@ -77,6 +80,7 @@ export class Country {
   private readonly surface = new Map<string, Batch>();
   private readonly paint = new Map<string, Batch>();
   private readonly solid = new Batch();
+  private readonly details: { mesh: THREE.Mesh; range: number }[] = [];
 
   constructor(
     private readonly rapier: typeof RAPIER,
@@ -88,6 +92,8 @@ export class Country {
     this.paveCorners();
     this.pavePlots();
     this.buildBridge();
+    this.buildTunnel();
+    this.buildPlaza();
     this.buildWalls();
     this.placeHouses();
     this.plantTrees();
@@ -113,7 +119,7 @@ export class Country {
   private strip(tiles: Map<string, Batch>, road: Road, s0: number, s1: number, c0: number, c1: number, color: number, lift: number): void {
     const corners = [beside(road, s0, c0), beside(road, s0, c1), beside(road, s1, c1), beside(road, s1, c0)];
     const middle = (s0 + s1) / 2;
-    if (road.bridge && middle > road.bridge[0] - 12 && middle < road.bridge[1] + 12) {
+    if (road.inCity || (road.bridge && middle > road.bridge[0] - 12 && middle < road.bridge[1] + 12)) {
       const [a, b, c, d] = corners.map((p) => [p.x, p.y + lift, p.z]);
       tile(tiles, a[0], a[2]).quad(a, b, c, d, [0, 1, 0], color);
     } else this.lay(tiles, corners.map((p) => [p.x, p.z] as const), color, lift);
@@ -122,6 +128,7 @@ export class Country {
   /** Where the drawn road starts and stops: outside the ring road it leaves from. */
   private span(road: Road): [number, number] {
     const ends: [number, number] = [0, road.length];
+    if (road.inCity) return ends;
     roadAt(road, 0, spot);
     if (outsideCity(spot.x, spot.z) === 0) ends[0] = 12;
     roadAt(road, road.length, spot);
@@ -132,7 +139,7 @@ export class Country {
   private pave(road: Road): void {
     const [from, to] = this.span(road);
     const color = road.kind === "dirt" ? DIRT : ASPHALT;
-    const n = Math.ceil((to - from) / 5);
+    const n = Math.ceil((to - from) / 8);
     for (let i = 0; i < n; i++) {
       const s0 = from + ((to - from) * i) / n;
       const s1 = from + ((to - from) * (i + 1)) / n;
@@ -143,7 +150,7 @@ export class Country {
   private mark(road: Road): void {
     if (road.kind === "dirt") return;
     const [from, to] = this.span(road);
-    const gaps: number[] = [];
+    const gaps: number[] = road.inCity ? [0, road.length] : [];
     for (const { x, z, city } of JUNCTIONS) {
       if (city) continue;
       let near = 30;
@@ -189,12 +196,12 @@ export class Country {
       const a = (i / 20) * Math.PI * 2;
       return [x + Math.cos(a) * radius, z + Math.sin(a) * radius];
     });
-    this.lay(this.surface, rim, ASPHALT, LIFT);
+    this.lay(this.surface, rim.reverse(), ASPHALT, LIFT);
   }
 
   private pavePlots(): void {
     for (const { x, z, hw, hd } of PLOTS) {
-      this.lay(this.surface, [[x - hw, z - hd], [x + hw, z - hd], [x + hw, z + hd], [x - hw, z + hd]], 0x6b6d70, LIFT);
+      this.lay(this.surface, [[x - hw, z + hd], [x + hw, z + hd], [x + hw, z - hd], [x - hw, z - hd]], 0x6b6d70, LIFT);
     }
   }
 
@@ -249,20 +256,58 @@ export class Country {
     );
   }
 
-  /** Low walls to look at, tall ones to run into, where the land goes on but you can't. */
+  /** The slopes at the far edge back onto a final invisible stop. */
   private buildWalls(): void {
-    const piece = 9;
-    for (let x = -CITY_HALF - 0.7; x > -786; x -= piece) {
-      const y = Math.min(this.land.heightAt(x, LAND_NORTH), this.land.heightAt(x - piece, LAND_NORTH));
-      this.solid.box(x - piece, y - 2, LAND_NORTH - 0.7, x, y + 1.6, LAND_NORTH, 0xb9b5ab);
+    this.slab(-1100, -12, LAND_NORTH, LAND_EAST, 260, LAND_NORTH + 1);
+    this.slab(LAND_EAST - 1, -12, LAND_NORTH, LAND_EAST, 260, 1300);
+  }
+
+  private buildTunnel(): void {
+    const { x0, x1, floor, z } = TUNNEL;
+    const ceiling = floor + 9;
+    const top = ceiling + 3;
+    // A cut-and-cover tunnel. The earth banks overlap the roof on both sides.
+    for (const side of [-1, 1]) {
+      const a = z + side * 13;
+      const b = z + side * 28;
+      this.solid.box(x0, floor - 1, Math.min(a, b), x1, ceiling, Math.max(a, b), 0x64656a);
+      this.slab(x0, floor - 1, Math.min(a, b), x1, ceiling, Math.max(a, b));
+      const stripe = a - side * 0.05;
+      this.solid.box(x0, floor + 1, stripe - 0.05, x1, floor + 1.4, stripe + 0.05, 0xf3b94e);
+      for (let x = x0 + 4; x < x1; x += 13) {
+        const light = z + side * 7;
+        this.solid.box(x, ceiling - 0.22, light - 0.36, x + 5, ceiling, light + 0.36, 0xffedbe);
+        const lamp = (u: number, v: number) => [x + u, ceiling - 0.22, light + v];
+        this.solid.quad(lamp(0, -0.36), lamp(5, -0.36), lamp(5, 0.36), lamp(0, 0.36), [0, -1, 0], 0xffedbe);
+      }
     }
-    this.slab(-800, -12, LAND_NORTH - 0.7, -CITY_HALF, 24, LAND_NORTH);
-    for (let z = RIVER.z1 - 2; z < 905; z += piece) {
-      const y = Math.min(this.land.heightAt(LAND_EAST, z), this.land.heightAt(LAND_EAST, z + piece));
-      this.solid.box(LAND_EAST - 0.7, y - 2, z, LAND_EAST, y + 1.6, z + piece, 0xb9b5ab);
+    this.solid.box(x0, ceiling, z - 32, x1, top, z + 32, 0x648a45, STONE);
+    this.solid.quad([x0, ceiling, z - 13], [x1, ceiling, z - 13], [x1, ceiling, z + 13], [x0, ceiling, z + 13], [0, -1, 0], 0x333944);
+    this.slab(x0, ceiling, z - 32, x1, top, z + 32);
+    this.casters.push({ x0, x1, z0: z - 14, z1: z + 14, height: 1 });
+  }
+
+  private buildPlaza(): void {
+    const { x, z, hw, hd } = TOWER_PLAZA;
+    this.lay(this.surface, [[x - hw, z + hd], [x + hw, z + hd], [x + hw, z - hd], [x - hw, z - hd]], 0xbab5ab, LIFT);
+    for (const tower of NORTH_TOWERS) {
+      const { x, z } = tower;
+      const { w, d } = tower.tiers[0];
+      const [a, b, c, e] = [x - w / 2, x + w / 2, z - d / 2, z + d / 2];
+      this.slab(a, 0, c, b, towerHeight(tower), e);
+      this.outlines.push([[a, c], [b, c], [b, e], [a, e]]);
     }
-    this.slab(LAND_EAST - 0.7, -12, RIVER.z0, LAND_EAST, 26, 1000);
-    this.slab(CITY_HALF, -12, RIVER.z0 - 0.7, LAND_EAST, 24, RIVER.z0);
+    // A stand of trees in the middle of the roundabout.
+    for (let i = 0; i < 9; i++) {
+      const angle = i * Math.PI * 2 / 9;
+      this.trees.push({ x: CIRCLE.x + 13 * Math.cos(angle), z: CIRCLE.z + 13 * Math.sin(angle), scale: 1.3 });
+    }
+  }
+
+  private reserved(x: number, z: number, room: number): boolean {
+    return [...PLOTS, TOWER_PLAZA].some((q) => Math.abs(q.x - x) < q.hw + room && Math.abs(q.z - z) < q.hd + room)
+      || Math.hypot(x - CIRCLE.x, z - CIRCLE.z) < CIRCLE.radius + room
+      || (x > TUNNEL.x0 - room && x < TUNNEL.x1 + room && Math.abs(z - TUNNEL.z) < 36 + room);
   }
 
   // --- Houses ---------------------------------------------------------------
@@ -270,35 +315,58 @@ export class Country {
   private placeHouses(): void {
     const r = this.random;
     for (const road of ROADS) {
-      if (road.kind !== "street") continue;
+      if (road.kind !== "street" || road.inCity) continue;
       for (const side of [-1, 1]) {
-        let s = 30 + r() * 8;
-        while (s < road.length - 24) {
-          const w = 9 + r() * 5;
-          const d = 8 + r() * 3;
-          const back = road.half + 6 + r() * 5 + d / 2;
-          const p = beside(road, s, side * back);
+        let s = 24 + r() * 8;
+        while (s < road.length - 18) {
           roadAt(road, s, spot);
-          s += w + 7 + r() * 11;
-          if (r() < 0.12) continue; // the odd empty garden
-          if (outsideCity(p.x, p.z) < 9 || shoreDistance(p.x, p.z) < 48) continue;
-          if (clearOfRoads(p.x, p.z) < d / 2 + 4) continue;
-          if (PLOTS.some((q) => Math.abs(q.x - p.x) < q.hw + 12 && Math.abs(q.z - p.z) < q.hd + 12)) continue;
-          if (this.houses.some((h) => Math.hypot(h.x - p.x, h.z - p.z) < (h.w + w) / 2 + 3)) continue;
-          const yaw = Math.atan2(-spot.dz, spot.dx);
-          this.addHouse(p.x, p.z, w, d, 3.6 + (r() < 0.45 ? 2.9 : 0) + r() * 0.6, yaw);
+          const area = outerDistrictAt(spot.x, spot.z);
+          const works = area === "Eastbank Works";
+          const urban = area === "Spire District" || area === "Highgate";
+          const shop = road.length > 310 && !works && r() < 0.48;
+          const w = works ? 25 + r() * 16 : urban ? 17 + r() * 9 : 10 + r() * 6;
+          const d = works ? 20 : urban ? 15 : 9 + r() * 3;
+          const back = road.half + (shop ? 5 : 7 + r() * 4) + d / 2;
+          const p = beside(road, s, side * back);
+          s += w + 3 + r() * 5;
+          const radius = Math.hypot(w, d) / 2;
+          if (outsideCity(p.x, p.z) < radius || shoreDistance(p.x, p.z) < 38 || this.reserved(p.x, p.z, radius)) continue;
+          if (clearOfRoads(p.x, p.z, radius + 2) < radius + 1) continue;
+          if (this.houses.some((h) => Math.hypot(h.x - p.x, h.z - p.z) < Math.hypot(h.w, h.d) / 2 + radius)) continue;
+          const yaw = Math.atan2(-spot.dz, spot.dx) + (side > 0 ? Math.PI : 0);
+          const h = works ? 9 + r() * 6 : urban ? 14 + r() * 38 : shop ? 5 + r() * 4 : 3.8 + (r() < 0.55 ? 3 : 0);
+          const style = works ? STYLE.corrugated : urban || shop ? STYLE.curtain : STYLE.punched;
+          this.addHouse(p.x, p.z, w, d, h, yaw, works ? 0x878c91 : undefined, undefined, style);
+          if (shop) {
+            const base = this.land.heightAt(p.x, p.z);
+            const awning = tile(this.surface, p.x, p.z);
+            const point = (u: number, v: number) => [
+              p.x + u * Math.cos(yaw) + v * Math.sin(yaw),
+              base + 3.5 - (v - d / 2) * 0.32,
+              p.z - u * Math.sin(yaw) + v * Math.cos(yaw),
+            ];
+            const a = point(-w / 2, d / 2 + 2);
+            const b = point(w / 2, d / 2 + 2);
+            const c = point(w / 2, d / 2);
+            const e = point(-w / 2, d / 2);
+            const color = this.pickAwning();
+            awning.quad(a, b, c, e, [0, 1, 0], color);
+            awning.quad(e, c, b, a, [0, -1, 0], color);
+          }
         }
       }
     }
-    // A farm on its own in the meadows.
-    this.addHouse(858, 206, 11, 9, 6.4, 0.3);
-    this.addHouse(884, 232, 26, 13, 7.5, 0.3, 0x9a3a2c, 0x6b6257);
+  }
+
+  private pickAwning(): number {
+    return [0xd34d37, 0x16837b, 0xf4ae38, 0x417098][Math.floor(this.random() * 4)];
   }
 
   private addHouse(
     x: number, z: number, w: number, d: number, h: number, yaw: number,
     color = WALLS[Math.floor(this.random() * WALLS.length)],
     roof = ROOFS[Math.floor(this.random() * ROOFS.length)],
+    style: number = STYLE.punched,
   ): void {
     const cos = Math.cos(yaw);
     const sin = Math.sin(yaw);
@@ -307,7 +375,7 @@ export class Country {
     const heights = corners.map(([cx, cz]) => this.land.heightAt(cx, cz));
     const low = Math.min(...heights) - 0.3;
     const top = Math.max(...heights) + h;
-    this.houses.push({ x, z, y: low, w, d, h: top - low, yaw, color, roof });
+    this.houses.push({ x, z, y: low, w, d, h: top - low, yaw, color, roof, style });
     this.outlines.push(corners);
     this.casters.push({ x0: 0, z0: 0, x1: 0, z1: 0, height: h + 2, corners });
     this.world.createCollider(
@@ -322,19 +390,19 @@ export class Country {
 
   private free(x: number, z: number, room: number): boolean {
     return (
-      clearOfRoads(x, z) > room &&
-      !this.houses.some((h) => Math.hypot(h.x - x, h.z - z) < h.w / 2 + 3.5) &&
-      !PLOTS.some((q) => Math.abs(q.x - x) < q.hw + 4 && Math.abs(q.z - z) < q.hd + 4)
+      clearOfRoads(x, z, room + 1) > room &&
+      !this.houses.some((h) => Math.hypot(h.x - x, h.z - z) < Math.hypot(h.w, h.d) / 2 + 2) &&
+      !this.reserved(x, z, 4)
     );
   }
 
   private plantTrees(): void {
     const r = this.random;
-    for (let k = 0; k < 2600 && this.trees.length < 460; k++) {
-      const x = -790 + r() * (LAND_EAST + 780);
-      const z = LAND_NORTH + 6 + r() * 1500;
+    for (let k = 0; k < 14500 && this.trees.length < 2450; k++) {
+      const x = -960 + r() * (LAND_EAST + 950);
+      const z = LAND_NORTH + 6 + r() * (1110 - LAND_NORTH);
       if (outsideCity(x, z) < 5 || !this.land.contains(x, z)) continue;
-      if (x > CITY_HALF && z < RIVER.z1 + 20) continue;
+      if (x < 1090 && z > -960 && r() < 0.47) continue;
       // Groves with open ground between them, and none on the sand.
       if (rolls(x * 2.4 + 300, z * 2.4) < -0.02 + r() * 0.25) continue;
       if (shoreDistance(x, z) < 52 || !this.free(x, z, 4.5)) continue;
@@ -351,7 +419,7 @@ export class Country {
         side = -side;
         if (road.bridge && s > road.bridge[0] - 14 && s < road.bridge[1] + 14) continue;
         const p = beside(road, s, side * (road.half + 1.7));
-        if (outsideCity(p.x, p.z) < 2 || clearOfRoads(p.x, p.z) < 1.2) continue;
+        if (outsideCity(p.x, p.z) < 2 || this.reserved(p.x, p.z, 1) || clearOfRoads(p.x, p.z, 2) < 1.2) continue;
         roadAt(road, s, spot);
         // The arm reaches back over the road.
         this.propSpawns.push({
@@ -429,43 +497,64 @@ export class Country {
 
   // --- Meshes ---------------------------------------------------------------
 
+  render(camera: THREE.Vector3): void {
+    for (const { mesh, range } of this.details) {
+      const { center, radius } = mesh.geometry.boundingSphere!;
+      mesh.visible = Math.hypot(camera.x - center.x, camera.z - center.z) < range + radius;
+    }
+  }
+
   finish(scene: THREE.Scene, shaded: (m: THREE.Material) => void, facade: THREE.Material, box: THREE.BufferGeometry, roof: THREE.BufferGeometry): void {
     const flat = (tiles: Map<string, Batch>, offset: number) => {
       const material = new THREE.MeshLambertMaterial({
         vertexColors: true, polygonOffset: true, polygonOffsetFactor: offset, polygonOffsetUnits: offset * 2,
       });
       shaded(material);
-      for (const batch of tiles.values()) scene.add(new THREE.Mesh(batch.build(), material));
+      for (const batch of tiles.values()) {
+        const mesh = new THREE.Mesh(batch.build(), material);
+        mesh.geometry.computeBoundingSphere();
+        this.details.push({ mesh, range: tiles === this.paint ? 160 : 320 });
+        scene.add(mesh);
+      }
+      tiles.clear();
     };
     flat(this.surface, -2);
     flat(this.paint, -4);
     scene.add(new THREE.Mesh(this.solid.build(), new THREE.MeshLambertMaterial({ vertexColors: true })));
 
-    const walls = box.clone();
-    const look = new Float32Array(this.houses.length * 3);
-    this.houses.forEach((_, i) => look.set([STYLE.punched, this.random(), 1], i * 3));
-    walls.setAttribute("aFacade", new THREE.InstancedBufferAttribute(look, 3));
-    const bodies = new THREE.InstancedMesh(walls, facade, this.houses.length);
-    // Two-sided, so there is something to see under the eaves.
-    const tiles = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
-    const roofs = new THREE.InstancedMesh(roof, tiles, this.houses.length);
-    const matrix = new THREE.Matrix4();
-    const turn = new THREE.Quaternion();
-    const up = new THREE.Vector3(0, 1, 0);
-    const color = new THREE.Color();
-    this.houses.forEach((h, i) => {
-      turn.setFromAxisAngle(up, h.yaw);
-      bodies.setMatrixAt(i, matrix.compose(new THREE.Vector3(h.x, h.y, h.z), turn, new THREE.Vector3(h.w, h.h, h.d)));
-      bodies.setColorAt(i, color.setHex(h.color));
-      const rise = clamp(h.d * 0.3, 2.2, 4);
-      roofs.setMatrixAt(i, matrix.compose(new THREE.Vector3(h.x, h.y + h.h, h.z), turn, new THREE.Vector3(h.w + 0.9, rise, h.d + 0.9)));
-      roofs.setColorAt(i, color.setHex(h.roof));
-    });
-    for (const mesh of [bodies, roofs]) {
-      mesh.computeBoundingSphere();
-      scene.add(mesh);
+    // Group the houses by neighbourhood so whole streets can be culled together.
+    const neighbourhoods = new Map<string, House[]>();
+    for (const h of this.houses) {
+      const key = Math.floor((h.x + 1100) / 920) + "," + Math.floor((h.z + 1510) / 920);
+      if (!neighbourhoods.has(key)) neighbourhoods.set(key, []);
+      neighbourhoods.get(key)!.push(h);
     }
+    const tiles = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
+    // Roofs are a small subset of the boxes, so one shared batch is enough.
+    const roofs = new THREE.InstancedMesh(roof, tiles, this.houses.length);
+    let n = 0;
+    for (const houses of neighbourhoods.values()) {
+      const walls = box.clone();
+      const look = new Float32Array(houses.length * 3);
+      houses.forEach((h, i) => look.set([h.style, this.random(), h.style === STYLE.curtain ? 0 : 1], i * 3));
+      walls.setAttribute("aFacade", new THREE.InstancedBufferAttribute(look, 3));
+      const bodies = new THREE.InstancedMesh(walls, facade, houses.length);
+      const matrix = new THREE.Matrix4();
+      const turn = new THREE.Quaternion();
+      const up = new THREE.Vector3(0, 1, 0);
+      const color = new THREE.Color();
+      houses.forEach((h, i) => {
+        turn.setFromAxisAngle(up, h.yaw);
+        bodies.setMatrixAt(i, matrix.compose(new THREE.Vector3(h.x, h.y, h.z), turn, new THREE.Vector3(h.w, h.h, h.d)));
+        bodies.setColorAt(i, color.setHex(h.color));
+        if (h.style !== STYLE.punched) return;
+        const rise = clamp(h.d * 0.3, 2.2, 4);
+        roofs.setMatrixAt(n, matrix.compose(new THREE.Vector3(h.x, h.y + h.h, h.z), turn, new THREE.Vector3(h.w + 0.9, rise, h.d + 0.9)));
+        roofs.setColorAt(n++, color.setHex(h.roof));
+      });
+      scene.add(bodies);
+    }
+    roofs.count = n;
+    if (n) scene.add(roofs);
   }
 }
-
-export const LIGHTHOUSE = { x: 123, z: 942 };

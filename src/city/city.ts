@@ -14,7 +14,6 @@ import {
   RIVER,
   RIVER_JUMP,
   SIDEWALK,
-  WORLD_HALF,
   makeRandom,
   type Block,
   type District,
@@ -37,7 +36,7 @@ import { Drawbridge } from "./drawbridge";
 import { buildLoop } from "./loop";
 import { Land, buildFarLand } from "./land";
 import { Country } from "./country";
-import { ROADS, deckAt, outsideCity } from "./roads";
+import { ROADS, clearOfRoads, deckAt, outsideCity } from "./roads";
 import { buildTowers, towerAt, towerHeight, towerShadows } from "./towers";
 import type { PropKind, PropSpawn } from "./props";
 
@@ -54,9 +53,9 @@ const LAWN = 0x779c4c;
 /** How far the sea goes on, to where the haze has long hidden it. */
 const SEA_HALF = 3300;
 /** Half the width of the land's own shadow picture. */
-const SHADE_HALF = 1040;
+const SHADE_HALF = 1580;
 /** Tree clumps farther off than this aren't drawn. */
-const TREE_RANGE = 450;
+const TREE_RANGE = 310;
 const PAINT = 0xe4e2da;
 const PAINT_YELLOW = 0xe0ac3a;
 
@@ -141,6 +140,11 @@ export class City {
     this.scatterParkTrees();
     this.placeStreetFurniture();
     this.buildRamps();
+    // Furniture is generated before the roads are cleared to keep its random stream stable.
+    for (let i = this.propSpawns.length - 1; i >= 0; i--) {
+      const p = this.propSpawns[i];
+      if (clearOfRoads(p.x, p.z, 3) < 2) this.propSpawns.splice(i, 1);
+    }
 
     for (const b of this.buildings) {
       if (b.replaced) continue;
@@ -209,6 +213,7 @@ export class City {
     this.sky.position.copy(cameraPosition);
     (this.water.material as THREE.ShaderMaterial).uniforms.time.value = seconds;
     this.drawbridge.render(seconds);
+    this.country.render(cameraPosition);
     for (const grove of this.groves) {
       const { center, radius } = grove.boundingSphere!;
       grove.visible = Math.hypot(center.x - cameraPosition.x, center.z - cameraPosition.z) - radius < TREE_RANGE;
@@ -235,9 +240,8 @@ export class City {
   }
 
   private buildGround(): void {
-    const w = WORLD_HALF;
     const c = CITY_HALF;
-    const north: Rect = { x0: -c, x1: w, z0: -w, z1: RIVER.z0 };
+    const north: Rect = { x0: -c, x1: c, z0: -c, z1: RIVER.z0 };
     const south: Rect = { x0: -c, x1: c, z0: RIVER.z1, z1: c };
     for (const rect of [north, south]) {
       this.slab(rect, -4, 0);
@@ -259,10 +263,9 @@ export class City {
   private buildQuays(): void {
     const stone = 0x9d968a;
     // Retaining walls down to the water.
-    const w = WORLD_HALF;
     const c = CITY_HALF;
     const depth = RIVER.waterY - 1;
-    this.solid.quad([-c, depth, RIVER.z0], [w, depth, RIVER.z0], [w, 0, RIVER.z0], [-c, 0, RIVER.z0], [0, 0, 1], stone);
+    this.solid.quad([-c, depth, RIVER.z0], [c, depth, RIVER.z0], [c, 0, RIVER.z0], [-c, 0, RIVER.z0], [0, 0, 1], stone);
     this.solid.quad([c, depth, RIVER.z1], [-c, depth, RIVER.z1], [-c, 0, RIVER.z1], [c, 0, RIVER.z1], [0, 0, -1], stone);
 
     // Promenades and a parapet, open wherever a street reaches the river to cross it.
@@ -306,7 +309,6 @@ export class City {
 
   private buildEdge(): void {
     const c = CITY_HALF;
-    const w = WORLD_HALF;
     const inner = 532;
     // Verge outside the ring road, broken by the river and by every road that leaves.
     const verge = (rect: Rect) => {
@@ -314,7 +316,7 @@ export class City {
       this.lawns.push(rect);
     };
     const exits = (side: "x" | "z", at: number): [number, number][] =>
-      ROADS.flatMap((road) =>
+      ROADS.filter((road) => !road.inCity).flatMap((road) =>
         [0, road.count - 1]
           .filter((i) => Math.abs((side === "x" ? road.x[i] : road.z[i]) - at) < 1 && outsideCity(road.x[i], road.z[i]) === 0)
           .map((i): [number, number] => {
@@ -339,37 +341,12 @@ export class City {
     const west = exits("x", -520).filter(([lo]) => lo < 540);
     const east = exits("x", 520);
     const south = exits("z", 520).filter(([lo, hi]) => lo > -510 && hi < 510);
-    broken(-w, RIVER.z0, west, (z0, z1) => verge({ x0: -c, x1: -inner, z0, z1 }));
+    broken(-c, RIVER.z0, west, (z0, z1) => verge({ x0: -c, x1: -inner, z0, z1 }));
     broken(RIVER.z1, c, west, (z0, z1) => verge({ x0: -c, x1: -inner, z0, z1 }));
-    verge({ x0: inner, x1: w, z0: -w, z1: RIVER.z0 });
+    broken(-c, RIVER.z0, east, (z0, z1) => verge({ x0: inner, x1: c, z0, z1 }));
     broken(RIVER.z1, c, east, (z0, z1) => verge({ x0: inner, x1: c, z0, z1 }));
-    verge({ x0: -inner, x1: inner, z0: -w, z1: -inner });
+    broken(-inner, inner, exits("z", -520), (x0, x1) => verge({ x0, x1, z0: -c, z1: -inner }));
     broken(-inner, inner, south, (x0, x1) => verge({ x0, x1, z0: inner, z1: c }));
-
-    // The north, and the east down to the river, are still walled in.
-    const concrete = 0xb9b5ab;
-    const t = 0.7;
-    for (const rect of [
-      { x0: -c, x1: c + t, z0: -c - t, z1: -c },
-      { x0: c, x1: c + t, z0: -c, z1: RIVER.z0 },
-    ]) {
-      this.solid.box(rect.x0, 0, rect.z0, rect.x1, 1.5, rect.z1, concrete);
-      this.slab(rect, 0, 14); // tall enough that no jump leaves the map
-    }
-    this.slab({ x0: c, x1: c + t, z0: RIVER.z0, z1: RIVER.z1 }, -8, 14);
-
-    for (let p = -520; p <= 520; p += 15) {
-      const j = () => (this.random() - 0.5) * 6;
-      const s = () => 1 + this.random() * 0.5;
-      // Only the walled sides keep their trees, but all of them draw their numbers.
-      this.addTree(p + j(), -561 + j(), s());
-      const spare = [j(), j(), s()];
-      if (p < RIVER.z0 - 6 || p > RIVER.z1 + 6) {
-        spare.push(j(), j(), s());
-        const [x, z, scale] = [561 + j(), p + j() * 0.4, s()];
-        if (z < RIVER.z0) this.addTree(x, z, scale);
-      }
-    }
   }
 
   // --- Blocks ---------------------------------------------------------------
@@ -379,7 +356,15 @@ export class City {
   }
 
   private buildBlock(block: Block): void {
-    this.raise(block, PAVING[block.district]);
+    // The diagonal streets cross flush paving. Keep the old generator sequence
+    // even for lots taken by the new roads, so other blocks retain their layout.
+    const crossed = ROADS.some((road) => {
+      if (!road.inCity) return false;
+      const i = Math.floor(road.count / 2);
+      return road.x[i] > block.x0 && road.x[i] < block.x1 && road.z[i] > block.z0 && road.z[i] < block.z1;
+    });
+    if (crossed) this.paving.flat(block.x0, block.z0, block.x1, block.z1, 0.008, PAVING[block.district]);
+    else this.raise(block, PAVING[block.district]);
     const cx = (block.x0 + block.x1) / 2;
     const cz = (block.z0 + block.z1) / 2;
     const inner: Rect = {
@@ -418,7 +403,7 @@ export class City {
           const rect: Rect = alongX
             ? { x0: a, x1: a + size, z0: c0, z1: c1 }
             : { x0: c0, x1: c1, z0: a, z1: a + size };
-          this.addBuilding(rect, block.district);
+          this.addBuilding(rect, block.district, crossed);
         }
       }
     }
@@ -484,7 +469,7 @@ export class City {
     }
   }
 
-  private addBuilding(rect: Rect, district: District): void {
+  private addBuilding(rect: Rect, district: District, crossed: boolean): void {
     const r = this.random;
     const x = (rect.x0 + rect.x1) / 2;
     const z = (rect.z0 + rect.z1) / 2;
@@ -510,12 +495,15 @@ export class City {
       if (r() < 0.25) style = STYLE.curtain;
     }
 
-    this.footprints.push(rect);
+    const removed = crossed && ROADS.some((road) => road.inCity && road.x.some((px, i) =>
+      Math.hypot(Math.max(0, Math.abs(px - x) - w / 2), Math.max(0, Math.abs(road.z[i] - z) - d / 2)) < road.half + 3,
+    ));
+    if (!removed) this.footprints.push(rect);
     // A giant takes the plot over, but the building it replaces is still worked out
     // below: skipping it would shift the random numbers for the rest of the city.
     const tower = towerAt(x, z);
-    const replaced = tower !== undefined;
-    this.slab({ x0: x - w / 2, x1: x + w / 2, z0: z - d / 2, z1: z + d / 2 }, 0, tower ? towerHeight(tower) : h);
+    const replaced = removed || tower !== undefined;
+    if (!removed) this.slab({ x0: x - w / 2, x1: x + w / 2, z0: z - d / 2, z1: z + d / 2 }, 0, tower ? towerHeight(tower) : h);
 
     if (h > 48) {
       // Podium, tower, crown.
@@ -532,9 +520,9 @@ export class City {
       return;
     }
 
-    this.buildings.push({ x, z, y: 0, w, d, h, color, style });
+    this.buildings.push({ x, z, y: 0, w, d, h, color, style, replaced });
     if (district === "Old Town" || (district === "Riverside" && h < 15)) {
-      this.gables.push({ x, z, y: h, w: w + 0.6, d: d + 0.6, h: 3 + r() * 1.6, color: this.pick([0xc96a4c, 0xbd5c42, 0xd27c5b, 0x94786a]), style: 0 });
+      this.gables.push({ x, z, y: h, replaced, w: w + 0.6, d: d + 0.6, h: 3 + r() * 1.6, color: this.pick([0xc96a4c, 0xbd5c42, 0xd27c5b, 0x94786a]), style: 0 });
     } else {
       // Rooftop plant.
       this.buildings.push({
@@ -546,6 +534,7 @@ export class City {
         h: 1.6 + r() * 2,
         color: 0x9a9a98,
         style: STYLE.plain,
+        replaced,
       });
     }
   }
@@ -653,7 +642,7 @@ export class City {
       for (const [sx, sz] of [[-1, -1], [1, 1], [1, -1], [-1, 1]]) {
         const px = node.x + sx * x;
         const pz = node.z + sz * z;
-        if (Math.abs(px) > 534 || Math.abs(pz) > 534) continue;
+        if (Math.abs(px) > 534 || Math.abs(pz) > 534 || clearOfRoads(px, pz, 3) < 2) continue;
         this.solid.box(px - 0.09, 0, pz - 0.09, px + 0.09, 7.5, pz + 0.09, 0x4b4f55);
       }
     }
@@ -665,7 +654,7 @@ export class City {
   // --- Trees and furniture --------------------------------------------------
 
   private addTree(x: number, z: number, scale: number, inPark = false): void {
-    this.trees.push({ x, z, scale, inPark });
+    if (clearOfRoads(x, z, 3) >= 2) this.trees.push({ x, z, scale, inPark });
   }
 
   private scatterParkTrees(): void {
@@ -829,9 +818,10 @@ export class City {
     roof.quad([-0.5, 0, -0.5], [-0.5, 0, 0.5], [-0.5, 1, 0], [-0.5, 1, 0], [-1, 0, 0], 0xd8cbb8);
     const prism = roof.build();
     this.country.finish(this.scene, shaded, material, FACADE_GEOMETRY, prism);
+    const gables = this.gables.filter((g) => !g.replaced);
     fill(
-      new THREE.InstancedMesh(prism, new THREE.MeshLambertMaterial({ vertexColors: true }), this.gables.length),
-      this.gables,
+      new THREE.InstancedMesh(prism, new THREE.MeshLambertMaterial({ vertexColors: true }), gables.length),
+      gables,
     );
   }
 
