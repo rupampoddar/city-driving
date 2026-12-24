@@ -37,6 +37,7 @@ import { buildLoop } from "./loop";
 import { Land, buildFarLand } from "./land";
 import { Country } from "./country";
 import { ROADS, clearOfRoads, deckAt, outsideCity } from "./roads";
+import { buildWear, showWearNear } from "./wear";
 import { buildTowers, towerAt, towerHeight, towerShadows } from "./towers";
 import type { PropKind, PropSpawn } from "./props";
 
@@ -108,6 +109,7 @@ export class City {
   private readonly gables: Building[] = [];
   private readonly casters: ShadowCaster[] = [];
   private readonly groves: THREE.InstancedMesh[] = [];
+  private readonly wear: THREE.Mesh[];
   private readonly trees: { x: number; z: number; scale: number; inPark: boolean }[] = [];
   private readonly paving = new Batch();
   private readonly solid = new Batch();
@@ -175,6 +177,8 @@ export class City {
     const landShade = bakeShadows([...this.casters, ...this.country.casters], 2048, SHADE_HALF);
     this.land.build(scene, rapier, world, landShade, SHADE_HALF);
 
+    this.wear = buildWear(scene, this.land, (material) => receiveBakedShadow(material, landShade, SHADE_HALF));
+
     this.hill = new Hill(scene, rapier, world, shade);
     this.finishBatches(shade);
     this.finishBuildings((material) => receiveBakedShadow(material, landShade, SHADE_HALF));
@@ -214,6 +218,7 @@ export class City {
     (this.water.material as THREE.ShaderMaterial).uniforms.time.value = seconds;
     this.drawbridge.render(seconds);
     this.country.render(cameraPosition);
+    showWearNear(this.wear, cameraPosition);
     for (const grove of this.groves) {
       const { center, radius } = grove.boundingSphere!;
       grove.visible = Math.hypot(center.x - cameraPosition.x, center.z - cameraPosition.z) - radius < TREE_RANGE;
