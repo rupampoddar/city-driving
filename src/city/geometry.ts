@@ -73,16 +73,18 @@ export interface ShadowCaster {
   y0?: number;
   height: number;
   round?: boolean;
+  /** Footprint of something that isn't square to the grid, instead of the box. */
+  corners?: readonly (readonly [number, number])[];
 }
 
 /** Draws every caster's ground shadow as one opaque union, so overlaps never double up. */
-export function bakeShadows(casters: ShadowCaster[], size: number): THREE.CanvasTexture {
+export function bakeShadows(casters: ShadowCaster[], size: number, half = WORLD_HALF): THREE.CanvasTexture {
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = size;
   const ctx = canvas.getContext("2d")!;
   ctx.fillStyle = "#fff";
   ctx.fillRect(0, 0, size, size);
-  const scale = size / (WORLD_HALF * 2);
+  const scale = size / (half * 2);
   ctx.setTransform(scale, 0, 0, scale, size / 2, size / 2);
   ctx.fillStyle = "#a0a8c6";
 
@@ -93,7 +95,11 @@ export function bakeShadows(casters: ShadowCaster[], size: number): THREE.Canvas
     const bx = SHADOW_X * (base + c.height);
     const bz = SHADOW_Z * (base + c.height);
     ctx.beginPath();
-    if (c.round) {
+    if (c.corners) {
+      const at = c.corners.flatMap(([x, z]) => [[x + ax, z + az], [x + bx, z + bz]]);
+      hull(at).forEach(([x, z], i) => (i ? ctx.lineTo(x, z) : ctx.moveTo(x, z)));
+      ctx.closePath();
+    } else if (c.round) {
       const r = (c.x1 - c.x0) / 2;
       const cx = (c.x0 + c.x1) / 2 + (ax + bx) / 2;
       const cz = (c.z0 + c.z1) / 2 + (az + bz) / 2;
@@ -118,8 +124,27 @@ export function bakeShadows(casters: ShadowCaster[], size: number): THREE.Canvas
   return texture;
 }
 
+/** Convex outline of a handful of points. */
+function hull(points: number[][]): number[][] {
+  const sorted = [...points].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const side = (list: number[][]) => {
+    const out: number[][] = [];
+    for (const p of list) {
+      while (out.length > 1) {
+        const [a, b] = [out[out.length - 2], out[out.length - 1]];
+        if ((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]) > 0) break;
+        out.pop();
+      }
+      out.push(p);
+    }
+    return out.slice(0, -1);
+  };
+  return [...side(sorted), ...side(sorted.reverse())];
+}
+
 /** Multiplies the baked shadows into a material by world XZ. */
-export function receiveBakedShadow(material: THREE.Material, texture: THREE.Texture): void {
+export function receiveBakedShadow(material: THREE.Material, texture: THREE.Texture, half = WORLD_HALF): void {
+  material.customProgramCacheKey = () => `shade${half}`;
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uShade = { value: texture };
     shader.vertexShader = shader.vertexShader
@@ -127,7 +152,7 @@ export function receiveBakedShadow(material: THREE.Material, texture: THREE.Text
       .replace(
         "#include <begin_vertex>",
         `#include <begin_vertex>
-        vShadeUv = (modelMatrix * vec4(position, 1.0)).xz / ${(WORLD_HALF * 2).toFixed(1)} + 0.5;`,
+        vShadeUv = (modelMatrix * vec4(position, 1.0)).xz / ${(half * 2).toFixed(1)} + 0.5;`,
       );
     shader.fragmentShader = shader.fragmentShader
       .replace("#include <common>", "#include <common>\nvarying vec2 vShadeUv;\nuniform sampler2D uShade;")
@@ -297,7 +322,9 @@ export function buildSky(scene: THREE.Scene, horizon: THREE.Color, zenith: THREE
   const steps = 120;
   const heightAt = (i: number) => {
     const t = ((i % steps) / steps) * Math.PI * 2;
-    return 126 + 70 * Math.sin(t * 5 + 1) + 45 * Math.sin(t * 11) + 25 * Math.sin(t * 23 + 2);
+    // None over the sea, which runs from the south-east round to the north-west.
+    const land = 0.5 + 0.5 * Math.tanh(4 * Math.cos(t + 0.87) + 0.5);
+    return land * (156 + 70 * Math.sin(t * 5 + 1) + 45 * Math.sin(t * 11) + 25 * Math.sin(t * 23 + 2)) - 30;
   };
   for (let ring = 0; ring < 2; ring++) {
     const radius = HILL_RINGS[ring];

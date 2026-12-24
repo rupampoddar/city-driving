@@ -1,5 +1,6 @@
-import { EDGES, HARBOUR, PARK, RIVER, WORLD_HALF, type Rect } from "./city/layout";
+import { CITY_HALF, EDGES, HARBOUR, PARK, RIVER, type Rect } from "./city/layout";
 import { CLIMB } from "./city/hill";
+import { COAST, ROADS } from "./city/roads";
 import { RACES, type RacePoint, type Races } from "./races";
 import type { MapJumpMarker, MapTrapMarker } from "./surprises";
 
@@ -15,7 +16,12 @@ const STUNTS = [
   ["Loop", -482, 446],
 ] as const;
 
-const BASE_SIZE = 1240; // one pixel per metre
+/** What the drawing covers, in metres: the coast, and as much sea as the minimap can show. */
+const BASE = { x: -1170, z: -860, size: 2160 };
+/** The part of it the full map shows. */
+const FULL = { x: -815, z: -655, size: 1770 };
+const BASE_SCALE = 0.85; // pixels per metre
+type Outline = readonly (readonly [number, number])[];
 const COLORS = {
   land: "#3a4147",
   water: "#4d8ea8",
@@ -23,6 +29,7 @@ const COLORS = {
   ring: "#c9cfd0",
   building: "#525b62",
   green: "#5d8051",
+  sand: "#cdb98a",
   dirt: "#c2a273",
   yard: "#6b7073",
   race: "#ffb020",
@@ -43,10 +50,11 @@ export class CityMap {
     full: HTMLCanvasElement,
     footprints: Rect[],
     lawns: Rect[],
+    houses: readonly Outline[],
   ) {
-    this.base = drawBase(footprints, lawns);
+    this.base = drawBase(footprints, lawns, houses);
     this.miniSize = mini.clientWidth || 196;
-    this.fullSize = 640;
+    this.fullSize = 740;
     this.mini = fit(mini, this.miniSize);
     this.full = fit(full, this.fullSize);
   }
@@ -73,7 +81,7 @@ export class CityMap {
     ctx.rotate(-yaw);
     ctx.scale(scale, scale);
     ctx.translate(-x, -z);
-    ctx.drawImage(this.base, -WORLD_HALF, -WORLD_HALF, WORLD_HALF * 2, WORLD_HALF * 2);
+    ctx.drawImage(this.base, BASE.x, BASE.z, BASE.size, BASE.size);
     ctx.restore();
 
     const sin = Math.sin(-yaw);
@@ -114,13 +122,14 @@ export class CityMap {
   ): void {
     const ctx = this.full;
     const size = this.fullSize;
-    const span = 1130; // trims the empty verge
-    const scale = size / span;
+    const scale = size / FULL.size;
     ctx.fillStyle = COLORS.green;
     ctx.fillRect(0, 0, size, size);
-    const pad = BASE_SIZE / 2 - span / 2;
-    ctx.drawImage(this.base, pad, pad, span, span, 0, 0, size, size);
-    const to = (p: RacePoint): [number, number] => [size / 2 + p.x * scale, size / 2 + p.z * scale];
+    const from = (v: number) => v * BASE_SCALE;
+    ctx.drawImage(
+      this.base, from(FULL.x - BASE.x), from(FULL.z - BASE.z), from(FULL.size), from(FULL.size), 0, 0, size, size,
+    );
+    const to = (p: RacePoint): [number, number] => [(p.x - FULL.x) * scale, (p.z - FULL.z) * scale];
 
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
@@ -132,6 +141,9 @@ export class CityMap {
       ["Harbour", -410, 350],
       ["Riverside", 5, 260],
       ["Hill Park", 370, 400],
+      ["The Meadows", 790, 470],
+      ["West Beach", -698, 330],
+      ["Lighthouse Point", 100, 1010],
     ] as const) {
       const [mx, my] = to({ x: lx, z: lz });
       label(ctx, name, mx, my, "#ffffff");
@@ -187,12 +199,30 @@ export class CityMap {
   }
 }
 
-function drawBase(footprints: Rect[], lawns: Rect[]): HTMLCanvasElement {
+function drawBase(footprints: Rect[], lawns: Rect[], houses: readonly Outline[]): HTMLCanvasElement {
   const canvas = document.createElement("canvas");
-  canvas.width = canvas.height = BASE_SIZE;
+  canvas.width = canvas.height = Math.round(BASE.size * BASE_SCALE);
   const ctx = canvas.getContext("2d")!;
-  const w = WORLD_HALF;
-  ctx.translate(BASE_SIZE / 2, BASE_SIZE / 2);
+  const w = CITY_HALF;
+  ctx.scale(BASE_SCALE, BASE_SCALE);
+  ctx.translate(-BASE.x, -BASE.z);
+  const trace = (points: Outline) => {
+    ctx.beginPath();
+    points.forEach(([x, z], i) => (i ? ctx.lineTo(x, z) : ctx.moveTo(x, z)));
+    ctx.closePath();
+  };
+  ctx.fillStyle = COLORS.water;
+  ctx.fillRect(BASE.x, BASE.z, BASE.size, BASE.size);
+  // Land, with the inner half of a wide outline left showing as beach.
+  ctx.save();
+  trace(COAST);
+  ctx.clip();
+  ctx.fillStyle = COLORS.green;
+  ctx.fillRect(BASE.x, BASE.z, BASE.size, BASE.size);
+  ctx.strokeStyle = COLORS.sand;
+  ctx.lineWidth = 56;
+  ctx.stroke();
+  ctx.restore();
   const rect = (r: Rect, color: string) => {
     ctx.fillStyle = color;
     ctx.fillRect(r.x0, r.z0, r.x1 - r.x0, r.z1 - r.z0);
@@ -201,8 +231,21 @@ function drawBase(footprints: Rect[], lawns: Rect[]): HTMLCanvasElement {
   for (const lawn of lawns) rect(lawn, COLORS.green);
   rect(PARK, COLORS.green);
   rect(HARBOUR, COLORS.yard);
-  rect({ x0: -w, x1: w, z0: RIVER.z0, z1: RIVER.z1 }, COLORS.water);
+  rect({ x0: -w - 6, x1: BASE.x + BASE.size, z0: RIVER.z0, z1: RIVER.z1 }, COLORS.water);
   for (const f of footprints) rect(f, COLORS.building);
+  ctx.lineCap = "round";
+  for (const road of ROADS) {
+    ctx.beginPath();
+    for (let i = 0; i < road.count; i++) ctx.lineTo(road.x[i], road.z[i]);
+    ctx.lineWidth = road.half * 2;
+    ctx.strokeStyle = { highway: COLORS.ring, street: COLORS.street, dirt: COLORS.dirt }[road.kind];
+    ctx.stroke();
+  }
+  ctx.fillStyle = COLORS.building;
+  for (const house of houses) {
+    trace(house);
+    ctx.fill();
+  }
   for (const e of EDGES) {
     const half = e.width / 2;
     rect(

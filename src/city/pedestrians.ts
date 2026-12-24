@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { FIRST_CAR } from "../cars";
 import { BLOCKS, KERB_HEIGHT, clamp, makeRandom, type Block } from "./layout";
+import { ROADS, roadAt, roadWithin, type Road, type RoadSpot } from "./roads";
 
 /**
  * People on the pavements. They stroll round their block and throw themselves
@@ -12,8 +13,16 @@ const COUNT = 70;
 const NEAR = 170;
 const LANE = 1.9; // distance in from the kerb
 
+/** Room kept clear at each end of a lane, where it meets another road. */
+const LANE_END = 36;
+/** Most people out along the lanes at once: these are quiet places. */
+const LANE_COUNT = 16;
+
 interface Walker {
-  block: Block;
+  /** They go round a block, or up and down one side of a lane outside the city. */
+  block: Block | null;
+  road: Road | null;
+  side: 1 | -1;
   s: number;
   pace: number;
   direction: 1 | -1;
@@ -36,6 +45,7 @@ const _tilt = new THREE.Quaternion();
 const _one = new THREE.Vector3(1, 1, 1);
 const _axis = new THREE.Vector3();
 const Y_AXIS = new THREE.Vector3(0, 1, 0);
+const _spot: RoadSpot = { x: 0, y: 0, z: 0, dx: 0, dz: 0 };
 const _color = new THREE.Color();
 
 const CLOTHES = [0xc4473a, 0x2e5f8a, 0xe0b04a, 0x4d7a57, 0xe8e2d5, 0x6b4a78, 0x2c3036, 0xd77f52];
@@ -55,8 +65,14 @@ export class Pedestrians {
   private readonly mesh: THREE.InstancedMesh;
   private readonly random = makeRandom(4242);
   private clock = 0;
+  private blocks: Block[] = [];
+  private lanes: Road[] = [];
+  private readonly nearbyAt = new THREE.Vector2(1e9, 0);
 
-  constructor(scene: THREE.Scene) {
+  constructor(
+    scene: THREE.Scene,
+    private readonly groundAt: (x: number, z: number) => number,
+  ) {
     const geometry = mergeGeometries([
       tinted(new THREE.BoxGeometry(0.42, 0.62, 0.26), 0xffffff, 1.08),
       tinted(new THREE.BoxGeometry(0.34, 0.78, 0.22), 0x3a3f4a, 0.39),
@@ -72,7 +88,7 @@ export class Pedestrians {
     for (let i = 0; i < COUNT; i++) {
       this.mesh.setColorAt(i, _color.setHex(CLOTHES[i % CLOTHES.length]));
       this.walkers.push({
-        block: BLOCKS[0], s: 0, pace: 1.2, direction: 1, phase: this.random() * 6, dive: -1,
+        block: BLOCKS[0], road: null, side: 1, s: 0, pace: 1.2, direction: 1, phase: this.random() * 6, dive: -1,
         diveX: 0, diveZ: 0, offsetX: 0, offsetZ: 0, x: 1e6, z: 1e6,
       });
     }
@@ -88,6 +104,7 @@ export class Pedestrians {
     extra: PedestrianHazard | null = null,
   ): void {
     this.clock += dt;
+    this.lookAround(player);
     const speed = Math.hypot(velocity.x, velocity.z);
     const vx = speed > 0.1 ? velocity.x / speed : 0;
     const vz = speed > 0.1 ? velocity.z / speed : 0;
@@ -150,7 +167,8 @@ export class Pedestrians {
         );
       }
 
-      let y = KERB_HEIGHT + Math.abs(Math.sin(this.clock * w.pace * 4.5 + w.phase)) * 0.05;
+      const ground = w.road ? this.groundAt(w.x, w.z) : KERB_HEIGHT;
+      let y = ground + Math.abs(Math.sin(this.clock * w.pace * 4.5 + w.phase)) * 0.05;
       _quaternion.setFromAxisAngle(Y_AXIS, facing);
       if (w.dive >= 0) {
         w.dive += dt;
@@ -161,7 +179,7 @@ export class Pedestrians {
         }
         // Up, over, flat on the ground, then back to their feet.
         const down = w.dive < 1.5 ? leap : 1 - clamp((w.dive - 1.5) / 0.5, 0, 1);
-        y = KERB_HEIGHT + Math.sin(leap * Math.PI) * 0.75 + down * 0.16;
+        y = ground + Math.sin(leap * Math.PI) * 0.75 + down * 0.16;
         _tilt.setFromAxisAngle(_axis.set(w.diveZ, 0, -w.diveX), down * 1.45);
         _quaternion.premultiply(_tilt);
         if (w.dive > 2) w.dive = -1;
@@ -174,6 +192,7 @@ export class Pedestrians {
   /** Writes the walking-line position to `_position`; returns the facing yaw. */
   private walk(w: Walker): number {
     const b = w.block;
+    if (!b) return this.walkLane(w, w.road!);
     const width = b.x1 - b.x0 - LANE * 2;
     const depth = b.z1 - b.z0 - LANE * 2;
     const loop = (width + depth) * 2;
@@ -198,10 +217,37 @@ export class Pedestrians {
     return w.direction > 0 ? yaw : yaw + Math.PI;
   }
 
+  private walkLane(w: Walker, road: Road): number {
+    const last = road.length - LANE_END;
+    if (w.s < LANE_END || w.s > last) {
+      w.s = clamp(w.s, LANE_END, last);
+      w.direction = w.direction > 0 ? -1 : 1;
+    }
+    roadAt(road, w.s, _spot);
+    const across = w.side * (road.half + LANE);
+    _position.set(_spot.x - _spot.dz * across, 0, _spot.z + _spot.dx * across);
+    return Math.atan2(-_spot.dx * w.direction, -_spot.dz * w.direction);
+  }
+
+  /** Works out now and then which blocks and lanes are close enough to matter. */
+  private lookAround(player: THREE.Vector3): void {
+    if (Math.hypot(this.nearbyAt.x - player.x, this.nearbyAt.y - player.z) < 20) return;
+    this.nearbyAt.set(player.x, player.z);
+    this.blocks = BLOCKS.filter(
+      (b) => Math.hypot(player.x - clamp(player.x, b.x0, b.x1), player.z - clamp(player.z, b.z0, b.z1)) < NEAR,
+    );
+    this.lanes = ROADS.filter((r) => r.kind === "street" && roadWithin(r, 0, r.length, player.x, player.z, NEAR));
+  }
+
   private relocate(w: Walker, player: THREE.Vector3): void {
-    for (let attempt = 0; attempt < 12; attempt++) {
-      const block = BLOCKS[Math.floor(this.random() * BLOCKS.length)];
-      w.block = block;
+    const { blocks, lanes } = this;
+    const inLanes = this.walkers.filter((o) => o !== w && o.road).length;
+    const choices = blocks.length + (inLanes < LANE_COUNT ? lanes.length : 0);
+    for (let attempt = 0; attempt < 12 && choices > 0; attempt++) {
+      const pick = Math.floor(this.random() * choices);
+      w.block = blocks[pick] ?? null;
+      w.road = w.block ? null : lanes[pick - blocks.length];
+      w.side = this.random() < 0.5 ? 1 : -1;
       w.s = this.random() * 600;
       w.direction = this.random() < 0.5 ? 1 : -1;
       w.pace = 1.1 + this.random() * 0.7;
@@ -211,6 +257,10 @@ export class Pedestrians {
       const d = Math.hypot(_position.x - player.x, _position.z - player.z);
       if (d > 35 && d < NEAR) return;
     }
+    // Nowhere to walk round here: off the stage, out of sight.
+    w.block = BLOCKS[0];
+    w.road = null;
+    w.offsetX = 1e5;
   }
 }
 

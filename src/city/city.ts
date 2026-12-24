@@ -35,6 +35,9 @@ import {
 import { Hill, distanceToClimb } from "./hill";
 import { Drawbridge } from "./drawbridge";
 import { buildLoop } from "./loop";
+import { Land, buildFarLand } from "./land";
+import { Country } from "./country";
+import { ROADS, deckAt, outsideCity } from "./roads";
 import { buildTowers, towerAt, towerHeight, towerShadows } from "./towers";
 import type { PropKind, PropSpawn } from "./props";
 
@@ -48,9 +51,12 @@ const KERB_COLLISION = (KERB_GROUP << 16) | 0xffff;
 const ASPHALT = 0x595c62;
 const YARD = 0x5b5b5a;
 const LAWN = 0x779c4c;
-const COUNTRYSIDE = 0x6f9150;
-/** How far the land and the river go on past the city, to the foot of the hills. */
-const LAND_HALF = 2300;
+/** How far the sea goes on, to where the haze has long hidden it. */
+const SEA_HALF = 3300;
+/** Half the width of the land's own shadow picture. */
+const SHADE_HALF = 1040;
+/** Tree clumps farther off than this aren't drawn. */
+const TREE_RANGE = 450;
 const PAINT = 0xe4e2da;
 const PAINT_YELLOW = 0xe0ac3a;
 
@@ -90,6 +96,8 @@ const FACADE_GEOMETRY = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0);
 export class City {
   readonly hill: Hill;
   readonly drawbridge: Drawbridge;
+  readonly land: Land;
+  readonly country: Country;
   readonly propSpawns: PropSpawn[] = [];
   /** Ground-floor footprints, for the map. */
   readonly footprints: Rect[] = [];
@@ -100,6 +108,7 @@ export class City {
   private readonly buildings: Building[] = [];
   private readonly gables: Building[] = [];
   private readonly casters: ShadowCaster[] = [];
+  private readonly groves: THREE.InstancedMesh[] = [];
   private readonly trees: { x: number; z: number; scale: number; inPark: boolean }[] = [];
   private readonly paving = new Batch();
   private readonly solid = new Batch();
@@ -119,8 +128,9 @@ export class City {
     sun.position.copy(SUN_DIRECTION).multiplyScalar(200);
     scene.add(sun, new THREE.HemisphereLight(0xcfe2f5, 0x9a917f, 2.1));
 
+    this.land = new Land();
     this.buildGround();
-    this.buildCountryside();
+    buildFarLand(scene);
     this.buildQuays();
     this.buildBridges();
     for (const block of BLOCKS) this.buildBlock(block);
@@ -151,25 +161,36 @@ export class City {
     this.casters.push(...towerShadows());
     const shade = bakeShadows(this.casters, 2048);
 
+    this.country = new Country(rapier, world, this.land);
+    this.propSpawns.push(...this.country.propSpawns);
+    for (const t of this.country.trees) {
+      this.addTree(t.x, t.z, t.scale);
+      const r = 2.1 * t.scale;
+      this.casters.push({ x0: t.x - r, x1: t.x + r, z0: t.z - r, z1: t.z + r, y0: 3 * t.scale, height: 2.5 * t.scale, round: true });
+    }
+    const landShade = bakeShadows([...this.casters, ...this.country.casters], 2048, SHADE_HALF);
+    this.land.build(scene, rapier, world, landShade, SHADE_HALF);
+
     this.hill = new Hill(scene, rapier, world, shade);
     this.finishBatches(shade);
-    this.finishBuildings();
+    this.finishBuildings((material) => receiveBakedShadow(material, landShade, SHADE_HALF));
     this.finishTrees();
     this.drawbridge = new Drawbridge(scene, rapier, world, AVENUES[DRAWBRIDGE]);
     buildLoop(scene, rapier, world, HARBOUR.x0 + 26, HARBOUR.z1 - 34);
 
     this.water = new THREE.Mesh(
-      new THREE.PlaneGeometry(LAND_HALF * 2, RIVER.z1 - RIVER.z0 + 2).rotateX(-Math.PI / 2),
+      new THREE.PlaneGeometry(SEA_HALF * 2, SEA_HALF * 2).rotateX(-Math.PI / 2),
       makeWaterMaterial(),
     );
-    this.water.position.set(0, RIVER.waterY, (RIVER.z0 + RIVER.z1) / 2);
+    this.water.position.y = RIVER.waterY;
     scene.add(this.water);
   }
 
   /** Ground height for placing things; ramps and bridges are not included. */
   heightAt(x: number, z: number): number {
     if (this.hill.contains(x, z)) return this.hill.heightAt(x, z);
-    return 0;
+    if (!this.land.contains(x, z)) return 0;
+    return deckAt(x, z) ?? this.land.heightAt(x, z);
   }
 
   /** One fixed step of moving scenery. */
@@ -177,10 +198,21 @@ export class City {
     this.drawbridge.step(dt);
   }
 
+  /** Whether something this low at (x, z) is in the water rather than on a beach. */
+  isWater(x: number, y: number, z: number): boolean {
+    if (outsideCity(x, z) === 0) return y < RIVER.waterY + 1.2;
+    if (y > RIVER.waterY + 0.7) return false;
+    return !this.land.contains(x, z) || this.land.heightAt(x, z) < RIVER.waterY - 0.45;
+  }
+
   render(cameraPosition: THREE.Vector3, seconds: number): void {
     this.sky.position.copy(cameraPosition);
     (this.water.material as THREE.ShaderMaterial).uniforms.time.value = seconds;
     this.drawbridge.render(seconds);
+    for (const grove of this.groves) {
+      const { center, radius } = grove.boundingSphere!;
+      grove.visible = Math.hypot(center.x - cameraPosition.x, center.z - cameraPosition.z) - radius < TREE_RANGE;
+    }
   }
 
   // --- Ground ---------------------------------------------------------------
@@ -204,27 +236,19 @@ export class City {
 
   private buildGround(): void {
     const w = WORLD_HALF;
-    for (const [z0, z1] of [[-w, RIVER.z0], [RIVER.z1, w]]) {
-      this.slab({ x0: -w, x1: w, z0, z1 }, -4, 0);
-      this.paving.flat(-w, z0, w, z1, 0, ASPHALT);
+    const c = CITY_HALF;
+    const north: Rect = { x0: -c, x1: w, z0: -w, z1: RIVER.z0 };
+    const south: Rect = { x0: -c, x1: c, z0: RIVER.z1, z1: c };
+    for (const rect of [north, south]) {
+      this.slab(rect, -4, 0);
+      this.paving.flat(rect.x0, rect.z0, rect.x1, rect.z1, 0, ASPHALT);
     }
-  }
-
-  /** Land past the edge of the city, only to look at. */
-  private buildCountryside(): void {
-    const land = new Batch();
-    const w = WORLD_HALF;
-    const far = LAND_HALF;
-    const bed = RIVER.waterY - 1;
-    land.flat(-far, -far, far, -w, 0, COUNTRYSIDE);
-    land.flat(-far, w, far, far, 0, COUNTRYSIDE);
-    for (const [x0, x1] of [[-far, -w], [w, far]]) {
-      land.flat(x0, -w, x1, RIVER.z0, 0, COUNTRYSIDE);
-      land.flat(x0, RIVER.z1, x1, w, 0, COUNTRYSIDE);
-      land.quad([x0, bed, RIVER.z0], [x1, bed, RIVER.z0], [x1, 0, RIVER.z0], [x0, 0, RIVER.z0], [0, 0, 1], COUNTRYSIDE);
-      land.quad([x1, bed, RIVER.z1], [x0, bed, RIVER.z1], [x0, 0, RIVER.z1], [x1, 0, RIVER.z1], [0, 0, -1], COUNTRYSIDE);
+    // Quay ends, where the river runs out to sea in the west and on inland in the east.
+    const stone = 0x9d968a;
+    for (const [z0, z1] of [[RIVER.z0 - 60, RIVER.z0], [RIVER.z1, RIVER.z1 + 60]]) {
+      this.solid.quad([-c, RIVER.waterY - 4, z0], [-c, RIVER.waterY - 4, z1], [-c, 0, z1], [-c, 0, z0], [-1, 0, 0], stone);
     }
-    this.scene.add(new THREE.Mesh(land.build(), new THREE.MeshLambertMaterial({ vertexColors: true })));
+    this.solid.quad([c, -9, RIVER.z1 + 60], [c, -9, RIVER.z1], [c, 0, RIVER.z1], [c, 0, RIVER.z1 + 60], [1, 0, 0], stone);
   }
 
   private raise(rect: Rect, color: number): void {
@@ -236,9 +260,10 @@ export class City {
     const stone = 0x9d968a;
     // Retaining walls down to the water.
     const w = WORLD_HALF;
+    const c = CITY_HALF;
     const depth = RIVER.waterY - 1;
-    this.solid.quad([-w, depth, RIVER.z0], [w, depth, RIVER.z0], [w, 0, RIVER.z0], [-w, 0, RIVER.z0], [0, 0, 1], stone);
-    this.solid.quad([w, depth, RIVER.z1], [-w, depth, RIVER.z1], [-w, 0, RIVER.z1], [w, 0, RIVER.z1], [0, 0, -1], stone);
+    this.solid.quad([-c, depth, RIVER.z0], [w, depth, RIVER.z0], [w, 0, RIVER.z0], [-c, 0, RIVER.z0], [0, 0, 1], stone);
+    this.solid.quad([c, depth, RIVER.z1], [-c, depth, RIVER.z1], [-c, 0, RIVER.z1], [c, 0, RIVER.z1], [0, 0, -1], stone);
 
     // Promenades and a parapet, open wherever a street reaches the river to cross it.
     for (let i = 0; i < AVENUES.length - 1; i++) {
@@ -283,41 +308,66 @@ export class City {
     const c = CITY_HALF;
     const w = WORLD_HALF;
     const inner = 532;
-    // Verge between the ring road and the wall, broken by the river.
+    // Verge outside the ring road, broken by the river and by every road that leaves.
     const verge = (rect: Rect) => {
       this.raise(rect, LAWN);
       this.lawns.push(rect);
     };
-    for (const [z0, z1] of [[-w, RIVER.z0], [RIVER.z1, w]]) {
-      verge({ x0: -w, x1: -inner, z0, z1 });
-      verge({ x0: inner, x1: w, z0, z1 });
-    }
+    const exits = (side: "x" | "z", at: number): [number, number][] =>
+      ROADS.flatMap((road) =>
+        [0, road.count - 1]
+          .filter((i) => Math.abs((side === "x" ? road.x[i] : road.z[i]) - at) < 1 && outsideCity(road.x[i], road.z[i]) === 0)
+          .map((i): [number, number] => {
+            // Measured where the road crosses the verge, not where it starts.
+            const k = i === 0 ? 10 : road.count - 11;
+            const middle = side === "x" ? road.z[k] : road.x[k];
+            return [middle - road.half - 2.5, middle + road.half + 2.5];
+          }),
+      )
+        .filter(([lo, hi], _, all) => all.length > 0 && hi > lo)
+        .sort((a, b) => a[0] - b[0]);
+    const broken = (lo: number, hi: number, gaps: [number, number][], put: (a: number, b: number) => void) => {
+      let from = lo;
+      for (const [a, b] of gaps) {
+        if (b <= lo || a >= hi) continue;
+        if (a > from) put(from, a);
+        from = Math.max(from, b);
+      }
+      if (hi > from) put(from, hi);
+    };
+    // The corner road runs out through the west side, so the south side ignores it.
+    const west = exits("x", -520).filter(([lo]) => lo < 540);
+    const east = exits("x", 520);
+    const south = exits("z", 520).filter(([lo, hi]) => lo > -510 && hi < 510);
+    broken(-w, RIVER.z0, west, (z0, z1) => verge({ x0: -c, x1: -inner, z0, z1 }));
+    broken(RIVER.z1, c, west, (z0, z1) => verge({ x0: -c, x1: -inner, z0, z1 }));
+    verge({ x0: inner, x1: w, z0: -w, z1: RIVER.z0 });
+    broken(RIVER.z1, c, east, (z0, z1) => verge({ x0: inner, x1: c, z0, z1 }));
     verge({ x0: -inner, x1: inner, z0: -w, z1: -inner });
-    verge({ x0: -inner, x1: inner, z0: inner, z1: w });
+    broken(-inner, inner, south, (x0, x1) => verge({ x0, x1, z0: inner, z1: c }));
 
+    // The north, and the east down to the river, are still walled in.
     const concrete = 0xb9b5ab;
     const t = 0.7;
-    const spans: Rect[] = [
-      { x0: -c - t, x1: c + t, z0: -c - t, z1: -c },
-      { x0: -c - t, x1: c + t, z0: c, z1: c + t },
-    ];
-    for (const [z0, z1] of [[-c, RIVER.z0], [RIVER.z1, c]]) {
-      spans.push({ x0: -c - t, x1: -c, z0, z1 }, { x0: c, x1: c + t, z0, z1 });
-    }
-    for (const rect of spans) {
+    for (const rect of [
+      { x0: -c, x1: c + t, z0: -c - t, z1: -c },
+      { x0: c, x1: c + t, z0: -c, z1: RIVER.z0 },
+    ]) {
       this.solid.box(rect.x0, 0, rect.z0, rect.x1, 1.5, rect.z1, concrete);
       this.slab(rect, 0, 14); // tall enough that no jump leaves the map
     }
-    for (const x of [-c - t, c]) this.slab({ x0: x, x1: x + t, z0: RIVER.z0, z1: RIVER.z1 }, -8, 14);
+    this.slab({ x0: c, x1: c + t, z0: RIVER.z0, z1: RIVER.z1 }, -8, 14);
 
     for (let p = -520; p <= 520; p += 15) {
       const j = () => (this.random() - 0.5) * 6;
       const s = () => 1 + this.random() * 0.5;
+      // Only the walled sides keep their trees, but all of them draw their numbers.
       this.addTree(p + j(), -561 + j(), s());
-      this.addTree(p + j(), 561 + j(), s());
+      const spare = [j(), j(), s()];
       if (p < RIVER.z0 - 6 || p > RIVER.z1 + 6) {
-        this.addTree(-561 + j(), p + j() * 0.4, s());
-        this.addTree(561 + j(), p + j() * 0.4, s());
+        spare.push(j(), j(), s());
+        const [x, z, scale] = [561 + j(), p + j() * 0.4, s()];
+        if (z < RIVER.z0) this.addTree(x, z, scale);
       }
     }
   }
@@ -746,7 +796,7 @@ export class City {
     this.scene.add(new THREE.Mesh(this.solid.build(), new THREE.MeshLambertMaterial({ vertexColors: true })));
   }
 
-  private finishBuildings(): void {
+  private finishBuildings(shaded: (material: THREE.Material) => void): void {
     const matrix = new THREE.Matrix4();
     const color = new THREE.Color();
     const fill = (mesh: THREE.InstancedMesh, items: Building[]) => {
@@ -777,8 +827,10 @@ export class City {
     roof.quad([0.5, 0, -0.5], [-0.5, 0, -0.5], [-0.5, 1, 0], [0.5, 1, 0], [0, n, -n], 0xffffff);
     roof.quad([0.5, 0, 0.5], [0.5, 0, -0.5], [0.5, 1, 0], [0.5, 1, 0], [1, 0, 0], 0xd8cbb8);
     roof.quad([-0.5, 0, -0.5], [-0.5, 0, 0.5], [-0.5, 1, 0], [-0.5, 1, 0], [-1, 0, 0], 0xd8cbb8);
+    const prism = roof.build();
+    this.country.finish(this.scene, shaded, material, FACADE_GEOMETRY, prism);
     fill(
-      new THREE.InstancedMesh(roof.build(), new THREE.MeshLambertMaterial({ vertexColors: true }), this.gables.length),
+      new THREE.InstancedMesh(prism, new THREE.MeshLambertMaterial({ vertexColors: true }), this.gables.length),
       this.gables,
     );
   }
@@ -807,13 +859,14 @@ export class City {
         matrix.compose(position.set(t.x, y, t.z), quaternion, scale.setScalar(t.scale));
         mesh.setMatrixAt(i, matrix);
         mesh.setColorAt(i, color.setHSL(0.21 + this.random() * 0.09, 0.4 + this.random() * 0.14, 0.42 + this.random() * 0.1));
-        if (Math.abs(t.x) < CITY_HALF && Math.abs(t.z) < CITY_HALF) {
+        if ((Math.abs(t.x) < CITY_HALF && Math.abs(t.z) < CITY_HALF) || this.land.contains(t.x, t.z)) {
           this.world.createCollider(
             this.rapier.ColliderDesc.cylinder(1.6, 0.24 * t.scale).setTranslation(t.x, y + 1.6, t.z),
           );
         }
       });
       mesh.computeBoundingSphere();
+      this.groves.push(mesh);
       this.scene.add(mesh);
     }
   }

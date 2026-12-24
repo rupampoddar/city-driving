@@ -231,6 +231,7 @@ export function parkedWheels(spec: CarSpec): WheelState[] {
     local: new THREE.Vector3(i % 2 === 0 ? -halfTrack : halfTrack, attachY, i < 2 ? -halfWheelbase : halfWheelbase),
     center: new THREE.Vector3(),
     contactPoint: new THREE.Vector3(),
+    groundVel: new THREE.Vector3(),
     normal: new THREE.Vector3(0, 1, 0),
     contact: true,
     compression: 0,

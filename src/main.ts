@@ -28,7 +28,8 @@ import { City, KERB_GROUP } from "./city/city";
 import { Props } from "./city/props";
 import { Traffic, type PlayerProbe } from "./city/traffic";
 import { Pedestrians } from "./city/pedestrians";
-import { RIVER, districtAt, nearestRoad } from "./city/layout";
+import { districtAt } from "./city/layout";
+import { areaAt, nearestAnyRoad } from "./city/roads";
 
 /**
  * City Driving.
@@ -86,8 +87,8 @@ async function boot(): Promise<void> {
     world,
     city.propSpawns.filter((p) => clearOfHidingSpots(p) && clearOfSurpriseSpots(p)),
   );
-  const traffic = new Traffic(scene, RAPIER, world);
-  const pedestrians = new Pedestrians(scene);
+  const traffic = new Traffic(scene, RAPIER, world, (x, z) => city.heightAt(x, z));
+  const pedestrians = new Pedestrians(scene, (x, z) => city.heightAt(x, z));
   const races = new Races(scene, (x, z) => city.heightAt(x, z));
 
   const hiddenCars = new HiddenCars(scene, RAPIER, world, (x, z) => city.heightAt(x, z));
@@ -130,7 +131,7 @@ async function boot(): Promise<void> {
   const input = new Input();
   const audio = new CarAudio();
   const ui = new GameUi();
-  const map = new CityMap(ui.mini, ui.full, city.footprints, city.lawns);
+  const map = new CityMap(ui.mini, ui.full, city.footprints, city.lawns, city.country.outlines);
 
   // The camera only cares about solid scenery, not traffic or loose props.
   const sight = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 1 });
@@ -231,13 +232,12 @@ async function boot(): Promise<void> {
 
   /** Rights the car on the nearest street, in the lane that matches its heading. */
   function backOnTheRoad(): void {
-    const road = nearestRoad(vehicle.position.x, vehicle.position.z, false);
+    const road = nearestAnyRoad(vehicle.position.x, vehicle.position.z, false);
     const yaw = headingYaw();
-    const alongX = road.edge.axis === "x";
-    const sign = alongX ? (Math.sin(yaw) >= 0 ? 1 : -1) : Math.cos(yaw) >= 0 ? -1 : 1;
-    const lane = road.edge.width / 4;
-    if (alongX) putCar(road.x, road.z + sign * lane, sign > 0 ? Math.PI / 2 : -Math.PI / 2);
-    else putCar(road.x - sign * lane, road.z, sign < 0 ? 0 : Math.PI);
+    const way = Math.sin(yaw) * road.dx - Math.cos(yaw) * road.dz >= 0 ? 1 : -1;
+    const [dx, dz] = [road.dx * way, road.dz * way];
+    const lane = road.half / 2;
+    putCar(road.x - dz * lane, road.z + dx * lane, Math.atan2(dx, -dz));
   }
 
   function startRace(race: RaceDef): void {
@@ -450,9 +450,13 @@ async function boot(): Promise<void> {
       putCar(vehicle.position.x, vehicle.position.z, headingYaw());
     }
 
-    if (vehicle.position.y < RIVER.waterY + 1.2) {
+    const { x, y, z } = vehicle.position;
+    // Squeezed through the ground somehow: nothing down there to stop the fall.
+    if (y < city.heightAt(x, z) - 14) backOnTheRoad();
+    else if (city.isWater(x, y, z)) {
       audio.splash();
-      ui.toast("In the river", "Back on the road you go.");
+      const area = areaAt(x, z);
+      ui.toast(area && area !== "The Meadows" ? "In the sea" : "In the river", "Back on the road you go.");
       backOnTheRoad();
     }
   }
@@ -590,10 +594,12 @@ async function boot(): Promise<void> {
       );
     }
     if (drawTick % 15 === 0) {
-      const district = districtAt(position.x, position.z);
-      const road = nearestRoad(position.x, position.z);
+      const area = areaAt(position.x, position.z);
+      const district = area ?? districtAt(position.x, position.z);
+      const road = nearestAnyRoad(position.x, position.z);
       // Hold the last name through junctions so the sign doesn't flicker.
-      if (road.distance < road.edge.width / 2 + 2) streetName = road.edge.street.name;
+      if (road.distance < road.half + 2) streetName = road.name;
+      else if (area && road.distance > road.half + 14) streetName = "Off the road";
       else if (district === "Hill Park") streetName = "Lookout Road";
       else if (district === "Harbour" && road.distance > 25) streetName = "Container Yard";
       ui.place(streetName, district);
