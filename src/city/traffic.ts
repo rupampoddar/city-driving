@@ -331,11 +331,36 @@ export class Traffic {
       const cross = Math.abs(dirX * car.heading.y - dirZ * car.heading.x);
       const projW = spec.half[0] * dot + spec.half[2] * cross;
       const projL = spec.half[2] * dot + spec.half[0] * cross;
-      if (side > halfW + projW + 0.45) continue;
+      if (side > halfW + projW + 0.35) continue;
       const free = ahead - halfL - projL;
       if (free < gap) gap = free;
     }
     return gap;
+  }
+
+  /** True when a same-direction traffic car sits in or yielding beside the corridor. */
+  hasSameLaneTraffic(
+    x: number,
+    z: number,
+    dirX: number,
+    dirZ: number,
+    halfW: number,
+    halfL: number,
+    back: number,
+    look: number,
+  ): boolean {
+    for (const car of this.cars) {
+      if (car.loose) continue;
+      if (dirX * car.heading.x + dirZ * car.heading.y < 0.5) continue;
+      const dx = car.position.x - x;
+      const dz = car.position.z - z;
+      const ahead = dx * dirX + dz * dirZ;
+      const spec = MODELS[car.model];
+      if (ahead < -(halfL + spec.half[2] + back) || ahead > look + halfL + spec.half[2]) continue;
+      const right = dx * -dirZ + dz * dirX;
+      if (right > -(halfW + spec.half[0] + 0.6) && right < halfW + spec.half[0] + 3.4) return true;
+    }
+    return false;
   }
 
   step(dt: number, player: PlayerProbe, extra: TrafficObstacle | null = null): void {
@@ -480,13 +505,20 @@ export class Traffic {
       const along = dx * ex + dz * ez;
       const side = Math.abs(dx * -ez + dz * ex);
       const sameWay = ex * car.heading.x + ez * car.heading.y > 0.5;
-      if (sameWay && along > -6 && along < 68 && side < extra.reach[0] + spec.half[0] + 2.4) {
+      const unyieldedSide = Math.max(0, side - car.yieldOffset);
+      if (
+        sameWay &&
+        along > -(extra.reach[1] + spec.half[2] + 3) &&
+        along < 68 &&
+        unyieldedSide < extra.reach[0] + spec.half[0] + 3.6
+      ) {
         const room = Math.max(0, car.leg.edge.width / 2 - spec.half[0] - car.lane - 0.35);
         wantYield = Math.min(3.4, room);
-        target = Math.min(target, 1.5);
+        const remaining = car.leg.length - car.s - spec.half[2] - 5;
+        target = Math.min(target, remaining < 8 ? 0 : 1.5);
       }
     }
-    car.yieldOffset += clamp(wantYield - car.yieldOffset, -1.8 * dt, 3.6 * dt);
+    car.yieldOffset += clamp(wantYield - car.yieldOffset, -1.8 * dt, 4.2 * dt);
 
     const rate = target < car.speed ? 9 : 3.4;
     car.speed += clamp(target - car.speed, -rate * dt, rate * dt);

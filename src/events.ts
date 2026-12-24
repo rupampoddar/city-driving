@@ -99,6 +99,7 @@ export class WorldEvents {
   private fireS = 0;
   private fireLane = 3.2;
   private fireSpeed = FIRE_SPEED;
+  private firePassOffset = 0;
   private fireLoose = false;
 
   private readonly hazardBuf: {
@@ -223,6 +224,7 @@ export class WorldEvents {
     }
     this.fireBody.setTranslation({ x: 0, y: -120, z: 0 }, false);
     this.fireVel.set(0, 0, 0);
+    this.firePassOffset = 0;
     this.fireLeg = null;
   }
 
@@ -389,9 +391,10 @@ export class WorldEvents {
       }
     }
 
-    // Brake smoothly behind any traffic car in its corridor — never overlap traffic.
+    // Brake smoothly behind any traffic car or player ahead in its corridor —
+    // never shove a parked player, while leaving rear-approach ramp launches open.
     const look = 14 + this.rampSpeed * 2;
-    const gap = traffic.aheadGap(
+    let gap = traffic.aheadGap(
       this.rampPos.x,
       this.rampPos.z,
       this.rampHeading.x,
@@ -400,6 +403,23 @@ export class WorldEvents {
       RAMP_LENGTH / 2,
       look,
     );
+    const pdx = player.position.x - this.rampPos.x;
+    const pdz = player.position.z - this.rampPos.z;
+    const pahead = pdx * this.rampHeading.x + pdz * this.rampHeading.y;
+    const pside = Math.abs(pdx * -this.rampHeading.y + pdz * this.rampHeading.x);
+    const pdot = Math.abs(this.rampHeading.x * player.heading.x + this.rampHeading.y * player.heading.z);
+    const pcross = Math.abs(this.rampHeading.x * player.heading.z - this.rampHeading.y * player.heading.x);
+    const pProjW = player.reach[0] * pdot + player.reach[1] * pcross;
+    const pProjL = player.reach[1] * pdot + player.reach[0] * pcross;
+    const pfree = pahead - RAMP_LENGTH / 2 - pProjL;
+    if (
+      player.position.y - this.rampPos.y < 1.7 &&
+      pfree > -0.6 &&
+      pfree <= look + 6 &&
+      pside <= RAMP_HALF_W + pProjW + 0.5
+    ) {
+      if (pfree < gap) gap = pfree;
+    }
     if (gap < Infinity) target = Math.min(target, Math.sqrt(Math.max(0, 2 * 5 * (gap - 3.2))));
 
     const rate = gap < 3.2 ? 32 : target < this.rampSpeed ? 12 : 3.2;
@@ -457,6 +477,7 @@ export class WorldEvents {
     this.fireS = best.s;
     this.fireLane = best.lane;
     this.fireSpeed = FIRE_SPEED;
+    this.firePassOffset = 0;
     this.fireLoose = false;
 
     this.poseLeg(this.fireLeg, this.fireS, this.firePos, this.fireHeading);
@@ -509,15 +530,37 @@ export class WorldEvents {
     const leg = this.fireLeg!;
     let target = leg.to ? FIRE_SPEED : 10;
 
-    // Traffic pulls over to the right kerb ahead of the siren, and the fire engine
-    // also brakes for any car still occupying its corridor (e.g. cross-traffic).
+    // On straight legs, shift left toward the centreline (staying in our own half)
+    // whenever same-direction traffic is ahead or yielding beside us, so we pass
+    // cleanly even on 16 m / 18 m streets without stalling behind pulled-over cars.
+    this.poseLeg(leg, this.fireS, _local, this.fireHeading);
+    const wantPass =
+      leg.to &&
+      traffic.hasSameLaneTraffic(
+        _local.x,
+        _local.z,
+        this.fireHeading.x,
+        this.fireHeading.y,
+        FIRE_HALF[0],
+        FIRE_HALF[2],
+        3,
+        68,
+      )
+        ? -Math.max(0, this.fireLane - FIRE_HALF[0] - 0.35)
+        : 0;
+    const passRate = wantPass < this.firePassOffset ? 6 : 3.2;
+    this.firePassOffset += clamp(wantPass - this.firePassOffset, -passRate * dt, passRate * dt);
+    const curX = _local.x - this.fireHeading.y * this.firePassOffset;
+    const curZ = _local.z + this.fireHeading.x * this.firePassOffset;
+
+    // Brake for any car still occupying the fire engine's shifted corridor (e.g. cross-traffic).
     const look = 16 + this.fireSpeed * 1.8;
     const gap = traffic.aheadGap(
-      this.firePos.x,
-      this.firePos.z,
+      curX,
+      curZ,
       this.fireHeading.x,
       this.fireHeading.y,
-      FIRE_HALF[0] + 0.25,
+      FIRE_HALF[0] + 0.12,
       FIRE_HALF[2],
       look,
     );
@@ -533,20 +576,20 @@ export class WorldEvents {
         : makeStreetLeg(leg.edge, exitNode(leg), this.fireLane);
     }
 
-    this.poseLeg(this.fireLeg!, this.fireS, this.firePos, this.fireHeading);
+    this.poseLeg(this.fireLeg!, this.fireS, this.firePos, this.fireHeading, this.firePassOffset);
     this.fireVel.set(this.fireHeading.x * this.fireSpeed, 0, this.fireHeading.y * this.fireSpeed);
     this.fireBody.setNextKinematicTranslation(this.firePos);
     _quat.setFromAxisAngle(Y_AXIS, Math.atan2(-this.fireHeading.x, -this.fireHeading.y));
     this.fireBody.setNextKinematicRotation(_quat);
   }
 
-  private poseLeg(leg: Leg, s: number, pos: THREE.Vector3, heading: THREE.Vector2): void {
+  private poseLeg(leg: Leg, s: number, pos: THREE.Vector3, heading: THREE.Vector2, offset = 0): void {
     const { p0, p1, p2, length } = leg;
     const t = clamp(s / length, 0, 1);
     const u = 1 - t;
     _point.set(u * u * p0.x + 2 * u * t * p1.x + t * t * p2.x, u * u * p0.y + 2 * u * t * p1.y + t * t * p2.y);
     _tangent.set(u * (p1.x - p0.x) + t * (p2.x - p1.x), u * (p1.y - p0.y) + t * (p2.y - p1.y)).normalize();
-    pos.set(_point.x, 0, _point.y);
+    pos.set(_point.x - _tangent.y * offset, 0, _point.y + _tangent.x * offset);
     heading.copy(_tangent);
   }
 
