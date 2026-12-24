@@ -2,6 +2,15 @@ import * as THREE from "three";
 import type RAPIER from "@dimforge/rapier3d-compat";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { EDGES, NODES, clamp, makeRandom, type Edge, type Node } from "./layout";
+import {
+  STRETCHES,
+  exitAt,
+  roadAt,
+  roadWithin,
+  type Junction,
+  type RoadSpot,
+  type Stretch,
+} from "./roads";
 
 /**
  * Traffic: a fixed pool of cars kept in a ring around the player.
@@ -16,6 +25,15 @@ const COUNT = 44;
 const SPAWN_MIN = 110;
 const SPAWN_MAX = 260;
 const RECYCLE = 300;
+/** Out on the open roads you can see further, so cars come and go further off. */
+const OPEN_SPAWN_MIN = 190;
+const OPEN_SPAWN_MAX = 320;
+const OPEN_RECYCLE = 370;
+/** Most cars on the curved roads at once, and how far apart they are put down. */
+const OPEN_COUNT = 20;
+const OPEN_GAP = 32;
+/** Cars with nowhere to be wait here. */
+const PARKED = 1e4;
 const SIGNAL_CYCLE = 22;
 const GREEN = 9;
 const YELLOW = 1.8;
@@ -128,6 +146,17 @@ const MODELS: Record<"car" | "taxi" | "van" | "bus", ModelSpec> = {
 };
 type ModelName = keyof typeof MODELS;
 
+/** One stretch of curved road, driven one way. */
+interface Run {
+  stretch: Stretch;
+  way: 1 | -1;
+  /** Metres along the road where this leg starts and ends. */
+  from: number;
+  to: number;
+  /** Set when others go first at the far end. */
+  giveWay: boolean;
+}
+
 interface Leg {
   p0: THREE.Vector2;
   p1: THREE.Vector2;
@@ -135,7 +164,12 @@ interface Leg {
   length: number;
   /** Set on street legs: where it is headed, so it can obey the signal. */
   to: Node | null;
-  edge: Edge;
+  /** The old street it is on or turning into; null when that is a curved road. */
+  edge: Edge | null;
+  /** The curved road it is on. */
+  run?: Run;
+  /** On a turn, the curved road it is turning into. */
+  next?: Run;
 }
 
 interface Car {
@@ -155,6 +189,10 @@ interface Car {
   yieldOffset: number;
   position: THREE.Vector3;
   heading: THREE.Vector2;
+  /** Nose-up angle on a slope. */
+  pitch: number;
+  /** When to look for somewhere to be again, after finding nowhere. */
+  retry: number;
 }
 
 const _matrix = new THREE.Matrix4();
@@ -165,6 +203,9 @@ const _color = new THREE.Color();
 const _point = new THREE.Vector2();
 const _tangent = new THREE.Vector2();
 const Y_AXIS = new THREE.Vector3(0, 1, 0);
+const X_AXIS = new THREE.Vector3(1, 0, 0);
+const _pitch = new THREE.Quaternion();
+const _spot: RoadSpot = { x: 0, y: 0, z: 0, dx: 0, dz: 0 };
 const _local = new THREE.Vector3();
 
 export interface PlayerProbe {
@@ -198,11 +239,15 @@ export class Traffic {
   private readonly lampsEw: THREE.InstancedMesh;
   private clock = 0;
   private lastPhase = "";
+  /** Streets and stretches close enough to put a car on, and where that was worked out. */
+  private nearby: (Edge | Stretch)[] = [];
+  private readonly nearbyAt = new THREE.Vector2(1e9, 0);
 
   constructor(
     scene: THREE.Scene,
     private readonly rapier: typeof RAPIER,
     world: RAPIER.World,
+    private readonly groundAt: (x: number, z: number) => number,
   ) {
     const material = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
     const names = Object.keys(MODELS) as ModelName[];
@@ -248,6 +293,8 @@ export class Traffic {
           yieldOffset: 0,
           position: new THREE.Vector3(0, -50, 0),
           heading: new THREE.Vector2(0, -1),
+          pitch: 0,
+          retry: 0,
         });
         made++;
       }
@@ -292,13 +339,14 @@ export class Traffic {
 
   /** Places every car around the player; used at start and after a respawn. */
   populate(player: THREE.Vector3): void {
-    for (const car of this.cars) this.place(car, player, 45);
+    for (const car of this.cars) if (!this.place(car, player, 45)) this.park(car);
   }
 
   /** Moves traffic off a spot the player is about to be put down on. */
   clear(at: THREE.Vector3, radius: number): void {
     for (const car of this.cars) {
-      if (Math.hypot(car.position.x - at.x, car.position.z - at.z) < radius) this.place(car, at, 60);
+      const close = Math.hypot(car.position.x - at.x, car.position.z - at.z) < radius;
+      if (close && !this.place(car, at, 60)) this.park(car);
     }
   }
 
@@ -371,14 +419,14 @@ export class Traffic {
 
     for (const car of this.cars) {
       const distance = Math.hypot(car.position.x - player.position.x, car.position.z - player.position.z);
-      if (distance > RECYCLE || car.position.y < -8) {
-        this.place(car, player.position, SPAWN_MIN, extra);
+      if (distance > (car.leg?.edge ? RECYCLE : OPEN_RECYCLE) || car.position.y < -8) {
+        if (this.clock >= car.retry && !this.place(car, player.position, SPAWN_MIN, extra)) this.park(car);
         continue;
       }
       if (car.loose) {
         this.followBody(car);
         // A wreck tidies itself away once you have driven off.
-        if (distance > 130) this.place(car, player.position, SPAWN_MIN, extra);
+        if (distance > 130 && !this.place(car, player.position, SPAWN_MIN, extra)) this.park(car);
         continue;
       }
       if (distance < 22 && this.aboutToTouch(car, player)) {
@@ -394,16 +442,16 @@ export class Traffic {
     for (const car of this.cars) {
       const spec = MODELS[car.model];
       const mesh = this.meshes.get(car.model)!;
+      let ground = car.position.y;
       if (car.loose) {
         const r = car.body.rotation();
         _quaternion.set(r.x, r.y, r.z, r.w);
-      } else {
-        _quaternion.setFromAxisAngle(Y_AXIS, Math.atan2(-car.heading.x, -car.heading.y));
-      }
+        ground = this.groundAt(car.position.x, car.position.z);
+      } else this.face(car);
       mesh.setMatrixAt(car.slot, _matrix.compose(car.position, _quaternion, _one));
-      const lift = clamp(1 - car.position.y * 0.6, 0, 1);
-      _position.set(car.position.x, 0.02, car.position.z);
-      _quaternion.setFromAxisAngle(Y_AXIS, Math.atan2(-car.heading.x, -car.heading.y));
+      const lift = clamp(1 - (car.position.y - ground) * 0.6, 0, 1);
+      _position.set(car.position.x, ground + (ground === 0 ? 0.02 : 0.07), car.position.z);
+      this.face(car);
       _local.set(spec.half[0] * 2 * 1.55 * lift, 1, spec.half[2] * 2 * 1.25 * lift);
       this.shadows.setMatrixAt(i++, _matrix.compose(_position, _quaternion, _local));
     }
@@ -441,12 +489,16 @@ export class Traffic {
   private drive(car: Car, dt: number, player: PlayerProbe, distance: number, extra: TrafficObstacle | null): void {
     const spec = MODELS[car.model];
     let target = car.cruise;
-    if (!car.leg.to) target = Math.min(target, car.leg.length < 11 ? 5 : 7.5);
+    const { run } = car.leg;
+    if (run) {
+      if (run.stretch.road.kind === "highway") target *= 1.55;
+      target = Math.min(target, this.minding(car, run, spec.half[2], player, distance));
+    } else if (!car.leg.to) target = Math.min(target, car.leg.length < 11 ? 5 : 7.5);
 
     // Signals: stop at the line, but never brake for a yellow already reached.
     if (car.leg.to?.signal) {
       const remaining = car.leg.length - car.s - spec.half[2] - 5;
-      const phase = this.phase(car.leg.to, car.leg.edge.axis);
+      const phase = this.phase(car.leg.to, car.leg.edge!.axis);
       if (phase !== "green" && remaining > -1.5) {
         const stopping = (car.speed * car.speed) / (2 * 5);
         if (phase === "red" || remaining > stopping) target = Math.min(target, Math.sqrt(Math.max(0, 2 * 4 * remaining)));
@@ -530,7 +582,7 @@ export class Traffic {
         along < 68 &&
         unyieldedSide < extra.reach[0] + spec.half[0] + 3.6
       ) {
-        const room = Math.max(0, car.leg.edge.width / 2 - spec.half[0] - car.lane - 0.35);
+        const room = Math.max(0, car.leg.edge!.width / 2 - spec.half[0] - car.lane - 0.35);
         wantYield = Math.min(3.4, room);
         const remaining = car.leg.length - car.s - spec.half[2] - 5;
         target = Math.min(target, remaining < 8 ? 0 : 1.5);
@@ -549,8 +601,8 @@ export class Traffic {
         this.onHonk(distance);
       }
       // Gridlock behind a wreck clears itself out of sight.
-      if (car.waiting > 14 && distance > 70) {
-        this.place(car, player.position, SPAWN_MIN, extra);
+      if (car.waiting > 14 && distance > (car.leg.edge ? 70 : 150)) {
+        if (!this.place(car, player.position, SPAWN_MIN, extra)) this.park(car);
         return;
       }
     } else {
@@ -560,15 +612,102 @@ export class Traffic {
     car.s += car.speed * dt;
     if (car.s >= car.leg.length) {
       car.s -= car.leg.length;
-      car.leg = car.leg.to ? this.turn(car, car.leg.to) : this.street(car, car.leg.edge, this.exitNode(car));
+      car.leg = this.nextLeg(car);
     }
     this.pose(car);
     car.body.setNextKinematicTranslation(car.position);
-    _quaternion.setFromAxisAngle(Y_AXIS, Math.atan2(-car.heading.x, -car.heading.y));
+    this.face(car);
     car.body.setNextKinematicRotation(_quaternion);
   }
 
+  /** Its orientation on the ground, into `_quaternion`. */
+  private face(car: Car): void {
+    _quaternion.setFromAxisAngle(Y_AXIS, Math.atan2(-car.heading.x, -car.heading.y));
+    if (car.pitch !== 0 && !car.loose) _quaternion.multiply(_pitch.setFromAxisAngle(X_AXIS, car.pitch));
+  }
+
+  /** How fast it may go, for whoever goes first where its curved road ends. */
+  private minding(car: Car, run: Run, half: number, player: PlayerProbe, distance: number): number {
+    const remaining = car.leg.length - car.s - half;
+    if (remaining > 34 || remaining < -1.5) return Infinity;
+    const j = run.way > 0 ? run.stretch.b : run.stretch.a;
+    if (j.city?.signal) {
+      const phase = this.phase(j.city, Math.abs(car.heading.x) > Math.abs(car.heading.y) ? "x" : "z");
+      if (phase === "yellow" && remaining < (car.speed * car.speed) / 10) return Infinity;
+      // Green is shared with the traffic coming the other way, which was here first.
+      if (phase === "green" && this.isOpen(car, j, player, distance)) return Infinity;
+    } else if (!run.giveWay || this.isOpen(car, j, player, distance)) return Infinity;
+    return Math.sqrt(Math.max(0, 2 * 4 * remaining));
+  }
+
+  /** Nobody in the junction, and nobody bearing down on it. */
+  private isOpen(car: Car, j: Junction, player: PlayerProbe, distance: number): boolean {
+    const comes = (x: number, z: number, vx: number, vz: number): boolean => {
+      const dx = j.x - x;
+      const dz = j.z - z;
+      const away = Math.hypot(dx, dz);
+      if (away < 13) return true;
+      const closing = (vx * dx + vz * dz) / away;
+      return closing > 2 && away - 13 < closing * 3.2;
+    };
+    if (distance < 90 && comes(player.position.x, player.position.z, player.velocity.x, player.velocity.z)) return false;
+    for (const o of this.cars) {
+      if (o === car || Math.abs(o.position.x - j.x) > 90 || Math.abs(o.position.z - j.z) > 90) continue;
+      // Of two giving way to each other, whoever has waited longer goes.
+      const outside = Math.hypot(o.position.x - j.x, o.position.z - j.z) >= 13;
+      if (outside && o.leg.run?.giveWay && o.waiting < car.waiting) continue;
+      if (comes(o.position.x, o.position.z, o.heading.x * o.speed, o.heading.y * o.speed)) return false;
+    }
+    return true;
+  }
+
+  private nextLeg(car: Car): Leg {
+    const { to, run, next, edge } = car.leg;
+    if (to) return this.turn(car, to, exitAt(to));
+    if (run) {
+      const j = run.way > 0 ? run.stretch.b : run.stretch.a;
+      return this.turn(car, j.city, j);
+    }
+    if (next) return this.runLeg(next);
+    return this.street(car.lane, edge!, this.exitNode(car));
+  }
+
+  private runOn(stretch: Stretch, way: 1 | -1): Run {
+    const { road, s0, s1, a, b } = stretch;
+    const end = way > 0 ? b : a;
+    // The road that carries on through a junction has priority there.
+    const through = end.arms.filter((arm) => arm.road === road).length > 1;
+    return {
+      stretch,
+      way,
+      from: way > 0 ? s0 : s1,
+      to: way > 0 ? s1 : s0,
+      giveWay: end.city ? !end.city.signal : !through && end.arms.length > 2,
+    };
+  }
+
+  private runLeg(run: Run): Leg {
+    const p = new THREE.Vector2();
+    return { p0: p, p1: p, p2: p, length: Math.abs(run.to - run.from), to: null, edge: null, run };
+  }
+
+  /** A point in the lane of a curved road, with the direction of travel in `_tangent`. */
+  private runPoint(run: Run, s: number, lane: number): THREE.Vector2 {
+    roadAt(run.stretch.road, s, _spot);
+    _tangent.set(_spot.dx * run.way, _spot.dz * run.way);
+    return new THREE.Vector2(_spot.x - _tangent.y * lane, _spot.z + _tangent.x * lane);
+  }
+
   private pose(car: Car): void {
+    if (car.leg.run) {
+      const { run } = car.leg;
+      roadAt(run.stretch.road, run.from + run.way * car.s, _spot);
+      car.heading.set(_spot.dx * run.way, _spot.dz * run.way);
+      car.yieldOffset = 0;
+      car.position.set(_spot.x - car.heading.y * car.lane, 0, _spot.z + car.heading.x * car.lane);
+      this.settle(car);
+      return;
+    }
     const { p0, p1, p2, length } = car.leg;
     const t = clamp(car.s / length, 0, 1);
     const u = 1 - t;
@@ -577,19 +716,33 @@ export class Traffic {
     // Shift toward the right kerb when yielding to an emergency vehicle.
     car.position.set(_point.x - _tangent.y * car.yieldOffset, 0, _point.y + _tangent.x * car.yieldOffset);
     car.heading.copy(_tangent);
+    // The old streets are all level.
+    if (!car.leg.to && Math.max(Math.abs(car.position.x), Math.abs(car.position.z)) > 536) this.settle(car);
+    else car.pitch = 0;
+  }
+
+  /** Stands a car on the ground under its axles. */
+  private settle(car: Car): void {
+    const reach = MODELS[car.model].half[2] * 0.62;
+    const { x, z } = car.position;
+    const front = this.groundAt(x + car.heading.x * reach, z + car.heading.y * reach);
+    const rear = this.groundAt(x - car.heading.x * reach, z - car.heading.y * reach);
+    car.position.y = (front + rear) / 2;
+    car.pitch = Math.atan2(front - rear, reach * 2);
   }
 
   /** The node a just-finished turn leads away from. */
   private exitNode(car: Car): Node {
-    const { edge, p2 } = car.leg;
+    const { p2 } = car.leg;
+    const edge = car.leg.edge!;
     const da = Math.hypot(edge.a.x - p2.x, edge.a.z - p2.y);
     const db = Math.hypot(edge.b.x - p2.x, edge.b.z - p2.y);
     return da < db ? edge.a : edge.b;
   }
 
-  private laneFor(edge: Edge, preferred: number): number {
-    if (edge.width > 20) return preferred > 5 ? 8.8 : 3.2;
-    return edge.width / 4;
+  private laneFor(width: number, preferred: number): number {
+    if (width > 20) return preferred > 5 ? 8.8 : 3.2;
+    return width / 4;
   }
 
   /** Where the lane meets the junction box at `node`, travelling away from or into it. */
@@ -606,43 +759,60 @@ export class Traffic {
     );
   }
 
-  private street(car: Car, edge: Edge, from: Node): Leg {
+  private street(lane: number, edge: Edge, from: Node): Leg {
     const to = edge.a === from ? edge.b : edge.a;
-    const p0 = this.lanePoint(edge, from, car.lane, true);
-    const p2 = this.lanePoint(edge, to, car.lane, false);
+    const p0 = this.lanePoint(edge, from, lane, true);
+    const p2 = this.lanePoint(edge, to, lane, false);
     return { p0, p1: p0.clone().lerp(p2, 0.5), p2, length: p0.distanceTo(p2), to, edge };
   }
 
-  private turn(car: Car, node: Node): Leg {
+  /** Picks a way out of a junction, onto an old street or a curved road, and curves into it. */
+  private turn(car: Car, node: Node | null, junction: Junction | undefined): Leg {
+    const { run } = car.leg;
     const from = car.leg.edge;
-    const options = node.edges.filter((e) => e !== from && e.traffic);
-    const straight = options.find((e) => e.axis === from.axis);
-    const next =
-      options.length === 0
-        ? from
-        : straight && this.random() < 0.6
-          ? straight
-          : options[Math.floor(this.random() * options.length)];
-    const p0 = car.leg.p2.clone();
+    const p0 = run ? this.runPoint(run, run.to, car.lane) : car.leg.p2.clone();
+    const d0 = car.heading.clone();
     if (car.lane !== 3.2 && car.lane !== 8.8) car.lane = this.random() < 0.5 ? 3.2 : 8.8;
-    car.lane = this.laneFor(next, car.lane);
-    const p2 = this.lanePoint(next, node, car.lane, true);
+
+    const streets = (node?.edges ?? []).filter((e) => e !== from && e.traffic);
+    const runs = (junction?.arms ?? [])
+      .filter((arm) => arm !== run?.stretch)
+      .map((arm) => this.runOn(arm, arm.a === junction ? 1 : -1));
+    const straight = from ? streets.find((e) => e.axis === from.axis) : runs.find((r) => r.stretch.road === run?.stretch.road);
+    const options: (Edge | Run)[] = [...streets, ...runs];
+    let next: Edge | Run | null = from;
+    if (straight && this.random() < 0.6) next = straight;
+    else if (options.length > 0) next = options[Math.floor(this.random() * options.length)];
+    // Nowhere else to go: back the way it came.
+    next ??= this.runOn(run!.stretch, run!.way > 0 ? -1 : 1);
+
+    if ("stretch" in next) {
+      if (run && next.stretch.road === run.stretch.road && next.way === run.way) {
+        // Straight on along the same road: carry on through the junction.
+        return this.runLeg({ ...next, from: run.to });
+      }
+      car.lane = this.laneFor(next.stretch.road.half * 2, car.lane);
+      const p2 = this.runPoint(next, next.from, car.lane);
+      const p1 = corner(p0, d0, p2, _tangent);
+      return { p0, p1, p2, length: along(p0, p1, p2), to: null, edge: null, next };
+    }
+    car.lane = this.laneFor(next.width, car.lane);
+    const p2 = this.lanePoint(next, node!, car.lane, true);
     // Corner control point: where the two lanes would intersect.
-    const p1 =
-      next.axis === from.axis
-        ? p0.clone().lerp(p2, 0.5)
-        : from.axis === "x"
-          ? new THREE.Vector2(p2.x, p0.y)
-          : new THREE.Vector2(p0.x, p2.y);
-    const length = (p0.distanceTo(p1) + p1.distanceTo(p2) + p0.distanceTo(p2)) / 2;
-    return { p0, p1, p2, length: Math.max(length, 0.5), to: null, edge: next };
+    let p1: THREE.Vector2;
+    if (!from) {
+      const other = next.a === node ? next.b : next.a;
+      p1 = corner(p0, d0, p2, _tangent.set(Math.sign(other.x - node!.x), Math.sign(other.z - node!.z)));
+    } else if (next.axis === from.axis) p1 = p0.clone().lerp(p2, 0.5);
+    else p1 = from.axis === "x" ? new THREE.Vector2(p2.x, p0.y) : new THREE.Vector2(p0.x, p2.y);
+    return { p0, p1, p2, length: along(p0, p1, p2), to: null, edge: next };
   }
 
   // --- Contact --------------------------------------------------------------
 
   /** Footprint test with enough margin to switch before the solver sees contact. */
   private aboutToTouch(car: Car, player: PlayerProbe): boolean {
-    if (Math.abs(player.position.y - 0.8) > 2.4) return false;
+    if (Math.abs(player.position.y - car.position.y - 0.8) > 2.4) return false;
     const spec = MODELS[car.model];
     const relative = Math.hypot(
       player.velocity.x - car.heading.x * car.speed,
@@ -684,42 +854,111 @@ export class Traffic {
 
   // --- Pool -----------------------------------------------------------------
 
-  private place(car: Car, player: THREE.Vector3, min: number, extra: TrafficObstacle | null = null): void {
+  /** Out of the world until there is room for it somewhere. */
+  private park(car: Car): void {
+    this.fix(car);
+    car.position.set(PARKED, 0, 0);
+    car.speed = 0;
+    car.pitch = 0;
+    car.retry = this.clock + 0.4 + (car.slot % 7) * 0.05;
+    car.body.setTranslation(car.position, true);
+  }
+
+  /** Back on rails after having been knocked loose. */
+  private fix(car: Car): void {
+    if (!car.loose) return;
+    car.loose = false;
+    car.body.setLinvel({ x: 0, y: 0, z: 0 }, false);
+    car.body.setAngvel({ x: 0, y: 0, z: 0 }, false);
+    car.body.setBodyType(this.rapier.RigidBodyType.KinematicPositionBased, false);
+  }
+
+  private lookAround(player: THREE.Vector3): void {
+    if (Math.hypot(this.nearbyAt.x - player.x, this.nearbyAt.y - player.z) < 40) return;
+    this.nearbyAt.set(player.x, player.z);
+    this.nearby = EDGES.filter((e) => {
+      if (!e.traffic) return false;
+      const dx = player.x - clamp(player.x, e.a.x, e.b.x);
+      const dz = player.z - clamp(player.z, e.a.z, e.b.z);
+      return Math.hypot(dx, dz) < SPAWN_MAX + 40;
+    });
+    for (const stretch of STRETCHES) {
+      if (!roadWithin(stretch.road, stretch.s0, stretch.s1, player.x, player.z, OPEN_SPAWN_MAX + 40)) continue;
+      // Long roads get more tickets in the draw.
+      for (let n = Math.ceil((stretch.s1 - stretch.s0) / 90); n > 0; n--) this.nearby.push(stretch);
+    }
+  }
+
+  /** Puts a car on a road near the player; false when there is no room on any. */
+  private place(car: Car, player: THREE.Vector3, min: number, extra: TrafficObstacle | null = null): boolean {
     const spec = MODELS[car.model];
+    this.lookAround(player);
+    if (this.nearby.length === 0) return false;
+    const full = this.cars.filter((o) => o !== car && o.leg && !o.leg.edge && o.position.x !== PARKED).length >= OPEN_COUNT;
     for (let attempt = 0; attempt < 40; attempt++) {
-      const edge = EDGES[Math.floor(this.random() * EDGES.length)];
-      if (!edge.traffic) continue;
-      const from = this.random() < 0.5 ? edge.a : edge.b;
-      car.lane = this.laneFor(edge, this.random() < 0.5 ? 3.2 : 8.8);
-      const leg = this.street(car, edge, from);
-      const s = leg.length * (0.1 + this.random() * 0.7);
-      const x = leg.p0.x + ((leg.p2.x - leg.p0.x) * s) / leg.length;
-      const z = leg.p0.y + ((leg.p2.y - leg.p0.y) * s) / leg.length;
+      const pick = this.nearby[Math.floor(this.random() * this.nearby.length)];
+      const forth = this.random() < 0.5;
+      const preferred = this.random() < 0.5 ? 3.2 : 8.8;
+      const open = "road" in pick;
+      if (open && full) continue;
+      let leg: Leg;
+      let s: number;
+      let lane: number;
+      if (open) {
+        const run = this.runOn(pick, forth ? 1 : -1);
+        lane = this.laneFor(pick.road.half * 2, preferred);
+        leg = this.runLeg(run);
+        s = leg.length * (0.05 + this.random() * 0.8);
+        _point.copy(this.runPoint(run, run.from + run.way * s, lane));
+      } else {
+        lane = this.laneFor(pick.width, preferred);
+        leg = this.street(lane, pick, forth ? pick.a : pick.b);
+        s = leg.length * (0.1 + this.random() * 0.7);
+        _point.copy(leg.p0).lerp(leg.p2, s / leg.length);
+      }
+      const { x, y: z } = _point;
       const distance = Math.hypot(x - player.x, z - player.z);
-      if (distance < min || distance > SPAWN_MAX) continue;
-      if (this.cars.some((o) => o !== car && Math.hypot(o.position.x - x, o.position.z - z) < 14)) continue;
+      const least = open && min === SPAWN_MIN ? OPEN_SPAWN_MIN : min;
+      if (distance < least || distance > (open ? OPEN_SPAWN_MAX : SPAWN_MAX)) continue;
+      const room = open ? OPEN_GAP : 14;
+      if (this.cars.some((o) => o !== car && Math.hypot(o.position.x - x, o.position.z - z) < room)) continue;
       if (extra && Math.hypot(extra.position.x - x, extra.position.z - z) < extra.reach[1] + 16) continue;
 
+      car.lane = lane;
       car.leg = leg;
       car.s = s;
       car.cruise = spec.speed * (0.85 + this.random() * 0.35);
       car.speed = car.cruise;
       car.waiting = 0;
       car.yieldOffset = 0;
-      if (car.loose) {
-        car.loose = false;
-        car.body.setLinvel({ x: 0, y: 0, z: 0 }, false);
-        car.body.setAngvel({ x: 0, y: 0, z: 0 }, false);
-        car.body.setBodyType(this.rapier.RigidBodyType.KinematicPositionBased, false);
-      }
+      this.fix(car);
       this.pose(car);
       car.body.setTranslation(car.position, true);
-      _quaternion.setFromAxisAngle(Y_AXIS, Math.atan2(-car.heading.x, -car.heading.y));
+      this.face(car);
       car.body.setRotation(_quaternion, true);
-      return;
+      return true;
     }
-    // Nowhere suitable this time; try again next step.
+    return false;
   }
+}
+
+/** Where a car leaving `p0` along `d0` meets the line it should join at `p2`. */
+function corner(p0: THREE.Vector2, d0: THREE.Vector2, p2: THREE.Vector2, d2: THREE.Vector2): THREE.Vector2 {
+  const cross = d0.x * d2.y - d0.y * d2.x;
+  const dx = p2.x - p0.x;
+  const dz = p2.y - p0.y;
+  if (Math.abs(cross) > 0.15) {
+    const ahead = (dx * d2.y - dz * d2.x) / cross;
+    const behind = (dx * d0.y - dz * d0.x) / cross;
+    if (ahead > 0 && behind < 0) return new THREE.Vector2(p0.x + d0.x * ahead, p0.y + d0.y * ahead);
+  }
+  // Nearly straight, or the lines meet behind one of them: head for the middle.
+  return p0.clone().lerp(p2, 0.5);
+}
+
+/** Close enough to the length of the curve through a corner. */
+function along(p0: THREE.Vector2, p1: THREE.Vector2, p2: THREE.Vector2): number {
+  return Math.max((p0.distanceTo(p1) + p1.distanceTo(p2) + p0.distanceTo(p2)) / 2, 0.5);
 }
 
 function blobTexture(): THREE.Texture {

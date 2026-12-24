@@ -34,12 +34,14 @@ pnpm dev          # http://localhost:5180
 
 ## The city
 
-About 1.1 km across, split by a river. Defined in `src/city/layout.ts`; everything else is generated from it with a fixed seed, so it is the same city every time.
+The city is about 1.1 km across, split by a river, with a coast to the west and south. The streets are defined in `src/city/layout.ts` and the curved roads outside them in `src/city/roads.ts`; everything else is generated from those with fixed seeds, so it is the same place every time.
 
 - **Downtown, Old Town, Eastside, Riverside:** street grid. Every block has an alley through it.
 - **Harbour:** an open yard with container lanes, ramps and a loop.
 - **Hill Park:** a drivable hill with a dirt road to the lookout.
 - **River:** four fixed bridges, a drawbridge that is a jump when raised, and Long Drop, which has ramps instead of a bridge.
+
+- **The coast:** a 2.6 km highway runs from the north-west beaches, over the river mouth and along the south shore to the farmland in the east. Lanes with houses join it to the city, and a dirt track leads out to the lighthouse.
 
 ## Cars
 
@@ -67,6 +69,7 @@ Defined in `src/races.ts`. Two are any-order checkpoint races and two are fixed 
 - `vehicle.ts`: raycast car (suspension, tyres, gearbox) that can become any car in `cars.ts`. `tuning.ts` holds the default handling and the `F1` sliders.
 - `hidden-cars.ts`: where the cars are hidden (spoilers), and which ones you have.
 - `city/city.ts`: builds the city. `geometry.ts` has the façade shader and the baked shadows.
+- `city/roads.ts`: the shoreline, the lie of the land and the curved roads, as plain data. `land.ts` fits the ground to the roads; `country.ts` adds road surfaces, the bridge, houses, trees and the lighthouse.
 - `city/traffic.ts`: cars follow lanes as kinematic bodies and become dynamic just before you touch one.
 - `city/props.ts`: breakable street furniture. Bodies sleep until hit and restore themselves when you are far away.
 - `city/pedestrians.ts`: they always dive clear; you cannot hit anyone.

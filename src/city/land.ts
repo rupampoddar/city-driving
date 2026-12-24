@@ -1,0 +1,342 @@
+import * as THREE from "three";
+import type RAPIER from "@dimforge/rapier3d-compat";
+import { CITY_HALF, KERB_HEIGHT, RIVER, clamp } from "./layout";
+import {
+  LAND_EAST,
+  LAND_NORTH,
+  PLOTS,
+  ROADS,
+  bareHeight,
+  outsideCity,
+  roadAt,
+  rolls,
+  shoreDistance,
+  smooth,
+  type Road,
+  type RoadSpot,
+} from "./roads";
+import { receiveBakedShadow } from "./geometry";
+
+/**
+ * The ground outside the old square: one grid of heights that is drawn, driven on
+ * and looked up, so the three can never disagree.
+ *
+ * Near a road the grid takes the road's own height, flat from side to side, and
+ * eases back to the lie of the land over the next few metres.
+ */
+
+/** The square is exactly this many cells across, so the grid lands on its edges. */
+const CELLS_ACROSS = 160;
+export const CELL = (CITY_HALF * 2) / CELLS_ACROSS;
+/** Grid corner, in cells from the middle of the square's north-west corner. */
+const I0 = -47;
+const J0 = 0;
+const COLS = Math.round((LAND_EAST + CITY_HALF) / CELL) - I0 + 1;
+const ROWS = 233;
+/** Cells along one side of a drawn piece; pieces out of view are skipped. */
+const PIECE = 40;
+/** How far past its edge a road presses the ground flat, and then lets go. */
+const FLAT = CELL * 1.25;
+const EASE = 17;
+
+const GRASS = new THREE.Color(0x6f9a45);
+const GRASS_DRY = new THREE.Color(0x98a857);
+const SAND = new THREE.Color(0xdcc796);
+const SAND_WET = new THREE.Color(0xa38f66);
+const VERGE = new THREE.Color(0x9c9468);
+const DIRT = new THREE.Color(0xb08a5a);
+const FIELDS = [0xc9b25a, 0x7fa24a, 0x8d6f49, 0xa9b852, 0x5f8f45].map((c) => new THREE.Color(c));
+
+const xAt = (c: number) => -CITY_HALF + (c + I0) * CELL;
+const zAt = (r: number) => LAND_NORTH + (r + J0) * CELL;
+
+const spot: RoadSpot = { x: 0, y: 0, z: 0, dx: 0, dz: 0 };
+
+/** Keeps the part of a convex shape where `inside` is not negative. */
+function clip(shape: number[][], inside: (p: number[]) => number): number[][] {
+  const out: number[][] = [];
+  for (let i = 0; i < shape.length; i++) {
+    const a = shape[i];
+    const b = shape[(i + 1) % shape.length];
+    const [ia, ib] = [inside(a), inside(b)];
+    if (ia >= 0) out.push(a);
+    if (ia >= 0 !== ib >= 0) {
+      const t = ia / (ia - ib);
+      out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+    }
+  }
+  return out;
+}
+
+export class Land {
+  private readonly heights = new Float32Array(COLS * ROWS);
+  private readonly shore = new Float32Array(COLS * ROWS);
+  /** Distance past the edge of the nearest road, and which kind it is. */
+  private readonly past = new Float32Array(COLS * ROWS).fill(1e6);
+  private readonly dirt = new Uint8Array(COLS * ROWS);
+
+  constructor() {
+    for (let r = 0; r < ROWS; r++) {
+      for (let c = 0; c < COLS; c++) {
+        const i = r * COLS + c;
+        const x = xAt(c);
+        const z = zAt(r);
+        if (this.insideSquare(c, r)) {
+          this.heights[i] = 0;
+          this.shore[i] = 1e3;
+          continue;
+        }
+        this.shore[i] = shoreDistance(x, z);
+        this.heights[i] = bareHeight(x, z, this.shore[i]);
+      }
+    }
+    for (const plot of PLOTS) this.level(plot);
+    // Small roads first: where two meet, the bigger one has the last word.
+    const order = { dirt: 0, street: 1, highway: 2 };
+    for (const road of [...ROADS].sort((a, b) => order[a.kind] - order[b.kind])) this.press(road);
+  }
+
+  private insideSquare(c: number, r: number): boolean {
+    const i = c + I0;
+    const j = r + J0;
+    return i > 0 && i < CELLS_ACROSS && j < CELLS_ACROSS;
+  }
+
+  private level(plot: (typeof PLOTS)[number]): void {
+    for (let r = 0; r < ROWS; r++) {
+      for (let c = 0; c < COLS; c++) {
+        if (this.insideSquare(c, r)) continue;
+        const d = Math.hypot(Math.max(0, Math.abs(xAt(c) - plot.x) - plot.hw), Math.max(0, Math.abs(zAt(r) - plot.z) - plot.hd));
+        if (d > FLAT + EASE) continue;
+        const i = r * COLS + c;
+        this.heights[i] += (plot.y - this.heights[i]) * (1 - smooth((d - FLAT) / EASE));
+      }
+    }
+  }
+
+  /** Fits the ground to a road. */
+  private press(road: Road): void {
+    const near = new Map<number, { d: number; y: number; w: number }>();
+    const reach = road.half + FLAT + EASE;
+    const span = Math.ceil(reach / CELL);
+    for (let k = 0; k < road.count; k++) {
+      const s = k * road.step;
+      // Let go of the ground where a bridge takes over.
+      let hold = 1;
+      if (road.bridge) {
+        const [b0, b1] = road.bridge;
+        hold = 1 - smooth(Math.min(s - b0 + 8, b1 + 8 - s) / 8);
+      }
+      const c0 = Math.round((road.x[k] + CITY_HALF) / CELL) - I0;
+      const r0 = Math.round((road.z[k] - LAND_NORTH) / CELL) - J0;
+      for (let r = Math.max(0, r0 - span); r <= Math.min(ROWS - 1, r0 + span); r++) {
+        for (let c = Math.max(0, c0 - span); c <= Math.min(COLS - 1, c0 + span); c++) {
+          if (this.insideSquare(c, r)) continue;
+          const d = Math.hypot(xAt(c) - road.x[k], zAt(r) - road.z[k]);
+          if (d > reach) continue;
+          const i = r * COLS + c;
+          const known = near.get(i);
+          if (!known || d < known.d) near.set(i, { d, y: road.y[k], w: hold });
+        }
+      }
+    }
+    for (const [i, { d, y, w }] of near) {
+      const weight = w * (1 - smooth((d - road.half - FLAT) / EASE));
+      this.heights[i] += (y - this.heights[i]) * weight;
+      if (w > 0.5 && d - road.half < this.past[i]) {
+        this.past[i] = d - road.half;
+        this.dirt[i] = road.kind === "dirt" ? 1 : 0;
+      }
+    }
+  }
+
+  /** Whether this is land you can get to; north of the river in the east is for later. */
+  contains(x: number, z: number): boolean {
+    if (x > CITY_HALF && z < RIVER.z0) return false;
+    return outsideCity(x, z) > 0 && x > xAt(0) && x < LAND_EAST && z > LAND_NORTH && z < zAt(ROWS - 1);
+  }
+
+  /** Exactly the surface that is drawn and driven on. */
+  heightAt(x: number, z: number): number {
+    const u = clamp((x + CITY_HALF) / CELL - I0, 0, COLS - 1.001);
+    const v = clamp((z - LAND_NORTH) / CELL - J0, 0, ROWS - 1.001);
+    const c = Math.floor(u);
+    const r = Math.floor(v);
+    const fu = u - c;
+    const fv = v - r;
+    const i = r * COLS + c;
+    const [a, b, d, e] = [this.heights[i], this.heights[i + 1], this.heights[i + COLS], this.heights[i + COLS + 1]];
+    // Two triangles, split from the north-east corner to the south-west one.
+    if (fu + fv < 1) return a + (b - a) * fu + (d - a) * fv;
+    return e + (d - e) * (1 - fu) + (b - e) * (1 - fv);
+  }
+
+  /**
+   * Cuts a flat shape along the ground's own triangles and hands back the pieces
+   * lying on it, so what is laid on the ground never dips below it.
+   */
+  drape(shape: readonly (readonly [number, number])[], put: (piece: number[][]) => void): void {
+    const us = shape.map(([x]) => (x + CITY_HALF) / CELL - I0);
+    const vs = shape.map(([, z]) => (z - LAND_NORTH) / CELL - J0);
+    const flat = us.map((u, i) => [u, vs[i]]);
+    for (let r = Math.max(0, Math.floor(Math.min(...vs))); r < Math.min(ROWS - 1, Math.max(...vs)); r++) {
+      for (let c = Math.max(0, Math.floor(Math.min(...us))); c < Math.min(COLS - 1, Math.max(...us)); c++) {
+        for (const upper of [true, false]) {
+          let piece = flat;
+          if (upper) {
+            piece = clip(piece, ([u]) => u - c);
+            piece = clip(piece, ([, v]) => v - r);
+            piece = clip(piece, ([u, v]) => c + r + 1 - u - v);
+          } else {
+            piece = clip(piece, ([u]) => c + 1 - u);
+            piece = clip(piece, ([, v]) => r + 1 - v);
+            piece = clip(piece, ([u, v]) => u + v - c - r - 1);
+          }
+          if (piece.length < 3) continue;
+          put(piece.map(([u, v]) => {
+            const x = xAt(u);
+            const z = zAt(v);
+            return [x, this.heightAt(x, z), z];
+          }));
+        }
+      }
+    }
+  }
+
+  private tint(i: number, x: number, z: number, y: number, out: THREE.Color): void {
+    const patch = 0.5 + 0.5 * Math.sin(x * 0.083) * Math.sin(z * 0.071 + 2);
+    out.copy(GRASS).lerp(GRASS_DRY, clamp(0.15 + patch * 0.5 + rolls(x, z) * 0.25, 0, 1));
+    const shore = this.shore[i];
+    if (x > CITY_HALF + 60 && shore > 70) {
+      // Farmland, in strips that lean with the lie of the land.
+      const u = Math.floor((x + z * 0.18) / 88);
+      const v = Math.floor((z - x * 0.12) / 63);
+      const pick = Math.abs((u * 73 + v * 151) % 7);
+      if (pick < FIELDS.length) out.lerp(FIELDS[pick], 0.72);
+    }
+    const past = this.past[i];
+    if (this.dirt[i]) out.lerp(DIRT, 1 - smooth((past + 2.5) / 5));
+    else out.lerp(VERGE, 0.75 * (1 - smooth((past - 3) / 9)));
+    out.lerp(SAND, 1 - smooth((shore - 24 - patch * 12) / 14));
+    if (y < RIVER.waterY + 1) out.lerp(SAND_WET, smooth((RIVER.waterY + 1 - y) / 0.9));
+  }
+
+  /** Draws the ground, and lays the same triangles down for the physics. */
+  build(scene: THREE.Scene, rapier: typeof RAPIER, world: RAPIER.World, shade: THREE.Texture, shadeHalf: number): void {
+    const material = new THREE.MeshLambertMaterial({ vertexColors: true });
+    receiveBakedShadow(material, shade, shadeHalf);
+    const color = new THREE.Color();
+    for (let r0 = 0; r0 < ROWS - 1; r0 += PIECE) {
+      for (let c0 = 0; c0 < COLS - 1; c0 += PIECE) {
+        const r1 = Math.min(ROWS - 1, r0 + PIECE);
+        const c1 = Math.min(COLS - 1, c0 + PIECE);
+        const indices: number[] = [];
+        const used = new Map<number, number>();
+        const positions: number[] = [];
+        const normals: number[] = [];
+        const colors: number[] = [];
+        const vertex = (c: number, r: number): number => {
+          const i = r * COLS + c;
+          let n = used.get(i);
+          if (n !== undefined) return n;
+          used.set(i, (n = used.size));
+          const x = xAt(c);
+          const z = zAt(r);
+          const y = this.heights[i];
+          positions.push(x, y, z);
+          const h = (cc: number, rr: number) => {
+            const [k, m] = [clamp(cc, 0, COLS - 1), clamp(rr, 0, ROWS - 1)];
+            return this.insideSquare(k, m) ? KERB_HEIGHT : this.heights[m * COLS + k];
+          };
+          const nx = (h(c - 1, r) - h(c + 1, r)) / (2 * CELL);
+          const nz = (h(c, r - 1) - h(c, r + 1)) / (2 * CELL);
+          const l = Math.hypot(nx, 1, nz);
+          normals.push(nx / l, 1 / l, nz / l);
+          this.tint(i, x, z, y, color);
+          colors.push(color.r, color.g, color.b);
+          return n;
+        };
+        for (let r = r0; r < r1; r++) {
+          for (let c = c0; c < c1; c++) {
+            if (!this.hasCell(c, r)) continue;
+            const [a, b, d, e] = [vertex(c, r), vertex(c + 1, r), vertex(c, r + 1), vertex(c + 1, r + 1)];
+            indices.push(a, d, b, b, d, e);
+          }
+        }
+        if (indices.length === 0) continue;
+        const geometry = new THREE.BufferGeometry();
+        geometry.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+        geometry.setAttribute("normal", new THREE.Float32BufferAttribute(normals, 3));
+        geometry.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
+        geometry.setIndex(indices);
+        scene.add(new THREE.Mesh(geometry, material));
+        world.createCollider(
+          rapier.ColliderDesc.trimesh(
+            new Float32Array(positions),
+            new Uint32Array(indices),
+            rapier.TriMeshFlags.FIX_INTERNAL_EDGES,
+          ).setFriction(1),
+        );
+      }
+    }
+  }
+
+  /** Cells under the square, north of the river in the east, or deep under water don't exist. */
+  private hasCell(c: number, r: number): boolean {
+    const i = c + I0;
+    const j = r + J0;
+    if (i >= 0 && i < CELLS_ACROSS && j < CELLS_ACROSS) return false;
+    if (i >= CELLS_ACROSS && zAt(r) < RIVER.z0 + 18) return false;
+    const at = r * COLS + c;
+    return Math.max(this.shore[at], this.shore[at + 1], this.shore[at + COLS], this.shore[at + COLS + 1]) > -46;
+  }
+}
+
+/** Land you can see but never reach: hills behind the walls, in big coarse pieces. */
+export function buildFarLand(scene: THREE.Scene): void {
+  const material = new THREE.MeshLambertMaterial({ vertexColors: true });
+  const cell = 65;
+  const color = new THREE.Color();
+  const wood = new THREE.Color(0x4f7a42);
+  for (const [x0, z0, x1, z1] of [[-1180, -2300, 2300, LAND_NORTH], [LAND_EAST, LAND_NORTH, 2300, 1550], [CITY_HALF, LAND_NORTH, LAND_EAST, RIVER.z0]]) {
+    const cols = Math.ceil((x1 - x0) / cell) + 1;
+    const rows = Math.ceil((z1 - z0) / cell) + 1;
+    const positions: number[] = [];
+    const colors: number[] = [];
+    const indices: number[] = [];
+    const wet: boolean[] = [];
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const x = x0 + ((x1 - x0) * c) / (cols - 1);
+        const z = z0 + ((z1 - z0) * r) / (rows - 1);
+        const shore = shoreDistance(x, z);
+        const y = bareHeight(x, z, shore);
+        // A touch lower, so it never shows through the ground it runs up to.
+        positions.push(x, y - 0.25, z);
+        wet.push(shore < -90);
+        color.copy(GRASS).lerp(GRASS_DRY, 0.35 + 0.3 * rolls(x, z)).lerp(wood, smooth((y - 9 + 6 * rolls(z, x)) / 16) * 0.85);
+        color.lerp(SAND, 1 - smooth((shore - 20) / 30));
+        colors.push(color.r, color.g, color.b);
+      }
+    }
+    for (let r = 0; r < rows - 1; r++) {
+      for (let c = 0; c < cols - 1; c++) {
+        const a = r * cols + c;
+        if (wet[a] && wet[a + 1] && wet[a + cols] && wet[a + cols + 1]) continue;
+        indices.push(a, a + cols, a + 1, a + 1, a + cols, a + cols + 1);
+      }
+    }
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+    geometry.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
+    geometry.setIndex(indices);
+    geometry.computeVertexNormals();
+    scene.add(new THREE.Mesh(geometry, material));
+  }
+}
+
+/** A point beside the road: `across` metres to its right, `s` metres along. */
+export function beside(road: Road, s: number, across: number): { x: number; z: number; y: number } {
+  roadAt(road, s, spot);
+  return { x: spot.x - spot.dz * across, z: spot.z + spot.dx * across, y: spot.y };
+}

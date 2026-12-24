@@ -56,6 +56,8 @@ export interface WheelState {
   /** World position of the wheel centre, for rendering. */
   readonly center: THREE.Vector3;
   readonly contactPoint: THREE.Vector3;
+  /** How fast the ground under it is moving. */
+  readonly groundVel: THREE.Vector3;
   readonly normal: THREE.Vector3;
   contact: boolean;
   compression: number;
@@ -206,6 +208,7 @@ export class Vehicle {
         local: new THREE.Vector3(sideSign * halfTrack, attachY, isFront ? -halfWheelbase : halfWheelbase),
         center: new THREE.Vector3(),
         contactPoint: new THREE.Vector3(),
+        groundVel: new THREE.Vector3(),
         normal: new THREE.Vector3(0, 1, 0),
         contact: false,
         compression: 0,
@@ -429,6 +432,12 @@ export class Vehicle {
       wheel.center.copy(_attach).addScaledVector(_down, wheel.droop);
       wheel.contactPoint.copy(_attach).addScaledVector(_down, distance);
       wheel.normal.set(hit.normal.x, hit.normal.y, hit.normal.z);
+      // Tyres grip whatever they stand on, and that may itself be moving.
+      const base = hit.collider.parent();
+      if (base?.isKinematic()) {
+        const v = base.linvel();
+        wheel.groundVel.set(v.x, v.y, v.z);
+      } else wheel.groundVel.set(0, 0, 0);
 
       // Contact-patch velocity: v + ω × r
       _arm.copy(wheel.contactPoint).sub(_com);
@@ -460,7 +469,7 @@ export class Vehicle {
       if (!wheel.contact) continue;
 
       _arm.copy(wheel.contactPoint).sub(_com);
-      _pointVel.copy(_angvel).cross(_arm).add(_linvel);
+      _pointVel.copy(_angvel).cross(_arm).add(_linvel).sub(wheel.groundVel);
 
       // Tyre frame, projected onto the contact plane.
       _tyreFwd.set(Math.sin(wheel.steer), 0, -Math.cos(wheel.steer)).applyQuaternion(_quat);
