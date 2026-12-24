@@ -181,6 +181,8 @@ export interface TrafficObstacle {
   readonly heading: THREE.Vector2;
   readonly reach: readonly [number, number];
   readonly early: boolean;
+  /** True for a stationary kerb-lane roadworks zone so outer-lane traffic merges left around it. */
+  readonly roadblock?: boolean;
 }
 
 export class Traffic {
@@ -480,8 +482,8 @@ export class Traffic {
       const cross = Math.abs(car.heading.x * extra.heading.y - car.heading.y * extra.heading.x);
       const projW = extra.reach[0] * dot + extra.reach[1] * cross;
       const projL = extra.reach[1] * dot + extra.reach[0] * cross;
+      const free = eahead - spec.half[2] - projL - 0.8;
       if (eahead > -projL && eahead <= look + spec.half[2] + projL + 2 && eside <= spec.half[0] + projW + 0.8) {
-        const free = eahead - spec.half[2] - projL - 0.8;
         if (free < gap) gap = free;
       }
       // Hold at the stop line when a screaming emergency vehicle is crossing the upcoming junction.
@@ -495,9 +497,25 @@ export class Traffic {
     }
     if (gap < Infinity) target = Math.min(target, Math.sqrt(Math.max(0, 2 * 5 * (gap - 2.2))));
 
-    // Pull over to the right kerb when an emergency vehicle approaches from behind.
+    // Pull over to the right kerb for an emergency vehicle, or merge left around kerb-lane roadworks.
     let wantYield = 0;
-    if (extra?.early && car.leg.to) {
+    if (extra?.roadblock && car.leg.to && car.lane > 5) {
+      const ex = extra.heading.x;
+      const ez = extra.heading.y;
+      const dx = extra.position.x - car.position.x;
+      const dz = extra.position.z - car.position.z;
+      const ahead = dx * car.heading.x + dz * car.heading.y;
+      const sameWay = ex * car.heading.x + ez * car.heading.y > 0.5;
+      if (sameWay && ahead > -(extra.reach[1] + spec.half[2] + 6) && ahead < 62) {
+        // Check lateral distance from the car's nominal outer lane so it stays merged while passing.
+        const nomX = car.position.x + car.heading.y * car.yieldOffset;
+        const nomZ = car.position.z - car.heading.x * car.yieldOffset;
+        const nomSide = Math.abs((extra.position.x - nomX) * -car.heading.y + (extra.position.z - nomZ) * car.heading.x);
+        if (nomSide < extra.reach[0] + spec.half[0] + 1.4) {
+          wantYield = -(car.lane - 3.2); // smoothly merge from outer lane (8.8) into inner lane (3.2)
+        }
+      }
+    } else if (extra?.early && car.leg.to) {
       const ex = extra.heading.x;
       const ez = extra.heading.y;
       const dx = car.position.x - extra.position.x;
@@ -518,7 +536,8 @@ export class Traffic {
         target = Math.min(target, remaining < 8 ? 0 : 1.5);
       }
     }
-    car.yieldOffset += clamp(wantYield - car.yieldOffset, -1.8 * dt, 4.2 * dt);
+    const yieldRate = Math.abs(wantYield) > Math.abs(car.yieldOffset) ? 4.4 : 2.2;
+    car.yieldOffset += clamp(wantYield - car.yieldOffset, -yieldRate * dt, yieldRate * dt);
 
     const rate = target < car.speed ? 9 : 3.4;
     car.speed += clamp(target - car.speed, -rate * dt, rate * dt);

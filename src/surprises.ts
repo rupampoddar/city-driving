@@ -3,7 +3,8 @@ import type RAPIER from "@dimforge/rapier3d-compat";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type { CarId, CarSpec } from "./cars";
 import { Batch } from "./city/geometry";
-import { HARBOUR, PARK, RIVER } from "./city/layout";
+import { LOOKOUT } from "./city/hill";
+import { HARBOUR, KERB_HEIGHT, PARK, RIVER } from "./city/layout";
 
 /**
  * Speed traps, named jump zones, and hidden secrets around the city.
@@ -34,7 +35,16 @@ export interface NamedJumpDef {
   readonly matches: (x0: number, z0: number) => boolean;
 }
 
-export type SecretId = "pins" | "loop" | "cranes" | "raft";
+export type SecretId =
+  | "pins"
+  | "fountain"
+  | "duck"
+  | "loop"
+  | "cafe"
+  | "echo"
+  | "spray"
+  | "cranes"
+  | "raft";
 
 interface SecretDef {
   readonly id: SecretId;
@@ -130,7 +140,12 @@ export const NAMED_JUMPS: readonly NamedJumpDef[] = [
 
 const SECRETS: readonly SecretDef[] = [
   { id: "pins", title: "Strike!", detail: "All ten down in the Harbour.", area: "the Harbour" },
+  { id: "fountain", title: "Fountain show", detail: "Theatre Row Plaza put on a show.", area: "Downtown" },
+  { id: "duck", title: "Quack!", detail: "The giant river duck answered back.", area: "the river" },
   { id: "loop", title: "Upside down", detail: "Clean through the Harbour loop.", area: "the Harbour" },
+  { id: "cafe", title: "Secret café", detail: "Fresh cup in Old Town's back alley.", area: "Old Town" },
+  { id: "echo", title: "Harbour echo", detail: "Ships across the water answered back.", area: "Riverside" },
+  { id: "spray", title: "Fresh coat", detail: "New paint from Downtown's back alley.", area: "Downtown" },
   { id: "cranes", title: "Crane threader", detail: "Clean through both gantry cranes.", area: "the Harbour" },
   { id: "raft", title: "Castaway", detail: "Landed on the river raft.", area: "the river" },
 ];
@@ -143,20 +158,56 @@ const TRAP_MIN_SPEED = 10; // 36 km/h
 const TRAP_COOLDOWN = 6;
 const PIN_RESTORE_DISTANCE = 150;
 
-// Harbour bowling alley: open asphalt west of the yard ramps, aligned with the loop exit.
+// Secret 1: Harbour bowling alley
 const PINS_ORIGIN = { x: -472, z: 280 };
 const PIN_HALF_H = 0.85;
 const PIN_RADIUS = 0.34;
 
-// Harbour gantry cranes (from city.ts).
+// Secret 2: Theatre Row Plaza fountain
+const FOUNTAIN_POS = { x: 57, z: -287 };
+
+// Secret 3: Giant River Duck (north channel between Central Ave x=0 and Garden St x=220;
+// 110+ m clear of bridges, 312 m clear of Long Drop/raft, 10+ m clear of barge lane at z=10)
+const DUCK_POS = { x: 112, z: -9 };
+
+// Secret 5: Old Town Drive-Thru Espresso Alley (block i=1, j=2; 8 m wide east-west alley)
+const CAFE_POS = { x: -350, z: -287 };
+
+// Secret 6: Riverside South Quay promenade foghorn echo
+const ECHO_POS = { x: 57, z: 41.2 };
+
+// Secret 7: Downtown Spray Booth Alley (block i=4, j=1; 8 m wide east-west alley)
+const SPRAY_POS = { x: -52, z: -375 };
+const SPRAY_PALETTE = [
+  0x2aa86b, // emerald
+  0x8b46c4, // violet
+  0xe3a825, // gold
+  0x2482c8, // cobalt
+  0xd9487a, // magenta
+  0xe06024, // tangerine
+  0x22a6a6, // turquoise
+  0xc9342b, // crimson
+  0x5f9c2e, // lime
+  0xebebe3, // pearl white
+];
+
+// Secret 8: Harbour gantry cranes (from city.ts)
 const CRANE_A = { x: HARBOUR.x0 + 100, z: HARBOUR.z1 - 60 };
 const CRANE_B = { x: HARBOUR.x0 + 160, z: HARBOUR.z1 - 60 };
 
-// River raft on the Long Drop line, deck sitting well above the river drowning band.
+// Secret 9: River raft on the Long Drop line
 const RAFT_POS = { x: -200, z: 10 };
-const RAFT_DECK_Y = RIVER.waterY + 2.15; // -2.85 m; stays well above -3.8 m drown on landing
+const RAFT_DECK_Y = RIVER.waterY + 2.15;
 const RAFT_HALF_X = 6.5;
 const RAFT_HALF_Z = 9.5;
+
+/** Keeps procedural alley clutter clear of hidden back-alley spots. */
+export function clearOfSurpriseSpots(p: { x: number; z: number }): boolean {
+  return (
+    Math.hypot(p.x - CAFE_POS.x, p.z - CAFE_POS.z) > 15 &&
+    Math.hypot(p.x - SPRAY_POS.x, p.z - SPRAY_POS.z) > 15
+  );
+}
 
 interface SavedRecords {
   found: string[];
@@ -181,6 +232,11 @@ export class Surprises {
   onTrapFlash: () => void = () => {};
   onSecret: () => void = () => {};
   onClatter: () => void = () => {};
+  onFountainShow: () => void = () => {};
+  onDuckQuack: () => void = () => {};
+  onCafeBell: () => void = () => {};
+  onHarbourEcho: () => void = () => {};
+  onRepaint: (hex: number) => void = () => {};
   onChange: () => void = () => {};
 
   private readonly traps: SavedRecords;
@@ -200,10 +256,37 @@ export class Surprises {
   private pinsSleepNext = false;
   private strikeReported = false;
 
+  // Secret 2: musical fountain
+  private readonly fountainJets: THREE.Mesh[] = [];
+  private readonly fountainGroup: THREE.Group;
+  private fountainHonks: number[] = [];
+  private fountainShowTimer = 0;
+  private fountainCooldown = 0;
+
+  // Secret 3: giant river duck
+  private readonly duckGroup: THREE.Group;
+  private duckBounceTimer = 0;
+  private duckCooldown = 0;
+
   // Secret 4: loop-the-loop
   private loopInverted = false;
   private loopWindow = 0;
   private loopCooldown = 0;
+
+  // Secret 5: espresso alley
+  private readonly cafeLights: THREE.MeshBasicMaterial;
+  private cafeTwinkleTimer = 0;
+  private cafeCooldown = 0;
+
+  // Secret 6: quay foghorn echo
+  private echoHonks: number[] = [];
+  private echoCooldown = 0;
+
+  // Secret 7: spray booth alley
+  private readonly sprayRollers: THREE.Mesh[] = [];
+  private readonly sprayRollerMat: THREE.MeshBasicMaterial;
+  private sprayCooldown = 0;
+  private sprayIndex = 0;
 
   // Secret 8: gantry cranes
   private firstCrane: "A" | "B" | null = null;
@@ -212,6 +295,8 @@ export class Surprises {
 
   // Secret 9: river raft
   private raftCooldown = 0;
+
+  private simTime = 0;
 
   constructor(
     scene: THREE.Scene,
@@ -236,6 +321,11 @@ export class Surprises {
     scene.add(this.flashMesh);
 
     this.pinMesh = this.buildPins(scene, rapier, world);
+    this.fountainGroup = this.buildFountainJets(scene);
+    this.duckGroup = this.buildRiverDuck(scene);
+    this.cafeLights = this.buildCafeAlley(scene);
+    this.buildEchoPost(scene);
+    this.sprayRollerMat = this.buildSprayBooth(scene);
     this.buildRaft(scene, rapier, world);
   }
 
@@ -245,6 +335,62 @@ export class Surprises {
     this.loopWindow = 0;
     this.firstCrane = null;
     this.craneWindow = 0;
+    this.fountainHonks = [];
+    this.echoHonks = [];
+  }
+
+  /** Called when the player honks (`H`). Checks horn-triggered secrets while free driving. */
+  onHorn(position: THREE.Vector3, speed: number, roaming: boolean): void {
+    if (!roaming) return;
+    const now = this.simTime;
+
+    // Secret 2: Musical Fountain (3 honks within 4 s near Theatre Row Plaza fountain)
+    if (this.fountainCooldown <= 0 && Math.hypot(position.x - FOUNTAIN_POS.x, position.z - FOUNTAIN_POS.z) < 25) {
+      this.fountainHonks = this.fountainHonks.filter((t) => now - t < 4);
+      this.fountainHonks.push(now);
+      if (this.fountainHonks.length >= 3) {
+        this.fountainHonks = [];
+        this.fountainShowTimer = 6.5;
+        this.fountainCooldown = 8;
+        this.onFountainShow();
+        this.discoverSecret("fountain", false);
+      }
+    }
+
+    // Secret 3: Giant River Duck (honk from the river quay beside it OR from Hill Park Lookout)
+    const nearDuck = Math.hypot(position.x - DUCK_POS.x, position.z - DUCK_POS.z) < 78;
+    const atLookout = Math.hypot(position.x - LOOKOUT.x, position.z - LOOKOUT.z) < 36;
+    if (this.duckCooldown <= 0 && (nearDuck || atLookout)) {
+      this.duckBounceTimer = 2.6;
+      this.duckCooldown = 6;
+      this.onDuckQuack();
+      this.discoverSecret("duck", false);
+    }
+
+    // Secret 5: Drive-Thru Espresso Alley (pull up inside the Old Town alley and honk)
+    if (
+      this.cafeCooldown <= 0 &&
+      speed < 8.5 &&
+      Math.hypot(position.x - CAFE_POS.x, position.z - CAFE_POS.z) < 12
+    ) {
+      this.cafeTwinkleTimer = 5;
+      this.cafeCooldown = 8;
+      this.onCafeBell();
+      this.discoverSecret("cafe", false);
+    }
+
+    // Secret 6: Quay Foghorn Echo (2 honks within 4 s on South Quay promenade)
+    const onSouthQuay = Math.abs(position.x - ECHO_POS.x) < 32 && position.z > 40 && position.z < 79;
+    if (this.echoCooldown <= 0 && onSouthQuay) {
+      this.echoHonks = this.echoHonks.filter((t) => now - t < 4);
+      this.echoHonks.push(now);
+      if (this.echoHonks.length >= 2) {
+        this.echoHonks = [];
+        this.echoCooldown = 8;
+        this.onHarbourEcho();
+        this.discoverSecret("echo", false);
+      }
+    }
   }
 
   /** Fixed 60 Hz step. Nothing triggers or toasts during a race or countdown. */
@@ -258,10 +404,19 @@ export class Surprises {
     jolt: number,
     car: CarSpec,
   ): void {
+    this.simTime += dt;
     this.stepPins(roaming, position);
 
     if (this.flashTimer > 0) this.flashTimer = Math.max(0, this.flashTimer - dt);
+    if (this.fountainShowTimer > 0) this.fountainShowTimer = Math.max(0, this.fountainShowTimer - dt);
+    if (this.fountainCooldown > 0) this.fountainCooldown = Math.max(0, this.fountainCooldown - dt);
+    if (this.duckBounceTimer > 0) this.duckBounceTimer = Math.max(0, this.duckBounceTimer - dt);
+    if (this.duckCooldown > 0) this.duckCooldown = Math.max(0, this.duckCooldown - dt);
     if (this.loopCooldown > 0) this.loopCooldown = Math.max(0, this.loopCooldown - dt);
+    if (this.cafeTwinkleTimer > 0) this.cafeTwinkleTimer = Math.max(0, this.cafeTwinkleTimer - dt);
+    if (this.cafeCooldown > 0) this.cafeCooldown = Math.max(0, this.cafeCooldown - dt);
+    if (this.echoCooldown > 0) this.echoCooldown = Math.max(0, this.echoCooldown - dt);
+    if (this.sprayCooldown > 0) this.sprayCooldown = Math.max(0, this.sprayCooldown - dt);
     if (this.craneCooldown > 0) this.craneCooldown = Math.max(0, this.craneCooldown - dt);
     if (this.raftCooldown > 0) this.raftCooldown = Math.max(0, this.raftCooldown - dt);
     for (const [id, left] of this.trapCooldowns) {
@@ -276,11 +431,12 @@ export class Surprises {
 
     this.stepSpeedTraps(position, speed, car);
     this.stepLoopSecret(dt, position, quaternion, wheelsOnGround);
+    this.stepSpraySecret(position);
     this.stepCraneSecret(dt, position, jolt);
     this.stepRaftSecret(position, wheelsOnGround);
   }
 
-  render(cameraPosition: THREE.Vector3): void {
+  render(cameraPosition: THREE.Vector3, seconds = 0): void {
     const pinDist = Math.hypot(cameraPosition.x - PINS_ORIGIN.x, cameraPosition.z - PINS_ORIGIN.z);
     this.pinMesh.visible = pinDist < 240;
     if (this.pinsDirty) {
@@ -293,6 +449,42 @@ export class Surprises {
       this.flashMaterial.opacity = Math.min(0.92, (this.flashTimer / 0.32) * 0.92);
     } else if (this.flashMesh.visible) {
       this.flashMesh.visible = false;
+    }
+
+    // Secret 2: Fountain jets
+    if (this.fountainShowTimer > 0) {
+      this.fountainGroup.visible = true;
+      const env = Math.min(1, this.fountainShowTimer / 1.0);
+      this.fountainJets.forEach((jet, i) => {
+        const wave = i === 0
+          ? 0.72 + 0.28 * Math.sin(seconds * 7)
+          : 0.45 + 0.55 * Math.max(0, Math.sin(seconds * 5.2 - i * 0.78));
+        const h = (i === 0 ? 9.5 : 5.8) * wave * env;
+        jet.scale.set(1, Math.max(0.05, h), 1);
+        jet.position.y = 0.8 + h * 0.5;
+      });
+    } else if (this.fountainGroup.visible) {
+      this.fountainGroup.visible = false;
+    }
+
+    // Secret 3: River duck gentle bob + excited hop
+    const hop = this.duckBounceTimer > 0 ? Math.abs(Math.sin(seconds * 11)) * 1.4 * Math.min(1, this.duckBounceTimer) : 0;
+    this.duckGroup.position.set(DUCK_POS.x, RIVER.waterY + 0.15 + Math.sin(seconds * 1.6) * 0.18 + hop, DUCK_POS.z);
+    this.duckGroup.rotation.z = Math.sin(seconds * 1.2) * 0.06;
+    this.duckGroup.rotation.x = Math.cos(seconds * 1.5) * 0.04;
+
+    // Secret 5: Espresso alley string lights twinkle
+    if (this.cafeTwinkleTimer > 0) {
+      const bright = Math.floor(seconds * 6) % 2 === 0;
+      this.cafeLights.color.setHex(bright ? 0xfff5c0 : 0xffb84a);
+    } else {
+      this.cafeLights.color.setHex(0xffdf8e);
+    }
+
+    // Secret 7: Spray booth rollers spin continuously when nearby
+    if (Math.hypot(cameraPosition.x - SPRAY_POS.x, cameraPosition.z - SPRAY_POS.z) < 160) {
+      for (const roller of this.sprayRollers) roller.rotation.y = seconds * 2.4;
+      this.sprayRollerMat.color.setHex(SPRAY_PALETTE[Math.floor(seconds * 0.7) % SPRAY_PALETTE.length]);
     }
   }
 
@@ -403,7 +595,6 @@ export class Surprises {
     for (const trap of SPEED_TRAPS) {
       const half = trap.width / 2;
       const alongX = trap.axis === "x";
-      // Two slim roadside camera posts standing just on the kerb.
       for (const side of [-1, 1]) {
         const px = alongX ? trap.x : trap.x + side * (half + 0.9);
         const pz = alongX ? trap.z + side * (half + 0.9) : trap.z;
@@ -411,7 +602,6 @@ export class Surprises {
         posts.box(px - 0.28, 3.3, pz - 0.28, px + 0.28, 4.15, pz + 0.28, boxColor);
         posts.box(px - 0.18, 3.55, pz - 0.3, px + 0.18, 3.9, pz + 0.3, lensColor);
       }
-      // Subtle twin white trigger bars painted across the asphalt.
       for (const offset of [-0.55, 0.55]) {
         if (alongX) {
           stripes.flat(trap.x + offset - 0.12, trap.z - half + 0.6, trap.x + offset + 0.12, trap.z + half - 0.6, 0.018, stripeColor);
@@ -457,7 +647,6 @@ export class Surprises {
         this.onChange();
       }
 
-      // Flash the camera housing on the closer roadside post.
       const half = trap.width / 2 + 0.9;
       if (trap.axis === "x") {
         const side = position.z >= trap.z ? 1 : -1;
@@ -571,7 +760,6 @@ export class Surprises {
 
     if (this.pinsTouched && Math.hypot(player.x - PINS_ORIGIN.x, player.z - PINS_ORIGIN.z) > PIN_RESTORE_DISTANCE) {
       for (const pin of this.pins) {
-        // Wake for one step so Rapier updates the broadphase AABB at `home`, then sleep on the next step.
         pin.body.setTranslation(pin.home, true);
         pin.body.setRotation(_identityQuat, true);
         pin.body.setLinvel({ x: 0, y: 0, z: 0 }, false);
@@ -584,6 +772,66 @@ export class Surprises {
       this.pinsTouched = false;
       this.strikeReported = false;
     }
+  }
+
+  // --- Secret 2: Theatre Row Plaza musical fountain ------------------------
+
+  private buildFountainJets(scene: THREE.Scene): THREE.Group {
+    const group = new THREE.Group();
+    group.position.set(FOUNTAIN_POS.x, 0, FOUNTAIN_POS.z);
+    group.visible = false;
+    const mat = new THREE.MeshBasicMaterial({ color: 0xb7ebff, transparent: true, opacity: 0.78 });
+    const geo = new THREE.CylinderGeometry(0.18, 0.34, 1, 7);
+
+    const center = new THREE.Mesh(geo, mat);
+    center.position.set(0, 1, 0);
+    group.add(center);
+    this.fountainJets.push(center);
+
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2;
+      const jet = new THREE.Mesh(geo, mat);
+      jet.position.set(Math.cos(a) * 2.1, 1, Math.sin(a) * 2.1);
+      jet.rotation.z = -Math.cos(a) * 0.16;
+      jet.rotation.x = Math.sin(a) * 0.16;
+      group.add(jet);
+      this.fountainJets.push(jet);
+    }
+    scene.add(group);
+    return group;
+  }
+
+  // --- Secret 3: Giant River Duck ------------------------------------------
+
+  private buildRiverDuck(scene: THREE.Scene): THREE.Group {
+    const group = new THREE.Group();
+    const yellow = 0xf5cb24;
+    const wing = 0xe4b61b;
+    const beak = 0xe86c1e;
+    const eye = 0x1b2026;
+    const body = mergeGeometries([
+      // Chunky floating duck body (~7.2 m long, ~5.6 m wide, ~6.2 m tall)
+      tinted(new THREE.BoxGeometry(5.2, 2.7, 6.8), yellow, 1.35),
+      tinted(new THREE.BoxGeometry(4.4, 1.1, 5.4), yellow, 2.9),
+      // Cute upturned tail
+      tinted(new THREE.BoxGeometry(2.8, 1.7, 1.8).rotateX(-0.45), yellow, 2.5, 0, 3.3),
+      // Wings
+      tinted(new THREE.BoxGeometry(0.7, 1.5, 3.8), wing, 1.8, -2.85, 0.2),
+      tinted(new THREE.BoxGeometry(0.7, 1.5, 3.8), wing, 1.8, 2.85, 0.2),
+      // Round-ish low-poly head facing south-east toward Lookout & South Quay
+      tinted(new THREE.IcosahedronGeometry(1.75, 1), yellow, 4.65, 0, -1.9),
+      // Orange bill
+      tinted(new THREE.BoxGeometry(1.7, 0.65, 1.8), beak, 4.3, 0, -3.7),
+      // Eyes
+      tinted(new THREE.BoxGeometry(0.36, 0.36, 0.36), eye, 5.15, -1.35, -2.7),
+      tinted(new THREE.BoxGeometry(0.36, 0.36, 0.36), eye, 5.15, 1.35, -2.7),
+    ]);
+    group.add(new THREE.Mesh(body, new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true })));
+    group.position.set(DUCK_POS.x, RIVER.waterY + 0.15, DUCK_POS.z);
+    // Angle slightly toward Lookout (southeast) so it greets you from the hill and the quays.
+    group.rotation.y = -Math.PI * 0.72;
+    scene.add(group);
+    return group;
   }
 
   // --- Secret 4: Harbour loop-the-loop -------------------------------------
@@ -617,6 +865,111 @@ export class Surprises {
       this.loopInverted = false;
       this.loopCooldown = 12;
       this.discoverSecret("loop");
+    }
+  }
+
+  // --- Secret 5: Old Town Drive-Thru Espresso Alley ------------------------
+
+  private buildCafeAlley(scene: THREE.Scene): THREE.MeshBasicMaterial {
+    const batch = new Batch();
+    const { x, z } = CAFE_POS;
+    const py = KERB_HEIGHT;
+    // Tucked snugly on the north edge of the 8 m alley (z = -290.9..-289.5),
+    // leaving 6.4 m clear drive-through width for all 5 cars including the bus.
+    const cz = z - 3.2;
+    batch.box(x - 2.1, py, cz - 0.65, x + 2.1, py + 1.15, cz + 0.65, 0x8a4e32);
+    batch.box(x - 2.2, py + 1.15, cz - 0.72, x + 2.2, py + 1.28, cz + 0.72, 0xf2ead9);
+    // Espresso machine & cups on the counter
+    batch.box(x - 0.9, py + 1.28, cz - 0.3, x + 0.2, py + 1.88, cz + 0.3, 0xbec5cc);
+    batch.box(x + 0.6, py + 1.28, cz - 0.25, x + 1.4, py + 1.62, cz + 0.25, 0xd85a38);
+    // Striped awning posts & canopy (well clear of the driving lane)
+    for (const sx of [-2.0, 2.0]) {
+      batch.box(x + sx - 0.08, py + 1.2, cz - 0.55, x + sx + 0.08, py + 2.75, cz - 0.4, 0x3b4046);
+      batch.box(x + sx - 0.08, py + 1.2, cz + 0.4, x + sx + 0.08, py + 2.75, cz + 0.55, 0x3b4046);
+    }
+    for (let s = 0; s < 6; s++) {
+      const ax0 = x - 2.3 + s * (4.6 / 6);
+      const ax1 = ax0 + 4.6 / 6;
+      batch.box(ax0, py + 2.65, cz - 0.85, ax1, py + 2.9, cz + 1.15, s % 2 === 0 ? 0xc93c2b : 0xf4efe4);
+    }
+    // String-light cables strung high across the alley (y = 4.85 m, well above the bus)
+    for (const dx of [-5.5, 0, 5.5]) {
+      batch.box(x + dx - 0.04, 4.85, z - 3.9, x + dx + 0.04, 4.92, z + 3.9, 0x2c3036);
+    }
+    scene.add(new THREE.Mesh(batch.build(), new THREE.MeshLambertMaterial({ vertexColors: true })));
+
+    // Warm string-light bulbs
+    const lightMat = new THREE.MeshBasicMaterial({ color: 0xffdf8e });
+    const bulbs: THREE.BufferGeometry[] = [];
+    for (const dx of [-5.5, 0, 5.5]) {
+      for (const dz of [-2.8, -1.4, 0, 1.4, 2.8]) {
+        bulbs.push(new THREE.BoxGeometry(0.2, 0.24, 0.2).toNonIndexed().translate(x + dx, 4.72, z + dz));
+      }
+    }
+    scene.add(new THREE.Mesh(mergeGeometries(bulbs), lightMat));
+    return lightMat;
+  }
+
+  // --- Secret 6: Riverside Quay Foghorn Echo post --------------------------
+
+  private buildEchoPost(scene: THREE.Scene): void {
+    const batch = new Batch();
+    const { x, z } = ECHO_POS;
+    const py = KERB_HEIGHT;
+    batch.box(x - 0.22, py, z - 0.22, x + 0.22, py + 1.55, z + 0.22, 0x3f4952);
+    batch.box(x - 0.34, py + 1.4, z - 0.48, x + 0.34, py + 1.95, z + 0.24, 0xc79a3b);
+    batch.box(x - 0.44, py + 1.32, z - 0.62, x + 0.44, py + 2.04, z - 0.48, 0xdcb24d);
+    scene.add(new THREE.Mesh(batch.build(), new THREE.MeshLambertMaterial({ vertexColors: true })));
+  }
+
+  // --- Secret 7: Downtown Spray Booth Alley --------------------------------
+
+  private buildSprayBooth(scene: THREE.Scene): THREE.MeshBasicMaterial {
+    const batch = new Batch();
+    const { x, z } = SPRAY_POS;
+    const py = KERB_HEIGHT;
+    // Striped gantry arch spanning the 8 m alley (pillars at z ± 3.65, 6.4 m clear opening,
+    // overhead beam at y = 4.45 m so every car including the 3.1 m tall bus glides right through).
+    for (const side of [-1, 1]) {
+      const pz = z + side * 3.65;
+      batch.box(x - 0.45, py, pz - 0.35, x + 0.45, py + 4.45, pz + 0.35, 0x353b42);
+      for (let sy = 0; sy < 4; sy++) {
+        batch.box(x - 0.48, py + 0.5 + sy * 0.95, pz - 0.38, x + 0.48, py + 0.9 + sy * 0.95, pz + 0.38, sy % 2 === 0 ? 0xf2c63d : 0x262a2e);
+      }
+    }
+    batch.box(x - 0.55, py + 4.35, z - 4.0, x + 0.55, py + 4.95, z + 4.0, 0x2f353c);
+    for (let s = 0; s < 6; s++) {
+      const sz0 = z - 3.6 + s * 1.2;
+      batch.box(x - 0.6, py + 4.48, sz0, x + 0.6, py + 4.82, sz0 + 0.95, SPRAY_PALETTE[s % SPRAY_PALETTE.length]);
+    }
+    // Painted threshold stripes on the alley paving
+    batch.flat(x - 2.6, z - 3.1, x + 2.6, z + 3.1, py + 0.015, 0x454a52);
+    for (let s = 0; s < 5; s++) {
+      const sz = z - 2.6 + s * 1.3;
+      batch.flat(x - 0.5, sz - 0.25, x + 0.5, sz + 0.25, py + 0.022, SPRAY_PALETTE[s]);
+    }
+    scene.add(new THREE.Mesh(batch.build(), new THREE.MeshLambertMaterial({ vertexColors: true })));
+
+    // Glowing spinning paint rollers tucked beside the pillars (outside the 6.2 m opening)
+    const rollerMat = new THREE.MeshBasicMaterial({ color: SPRAY_PALETTE[0] });
+    const rollerGeo = new THREE.CylinderGeometry(0.28, 0.28, 2.8, 8);
+    for (const side of [-1, 1]) {
+      const roller = new THREE.Mesh(rollerGeo, rollerMat);
+      roller.position.set(x, py + 1.8, z + side * 3.18);
+      scene.add(roller);
+      this.sprayRollers.push(roller);
+    }
+    return rollerMat;
+  }
+
+  private stepSpraySecret(position: THREE.Vector3): void {
+    if (this.sprayCooldown > 0) return;
+    if (Math.abs(position.x - SPRAY_POS.x) < 3.6 && Math.abs(position.z - SPRAY_POS.z) < 3.8) {
+      this.sprayCooldown = 7;
+      const color = SPRAY_PALETTE[this.sprayIndex % SPRAY_PALETTE.length];
+      this.sprayIndex++;
+      this.onRepaint(color);
+      this.discoverSecret("spray", false);
     }
   }
 
@@ -657,12 +1010,10 @@ export class Surprises {
     const top = RAFT_DECK_Y;
     const thickness = 0.7;
 
-    // Deck planks & pontoons rising cleanly out of the water.
     batch.box(x - RAFT_HALF_X, top - thickness, z - RAFT_HALF_Z, x + RAFT_HALF_X, top, z + RAFT_HALF_Z, 0xa87d4f, 0x7b5835);
     for (const side of [-RAFT_HALF_X + 0.8, RAFT_HALF_X - 0.8]) {
       batch.box(x + side - 0.55, RIVER.waterY - 0.6, z - RAFT_HALF_Z - 0.4, x + side + 0.55, top - thickness + 0.1, z + RAFT_HALF_Z + 0.4, 0x5c432a);
     }
-    // Tiny corner palm tree & beach umbrella well off the centre landing line.
     const px = x - RAFT_HALF_X + 1.3;
     const pz = z - RAFT_HALF_Z + 1.5;
     batch.box(px - 0.16, top, pz - 0.16, px + 0.16, top + 2.4, pz + 0.16, 0x8a643d);
@@ -698,7 +1049,7 @@ export class Surprises {
     }
   }
 
-  private discoverSecret(id: SecretId): void {
+  private discoverSecret(id: SecretId, playDefaultChime = true): void {
     const def = SECRETS.find((s) => s.id === id)!;
     const first = !this.secretsFound.has(id);
     if (first) {
@@ -706,7 +1057,7 @@ export class Surprises {
       saveSecrets(this.secretsFound);
       this.onChange();
     }
-    this.onSecret();
+    if (playDefaultChime) this.onSecret();
     this.onToast({
       title: def.title,
       detail: first ? `${def.detail} Secret ${this.secretsFound.size} of ${SECRETS.length}.` : def.detail,
@@ -715,10 +1066,10 @@ export class Surprises {
   }
 }
 
-function tinted(geometry: THREE.BufferGeometry, color: number, y: number): THREE.BufferGeometry {
+function tinted(geometry: THREE.BufferGeometry, color: number, y: number, x = 0, z = 0): THREE.BufferGeometry {
   const g = geometry.index ? geometry.toNonIndexed() : geometry;
   g.deleteAttribute("uv");
-  g.translate(0, y, 0);
+  g.translate(x, y, z);
   const c = new THREE.Color(color);
   const colors = new Float32Array(g.getAttribute("position").count * 3);
   for (let i = 0; i < colors.length; i += 3) colors.set([c.r, c.g, c.b], i);

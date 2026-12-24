@@ -60,9 +60,10 @@ export class GameUi {
   }
 
   /** `bearing` is the target direction relative to the view, 0 = straight ahead. */
-  race(races: Races, aim: { bearing: number; distance: number } | null, cars: HiddenCars): void {
+  race(races: Races, aim: { bearing: number; distance: number } | null, cars: HiddenCars, dashOffer = false): void {
     const { phase, current } = races;
     if (phase === "roam" && !races.nearby && cars.nearby) this.offerCar(cars.nearby, cars);
+    else if (phase === "roam" && !races.nearby && !cars.nearby && dashOffer) this.offerDash();
     else this.showPrompt(phase === "roam" ? races.nearby : null, races);
 
     const active = current !== null && (phase === "racing" || phase === "countdown");
@@ -167,6 +168,20 @@ export class GameUi {
     hint.classList.toggle("done", summary.hint === null);
   }
 
+  private offerDash(): void {
+    const id = "dash:offer";
+    if (id === this.promptId) return;
+    this.promptId = id;
+    this.prompt.hidden = false;
+    this.dismissIntro();
+    this.prompt.classList.remove("car");
+    text($("prompt-name"), "Street racer");
+    text($("prompt-blurb"), "Quick dash to a beacon across town. Honk to race.");
+    text($("prompt-key"), "H");
+    text($("prompt-action"), "Honk");
+    text($("prompt-best"), "Or ignore it");
+  }
+
   private offerCar(car: CarSpec, cars: HiddenCars): void {
     const id = `car:${car.id}`;
     if (id === this.promptId) return;
@@ -176,6 +191,7 @@ export class GameUi {
     this.prompt.classList.add("car");
     text($("prompt-name"), car.name);
     text($("prompt-blurb"), `${car.blurb}.`);
+    text($("prompt-key"), "E");
     text($("prompt-action"), "Take it");
     text($("prompt-best"), `Hidden car ${cars.owned.length} of ${cars.total}`);
   }
@@ -189,6 +205,7 @@ export class GameUi {
     if (!race) return;
     this.dismissIntro();
     this.prompt.classList.remove("car");
+    text($("prompt-key"), "E");
     text($("prompt-action"), "Race");
     text($("prompt-name"), race.name);
     text($("prompt-blurb"), race.blurb);

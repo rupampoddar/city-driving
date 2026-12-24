@@ -22,7 +22,7 @@ import { GhostReplay } from "./ghost";
 import { GameUi } from "./game-ui";
 import { CityMap } from "./map";
 import { Races, type RaceDef } from "./races";
-import { Surprises } from "./surprises";
+import { Surprises, clearOfSurpriseSpots } from "./surprises";
 import { WorldEvents, type EventKind } from "./events";
 import { City, KERB_GROUP } from "./city/city";
 import { Props } from "./city/props";
@@ -80,7 +80,12 @@ async function boot(): Promise<void> {
   world.integrationParameters.dt = FIXED_DT;
 
   const city = new City(scene, RAPIER, world);
-  const props = new Props(scene, RAPIER, world, city.propSpawns.filter(clearOfHidingSpots));
+  const props = new Props(
+    scene,
+    RAPIER,
+    world,
+    city.propSpawns.filter((p) => clearOfHidingSpots(p) && clearOfSurpriseSpots(p)),
+  );
   const traffic = new Traffic(scene, RAPIER, world);
   const pedestrians = new Pedestrians(scene);
   const races = new Races(scene, (x, z) => city.heightAt(x, z));
@@ -269,7 +274,21 @@ async function boot(): Promise<void> {
   surprises.onTrapFlash = () => audio.chime([780, 1040], 0.055, 0.14);
   surprises.onSecret = () => audio.chime([523, 659, 784, 1047], 0.09, 0.16);
   surprises.onClatter = () => audio.clatter();
+  surprises.onFountainShow = () => audio.fountainShow();
+  surprises.onDuckQuack = () => audio.quack();
+  surprises.onCafeBell = () => audio.shopBell();
+  surprises.onHarbourEcho = () => audio.harbourEcho();
+  surprises.onRepaint = (hex) => {
+    carMesh.repaint(hex);
+    audio.spray();
+  };
   surprises.onChange = () => ui.discoveries(surprises.summary());
+
+  events.onToast = (title, detail) => ui.toast(title, detail);
+  events.onChime = (notes, spacing, level) => audio.chime(notes, spacing, level);
+  events.onHorn = (distance, pitch = 1.15) => audio.horn(0.14 * Math.max(0, 1 - distance / 75), pitch, 0.25);
+  events.onBargeHorn = (distance) => audio.foghorn(0.24 * Math.max(0, 1 - distance / 270), 0.96, 1.05);
+  events.onClatter = () => audio.clatter();
 
   // --- Bindings ------------------------------------------------------------
   let paused = false;
@@ -285,12 +304,19 @@ async function boot(): Promise<void> {
   input.onPress("Escape", () => {
     if (ui.mapOpen) ui.toggleMap(false);
     else if (races.phase !== "roam") leaveRace();
+    else events.leaveDash();
   });
   input.onPress("KeyM", () => ui.toggleMap());
-  input.onPress("KeyH", () => {
+  function soundHorn(): void {
     audio.horn(0.18, vehicle.spec.voice.horn);
     hornUntil = simSeconds + 1;
-  });
+    if (races.phase === "roam") {
+      if (!events.acceptDash(probe)) {
+        surprises.onHorn(vehicle.position, vehicle.telemetry.speed, true);
+      }
+    }
+  }
+  input.onPress("KeyH", soundHorn);
   input.onPress("KeyV", switchCar);
   input.onPress("KeyC", () => chase.cycleMode());
   input.onPress("KeyN", () => ui.toast(audio.toggleMute() ? "Sound off" : "Sound on"));
@@ -379,7 +405,7 @@ async function boot(): Promise<void> {
     city.step(FIXED_DT);
     vehicle.update(held ? HOLD : state, FIXED_DT);
     probe.heading.set(0, 0, -1).applyQuaternion(vehicle.quaternion).setY(0).normalize();
-    events.step(FIXED_DT, roaming, probe, traffic);
+    events.step(FIXED_DT, roaming, probe, traffic, city.drawbridge);
     traffic.step(FIXED_DT, probe, events.hazard());
 
     const before = vehicle.body.linvel();
@@ -398,6 +424,7 @@ async function boot(): Promise<void> {
     if (props.step(vehicle.position) > 0) audio.clatter();
     if (vehicle.telemetry.speed < 1.5 && vehicle.telemetry.wheelsOnGround < 4) {
       props.slipOutFromUnder(vehicle.body.collider(0));
+      events.slipOutFromUnder(vehicle.body.collider(0));
     }
 
     skidMarks.update(vehicle.wheels, vehicle.spec.shape.wheelWidth);
@@ -464,7 +491,11 @@ async function boot(): Promise<void> {
     const game = {
       vehicle, city, props, traffic, races, world, scene, chase, ui, audio, hiddenCars, surprises, events,
       putCar, startRace, switchCar,
-      spawnEvent: (kind: EventKind, near = true) => events.spawn(kind, probe, traffic, near),
+      honk: soundHorn,
+      spawnEvent: (kind: EventKind, near = true) => events.spawn(kind, probe, traffic, city.drawbridge, near),
+      get carMesh() {
+        return carMesh;
+      },
       get tuning() {
         return tuningFor(vehicle.spec);
       },
@@ -528,7 +559,7 @@ async function boot(): Promise<void> {
     props.render(chase.camera);
     traffic.render();
     events.render(seconds);
-    surprises.render(chase.camera.position);
+    surprises.render(chase.camera.position, seconds);
     pedestrians.update(dt, vehicle.position, velocity, simSeconds < hornUntil, events.hazard());
     city.render(chase.camera.position, seconds);
     races.render(seconds, chase.camera.position);
@@ -546,7 +577,7 @@ async function boot(): Promise<void> {
     const yaw = headingYaw();
     ui.drive(vehicle.telemetry.speed, vehicle.telemetry.gear);
     // The map redraws every other frame; nobody can tell, and it halves the cost.
-    if (drawTick++ % 2 === 0) map.drawMini(position.x, position.z, yaw, vehicle.telemetry.speed, races);
+    if (drawTick++ % 2 === 0) map.drawMini(position.x, position.z, yaw, vehicle.telemetry.speed, races, events.dashTarget);
     if (ui.mapOpen) {
       map.drawFull(
         position.x,
@@ -555,6 +586,7 @@ async function boot(): Promise<void> {
         races,
         surprises.foundTraps(vehicle.spec.id),
         surprises.foundJumps(vehicle.spec.id),
+        events.dashTarget,
       );
     }
     if (drawTick % 15 === 0) {
@@ -578,7 +610,7 @@ async function boot(): Promise<void> {
         distance: Math.hypot(dx, dz),
       };
     }
-    ui.race(races, aim, hiddenCars);
+    ui.race(races, aim, hiddenCars, events.dashOffer);
     if (!introGone && simSeconds > 14) {
       introGone = true;
       ui.dismissIntro();
@@ -622,6 +654,7 @@ async function boot(): Promise<void> {
             races,
             surprises.foundTraps(vehicle.spec.id),
             surprises.foundJumps(vehicle.spec.id),
+            events.dashTarget,
           );
         }
         else renderer.render(scene, chase.camera);

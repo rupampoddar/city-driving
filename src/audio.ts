@@ -305,6 +305,143 @@ export class CarAudio {
     });
   }
 
+  /** Deep, brassy ship horn for the cargo barge and distant harbour replies. */
+  foghorn(level = 0.2, pitch = 1, seconds = 1.0, wait = 0): void {
+    const ctx = this.context;
+    if (!ctx || ctx.state !== "running" || level < 0.005) return;
+    const at = ctx.currentTime + wait;
+    const filter = ctx.createBiquadFilter();
+    filter.type = "lowpass";
+    filter.frequency.value = 260 * Math.max(0.8, pitch);
+    filter.Q.value = 1.1;
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0, at);
+    gain.gain.linearRampToValueAtTime(level, at + 0.09);
+    gain.gain.setValueAtTime(level * 0.9, at + Math.max(0.12, seconds - 0.18));
+    gain.gain.linearRampToValueAtTime(0, at + seconds);
+    filter.connect(gain).connect(this.master);
+
+    for (const [hz, detune] of [[74, 0], [110.5, 7]] as const) {
+      const osc = ctx.createOscillator();
+      osc.type = "sawtooth";
+      osc.frequency.value = hz * pitch;
+      osc.detune.value = detune;
+      osc.connect(filter);
+      osc.start(at);
+      osc.stop(at + seconds + 0.04);
+    }
+  }
+
+  /** Three-note call-and-response across the river. */
+  harbourEcho(): void {
+    this.foghorn(0.2, 1.0, 0.8, 0.32);
+    this.foghorn(0.14, 1.46, 0.62, 1.05);
+    this.foghorn(0.11, 0.86, 0.72, 1.72);
+  }
+
+  /** Short, low, rough comical quack — nasal filtered sawtooth, never a pure whistle. */
+  quack(): void {
+    const ctx = this.context;
+    if (!ctx || ctx.state !== "running") return;
+    for (const offset of [0, 0.21]) {
+      const at = ctx.currentTime + offset;
+      const osc = ctx.createOscillator();
+      osc.type = "sawtooth";
+      osc.frequency.setValueAtTime(255, at);
+      osc.frequency.exponentialRampToValueAtTime(148, at + 0.14);
+
+      const bp = ctx.createBiquadFilter();
+      bp.type = "bandpass";
+      bp.frequency.setValueAtTime(780, at);
+      bp.frequency.exponentialRampToValueAtTime(440, at + 0.14);
+      bp.Q.value = 3.0;
+
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0, at);
+      gain.gain.linearRampToValueAtTime(0.22, at + 0.018);
+      gain.gain.exponentialRampToValueAtTime(0.002, at + 0.15);
+
+      osc.connect(bp).connect(gain).connect(this.master);
+      osc.start(at);
+      osc.stop(at + 0.17);
+    }
+  }
+
+  /** Warm brass service-counter bell tap (inharmonic, low-mid, short). */
+  shopBell(): void {
+    const ctx = this.context;
+    if (!ctx || ctx.state !== "running") return;
+    const at = ctx.currentTime;
+    const filter = ctx.createBiquadFilter();
+    filter.type = "lowpass";
+    filter.frequency.value = 1500;
+    filter.connect(this.master);
+    for (const [hz, amp, dur] of [[520, 0.14, 0.3], [815, 0.08, 0.22], [1240, 0.05, 0.14]] as const) {
+      const osc = ctx.createOscillator();
+      osc.type = "triangle";
+      osc.frequency.value = hz;
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0, at);
+      gain.gain.linearRampToValueAtTime(amp, at + 0.005);
+      gain.gain.exponentialRampToValueAtTime(0.001, at + dur);
+      osc.connect(gain).connect(filter);
+      osc.start(at);
+      osc.stop(at + dur + 0.02);
+    }
+  }
+
+  /** Short low-mid pneumatic roller puff + fresh-coat chime (no static hiss). */
+  spray(): void {
+    const ctx = this.context;
+    if (!ctx || ctx.state !== "running") return;
+    const at = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    osc.type = "sawtooth";
+    osc.frequency.setValueAtTime(95, at);
+    osc.frequency.exponentialRampToValueAtTime(165, at + 0.22);
+
+    const lp = ctx.createBiquadFilter();
+    lp.type = "lowpass";
+    lp.frequency.setValueAtTime(340, at);
+    lp.frequency.linearRampToValueAtTime(760, at + 0.12);
+    lp.frequency.linearRampToValueAtTime(280, at + 0.26);
+    lp.Q.value = 1.6;
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0, at);
+    gain.gain.linearRampToValueAtTime(0.14, at + 0.03);
+    gain.gain.exponentialRampToValueAtTime(0.002, at + 0.27);
+    osc.connect(lp).connect(gain).connect(this.master);
+    osc.start(at);
+    osc.stop(at + 0.3);
+
+    this.chime([392, 523], 0.09, 0.13);
+  }
+
+  /** Warm low-mid fountain arpeggio. */
+  fountainShow(): void {
+    const ctx = this.context;
+    if (!ctx || ctx.state !== "running") return;
+    const filter = ctx.createBiquadFilter();
+    filter.type = "lowpass";
+    filter.frequency.value = 1100;
+    filter.connect(this.master);
+    [294, 370, 440, 587, 440].forEach((hz, i) => {
+      const at = ctx.currentTime + i * 0.11;
+      const osc = ctx.createOscillator();
+      osc.type = "triangle";
+      osc.frequency.value = hz;
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0, at);
+      gain.gain.linearRampToValueAtTime(0.14, at + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.001, at + 0.36);
+      osc.connect(gain).connect(filter);
+      osc.start(at);
+      osc.stop(at + 0.38);
+    });
+  }
+
   /** Auto-pause ducks the master to zero; resumes respect the mute toggle. */
   setDucked(ducked: boolean): void {
     this.ducked = ducked;
