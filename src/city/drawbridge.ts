@@ -98,6 +98,16 @@ export class Drawbridge {
     return this.angle > 0.02;
   }
 
+  /** Current cycle clock in seconds (`DOWN_SECONDS = 22`, then raises for `4 + 16 + 4` s). */
+  get cycleClock(): number {
+    return this.clock;
+  }
+
+  /** Seconds until the drawbridge starts raising (0 while raising or already up). */
+  get secondsToRaise(): number {
+    return this.clock < DOWN_SECONDS ? DOWN_SECONDS - this.clock : 0;
+  }
+
   step(dt: number): void {
     this.clock = (this.clock + dt) % CYCLE;
     const t = this.clock;

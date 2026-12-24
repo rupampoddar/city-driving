@@ -52,7 +52,14 @@ export class CityMap {
   }
 
   /** `yaw` 0 is north; positive turns east. */
-  drawMini(x: number, z: number, yaw: number, speed: number, races: Races): void {
+  drawMini(
+    x: number,
+    z: number,
+    yaw: number,
+    speed: number,
+    races: Races,
+    dashTarget: RacePoint | null = null,
+  ): void {
     const ctx = this.mini;
     const size = this.miniSize;
     const half = size / 2;
@@ -83,8 +90,10 @@ export class CityMap {
       my = Math.min(size - inset, Math.max(inset, my));
       dot(ctx, mx, my, off ? 4 : 6, color);
     };
-    if (races.phase === "roam") for (const race of RACES) mark(race.start, COLORS.race, true);
-    else {
+    if (races.phase === "roam") {
+      for (const race of RACES) mark(race.start, COLORS.race, true);
+      if (dashTarget) mark(dashTarget, COLORS.gate, true);
+    } else {
       races.current?.checkpoints.forEach((p, i) => {
         const next = races.collected.indexOf(false);
         if (!races.collected[i] && (races.current!.anyOrder || i <= next + 1)) mark(p, COLORS.gate, true);
@@ -101,6 +110,7 @@ export class CityMap {
     races: Races,
     traps: readonly MapTrapMarker[] = [],
     jumps: readonly MapJumpMarker[] = [],
+    dashTarget: RacePoint | null = null,
   ): void {
     const ctx = this.full;
     const size = this.fullSize;
@@ -158,6 +168,12 @@ export class CityMap {
         dot(ctx, mx, my, 7, COLORS.race);
         ctx.textAlign = mx > size - 90 ? "right" : "center";
         label(ctx, race.name, mx > size - 90 ? mx - 12 : mx, mx > size - 90 ? my : my + 17, "#ffd488");
+      }
+      if (dashTarget) {
+        const [mx, my] = to(dashTarget);
+        dot(ctx, mx, my, 7, COLORS.gate);
+        ctx.textAlign = "center";
+        label(ctx, "Street dash", mx, my - 15, "#a6f5e8");
       }
     } else {
       races.current?.checkpoints.forEach((p, i) => {

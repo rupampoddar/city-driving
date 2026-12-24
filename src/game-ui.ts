@@ -60,9 +60,10 @@ export class GameUi {
   }
 
   /** `bearing` is the target direction relative to the view, 0 = straight ahead. */
-  race(races: Races, aim: { bearing: number; distance: number } | null, cars: HiddenCars): void {
+  race(races: Races, aim: { bearing: number; distance: number } | null, cars: HiddenCars, dashOffer = false): void {
     const { phase, current } = races;
     if (phase === "roam" && !races.nearby && cars.nearby) this.offerCar(cars.nearby, cars);
+    else if (phase === "roam" && !races.nearby && !cars.nearby && dashOffer) this.offerDash();
     else this.showPrompt(phase === "roam" ? races.nearby : null, races);
 
     const active = current !== null && (phase === "racing" || phase === "countdown");
@@ -165,6 +166,19 @@ export class GameUi {
     const hint = $("secret-hint");
     hint.textContent = summary.hint ?? "You found every secret.";
     hint.classList.toggle("done", summary.hint === null);
+  }
+
+  private offerDash(): void {
+    const id = "dash:offer";
+    if (id === this.promptId) return;
+    this.promptId = id;
+    this.prompt.hidden = false;
+    this.dismissIntro();
+    this.prompt.classList.remove("car");
+    text($("prompt-name"), "Street racer");
+    text($("prompt-blurb"), "Quick dash to a beacon across town. Press H to race.");
+    text($("prompt-action"), "Honk (H)");
+    text($("prompt-best"), "Or ignore it");
   }
 
   private offerCar(car: CarSpec, cars: HiddenCars): void {

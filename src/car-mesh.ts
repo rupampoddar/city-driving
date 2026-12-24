@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { paint } from "./car-models";
-import { restingDroop, type CarSpec } from "./cars";
+import { restingDroop, type CarId, type CarSpec } from "./cars";
 import type { WheelState } from "./vehicle";
 
 /**
@@ -28,10 +28,26 @@ const Y_AXIS = new THREE.Vector3(0, 1, 0);
 const GHOST_COLOR = 0x8ea4b8;
 let blobTexture: THREE.Texture | null = null;
 
+/** Primary body-paint hexes from `car-models.ts` so repainting leaves glass, trim and stripes crisp. */
+const BODY_PAINTS: Record<CarId, readonly number[]> = {
+  hatchback: [0xd9472b],
+  muscle: [0x1f55b5],
+  offroader: [0xcfa650],
+  bus: [0xdd6b27],
+  sofa: [0x2b8a86, 0x37a39c],
+};
+
+const _c0 = new THREE.Color();
+const _c1 = new THREE.Color();
+
 export class CarMesh {
   readonly root = new THREE.Group();
   readonly shadow: THREE.Mesh;
+  paintColor: number | null = null;
   private readonly chassis = new THREE.Group();
+  private readonly bodyGeometry: THREE.BufferGeometry;
+  private readonly baseColors: Float32Array | null;
+  private readonly paintMask: Uint8Array | null;
   private readonly wheelMeshes: THREE.Mesh[] = [];
   /** Wheel centres re-derived from the interpolated chassis, not the physics one. */
   private readonly wheelCenters: THREE.Vector3[] = [];
@@ -41,16 +57,37 @@ export class CarMesh {
   /** A ghost is a see-through copy in one pale colour, so it never reads as a real car. */
   constructor(spec: CarSpec, ghost = false) {
     const model = spec.build();
+    this.bodyGeometry = model.body;
     const material = ghost
       ? new THREE.MeshLambertMaterial({ color: GHOST_COLOR, flatShading: true, transparent: true, opacity: 0.45 })
       : new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
     this.brakeLights = new THREE.MeshBasicMaterial({ color: 0x3d0a06 });
     this.chassis.add(new THREE.Mesh(model.body, material));
     if (!ghost) {
+      const colorAttr = model.body.getAttribute("color") as THREE.BufferAttribute;
+      this.baseColors = Float32Array.from(colorAttr.array as Float32Array);
+      const targets = BODY_PAINTS[spec.id].map((hex) => new THREE.Color(hex));
+      const mask = new Uint8Array(colorAttr.count);
+      for (let i = 0; i < colorAttr.count; i++) {
+        const r = this.baseColors[i * 3];
+        const g = this.baseColors[i * 3 + 1];
+        const b = this.baseColors[i * 3 + 2];
+        for (let t = 0; t < targets.length; t++) {
+          const c = targets[t];
+          if (Math.abs(r - c.r) < 0.02 && Math.abs(g - c.g) < 0.02 && Math.abs(b - c.b) < 0.02) {
+            mask[i] = t + 1;
+            break;
+          }
+        }
+      }
+      this.paintMask = mask;
       this.chassis.add(
         new THREE.Mesh(model.head, new THREE.MeshBasicMaterial({ vertexColors: true })),
         new THREE.Mesh(model.tail, this.brakeLights),
       );
+    } else {
+      this.baseColors = null;
+      this.paintMask = null;
     }
     this.root.add(this.chassis);
 
@@ -119,6 +156,25 @@ export class CarMesh {
 
     this.brakeLights.color.setHex(braking ? 0xff3b2f : 0x3d0a06);
     this.updateShadow(position, quaternion, wheels);
+  }
+
+  /** Applies a fresh body-paint coat while preserving glass, trim, stripes and wheels. */
+  repaint(hex: number): void {
+    if (!this.baseColors || !this.paintMask) return;
+    const attr = this.bodyGeometry.getAttribute("color") as THREE.BufferAttribute;
+    const arr = attr.array as Float32Array;
+    _c0.setHex(hex);
+    _c1.copy(_c0).offsetHSL(0, -0.04, 0.08);
+    for (let i = 0; i < this.paintMask.length; i++) {
+      const m = this.paintMask[i];
+      if (m === 0) continue;
+      const c = m === 1 ? _c0 : _c1;
+      arr[i * 3] = c.r;
+      arr[i * 3 + 1] = c.g;
+      arr[i * 3 + 2] = c.b;
+    }
+    attr.needsUpdate = true;
+    this.paintColor = hex;
   }
 
   private updateShadow(
