@@ -151,6 +151,8 @@ interface Car {
   loose: boolean;
   waiting: number;
   honked: number;
+  /** Lateral pull-over toward the right kerb when an emergency vehicle approaches. */
+  yieldOffset: number;
   position: THREE.Vector3;
   heading: THREE.Vector2;
 }
@@ -171,6 +173,14 @@ export interface PlayerProbe {
   heading: THREE.Vector3;
   /** Half-width and half-length of the car you are in. */
   reach: readonly [number, number];
+}
+
+export interface TrafficObstacle {
+  readonly position: THREE.Vector3;
+  readonly velocity: THREE.Vector3;
+  readonly heading: THREE.Vector2;
+  readonly reach: readonly [number, number];
+  readonly early: boolean;
 }
 
 export class Traffic {
@@ -233,6 +243,7 @@ export class Traffic {
           loose: false,
           waiting: 0,
           honked: 0,
+          yieldOffset: 0,
           position: new THREE.Vector3(0, -50, 0),
           heading: new THREE.Vector2(0, -1),
         });
@@ -289,27 +300,90 @@ export class Traffic {
     }
   }
 
-  step(dt: number, player: PlayerProbe): void {
+  /** True when no traffic car sits within `radius` (plus its own half-length) of (x, z). */
+  isClear(x: number, z: number, radius: number): boolean {
+    for (const car of this.cars) {
+      const margin = radius + MODELS[car.model].half[2];
+      if (Math.hypot(car.position.x - x, car.position.z - z) < margin) return false;
+    }
+    return true;
+  }
+
+  /** Closest clear gap ahead of a moving vehicle in its corridor, or Infinity if clear. */
+  aheadGap(
+    x: number,
+    z: number,
+    dirX: number,
+    dirZ: number,
+    halfW: number,
+    halfL: number,
+    look: number,
+  ): number {
+    let gap = Infinity;
+    for (const car of this.cars) {
+      const dx = car.position.x - x;
+      const dz = car.position.z - z;
+      const ahead = dx * dirX + dz * dirZ;
+      if (ahead <= -halfL || ahead > look + halfL + 6) continue;
+      const side = Math.abs(dx * -dirZ + dz * dirX);
+      const spec = MODELS[car.model];
+      const dot = Math.abs(dirX * car.heading.x + dirZ * car.heading.y);
+      const cross = Math.abs(dirX * car.heading.y - dirZ * car.heading.x);
+      const projW = spec.half[0] * dot + spec.half[2] * cross;
+      const projL = spec.half[2] * dot + spec.half[0] * cross;
+      if (side > halfW + projW + 0.35) continue;
+      const free = ahead - halfL - projL;
+      if (free < gap) gap = free;
+    }
+    return gap;
+  }
+
+  /** True when a same-direction traffic car sits in or yielding beside the corridor. */
+  hasSameLaneTraffic(
+    x: number,
+    z: number,
+    dirX: number,
+    dirZ: number,
+    halfW: number,
+    halfL: number,
+    back: number,
+    look: number,
+  ): boolean {
+    for (const car of this.cars) {
+      if (car.loose) continue;
+      if (dirX * car.heading.x + dirZ * car.heading.y < 0.5) continue;
+      const dx = car.position.x - x;
+      const dz = car.position.z - z;
+      const ahead = dx * dirX + dz * dirZ;
+      const spec = MODELS[car.model];
+      if (ahead < -(halfL + spec.half[2] + back) || ahead > look + halfL + spec.half[2]) continue;
+      const right = dx * -dirZ + dz * dirX;
+      if (right > -(halfW + spec.half[0] + 0.6) && right < halfW + spec.half[0] + 3.4) return true;
+    }
+    return false;
+  }
+
+  step(dt: number, player: PlayerProbe, extra: TrafficObstacle | null = null): void {
     this.clock += dt;
     this.paintSignals();
 
     for (const car of this.cars) {
       const distance = Math.hypot(car.position.x - player.position.x, car.position.z - player.position.z);
       if (distance > RECYCLE || car.position.y < -8) {
-        this.place(car, player.position, SPAWN_MIN);
+        this.place(car, player.position, SPAWN_MIN, extra);
         continue;
       }
       if (car.loose) {
         this.followBody(car);
         // A wreck tidies itself away once you have driven off.
-        if (distance > 130) this.place(car, player.position, SPAWN_MIN);
+        if (distance > 130) this.place(car, player.position, SPAWN_MIN, extra);
         continue;
       }
       if (distance < 22 && this.aboutToTouch(car, player)) {
         this.letGo(car);
         continue;
       }
-      this.drive(car, dt, player, distance);
+      this.drive(car, dt, player, distance, extra);
     }
   }
 
@@ -362,7 +436,7 @@ export class Traffic {
 
   // --- Driving --------------------------------------------------------------
 
-  private drive(car: Car, dt: number, player: PlayerProbe, distance: number): void {
+  private drive(car: Car, dt: number, player: PlayerProbe, distance: number, extra: TrafficObstacle | null): void {
     const spec = MODELS[car.model];
     let target = car.cruise;
     if (!car.leg.to) target = Math.min(target, car.leg.length < 11 ? 5 : 7.5);
@@ -396,7 +470,55 @@ export class Traffic {
       if (other !== car) scan(other.position.x, other.position.z, MODELS[other.model].half[2]);
     }
     const playerAhead = distance < 40 && scan(player.position.x, player.position.z, player.reach[1] + 0.1);
+    if (extra) {
+      // Project the event vehicle's oriented footprint so crossing trucks/engines are seen at full length.
+      const edx = extra.position.x - car.position.x;
+      const edz = extra.position.z - car.position.z;
+      const eahead = edx * car.heading.x + edz * car.heading.y;
+      const eside = Math.abs(edx * -car.heading.y + edz * car.heading.x);
+      const dot = Math.abs(car.heading.x * extra.heading.x + car.heading.y * extra.heading.y);
+      const cross = Math.abs(car.heading.x * extra.heading.y - car.heading.y * extra.heading.x);
+      const projW = extra.reach[0] * dot + extra.reach[1] * cross;
+      const projL = extra.reach[1] * dot + extra.reach[0] * cross;
+      if (eahead > -projL && eahead <= look + spec.half[2] + projL + 2 && eside <= spec.half[0] + projW + 0.8) {
+        const free = eahead - spec.half[2] - projL - 0.8;
+        if (free < gap) gap = free;
+      }
+      // Hold at the stop line when a screaming emergency vehicle is crossing the upcoming junction.
+      if (extra.early && car.leg.to) {
+        const jdist = Math.hypot(extra.position.x - car.leg.to.x, extra.position.z - car.leg.to.z);
+        const remaining = car.leg.length - car.s - spec.half[2] - 5;
+        if (jdist < 52 && remaining > -1.5 && remaining < 32) {
+          target = Math.min(target, Math.sqrt(Math.max(0, 2 * 5 * remaining)));
+        }
+      }
+    }
     if (gap < Infinity) target = Math.min(target, Math.sqrt(Math.max(0, 2 * 5 * (gap - 2.2))));
+
+    // Pull over to the right kerb when an emergency vehicle approaches from behind.
+    let wantYield = 0;
+    if (extra?.early && car.leg.to) {
+      const ex = extra.heading.x;
+      const ez = extra.heading.y;
+      const dx = car.position.x - extra.position.x;
+      const dz = car.position.z - extra.position.z;
+      const along = dx * ex + dz * ez;
+      const side = Math.abs(dx * -ez + dz * ex);
+      const sameWay = ex * car.heading.x + ez * car.heading.y > 0.5;
+      const unyieldedSide = Math.max(0, side - car.yieldOffset);
+      if (
+        sameWay &&
+        along > -(extra.reach[1] + spec.half[2] + 3) &&
+        along < 68 &&
+        unyieldedSide < extra.reach[0] + spec.half[0] + 3.6
+      ) {
+        const room = Math.max(0, car.leg.edge.width / 2 - spec.half[0] - car.lane - 0.35);
+        wantYield = Math.min(3.4, room);
+        const remaining = car.leg.length - car.s - spec.half[2] - 5;
+        target = Math.min(target, remaining < 8 ? 0 : 1.5);
+      }
+    }
+    car.yieldOffset += clamp(wantYield - car.yieldOffset, -1.8 * dt, 4.2 * dt);
 
     const rate = target < car.speed ? 9 : 3.4;
     car.speed += clamp(target - car.speed, -rate * dt, rate * dt);
@@ -409,7 +531,7 @@ export class Traffic {
       }
       // Gridlock behind a wreck clears itself out of sight.
       if (car.waiting > 14 && distance > 70) {
-        this.place(car, player.position, SPAWN_MIN);
+        this.place(car, player.position, SPAWN_MIN, extra);
         return;
       }
     } else {
@@ -433,7 +555,8 @@ export class Traffic {
     const u = 1 - t;
     _point.set(u * u * p0.x + 2 * u * t * p1.x + t * t * p2.x, u * u * p0.y + 2 * u * t * p1.y + t * t * p2.y);
     _tangent.set(u * (p1.x - p0.x) + t * (p2.x - p1.x), u * (p1.y - p0.y) + t * (p2.y - p1.y)).normalize();
-    car.position.set(_point.x, 0, _point.y);
+    // Shift toward the right kerb when yielding to an emergency vehicle.
+    car.position.set(_point.x - _tangent.y * car.yieldOffset, 0, _point.y + _tangent.x * car.yieldOffset);
     car.heading.copy(_tangent);
   }
 
@@ -542,7 +665,7 @@ export class Traffic {
 
   // --- Pool -----------------------------------------------------------------
 
-  private place(car: Car, player: THREE.Vector3, min: number): void {
+  private place(car: Car, player: THREE.Vector3, min: number, extra: TrafficObstacle | null = null): void {
     const spec = MODELS[car.model];
     for (let attempt = 0; attempt < 40; attempt++) {
       const edge = EDGES[Math.floor(this.random() * EDGES.length)];
@@ -556,12 +679,14 @@ export class Traffic {
       const distance = Math.hypot(x - player.x, z - player.z);
       if (distance < min || distance > SPAWN_MAX) continue;
       if (this.cars.some((o) => o !== car && Math.hypot(o.position.x - x, o.position.z - z) < 14)) continue;
+      if (extra && Math.hypot(extra.position.x - x, extra.position.z - z) < extra.reach[1] + 16) continue;
 
       car.leg = leg;
       car.s = s;
       car.cruise = spec.speed * (0.85 + this.random() * 0.35);
       car.speed = car.cruise;
       car.waiting = 0;
+      car.yieldOffset = 0;
       if (car.loose) {
         car.loose = false;
         car.body.setLinvel({ x: 0, y: 0, z: 0 }, false);

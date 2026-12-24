@@ -32,6 +32,10 @@ export class CarAudio {
   private rumble!: NoiseLayer;
   private hiss!: NoiseLayer;
   private wind!: NoiseLayer;
+  private sirenA: OscillatorNode | null = null;
+  private sirenB: OscillatorNode | null = null;
+  private sirenGain: GainNode | null = null;
+  private sirenPhase = 0;
   private started = false;
   private muted = false;
   /** Auto-pause ducking: independent of the user's mute toggle. */
@@ -84,8 +88,67 @@ export class CarAudio {
     this.rumble = this.layer("lowpass", 160, 0.5);
     this.hiss = this.layer("bandpass", 850, 0.5);
     this.wind = this.layer("bandpass", 420, 0.45);
+    this.startSiren(ctx);
 
     void this.startCar(ctx);
+  }
+
+  /** Low, rough two-tone mechanical fire siren, muted at zero gain until needed. */
+  private startSiren(ctx: AudioContext): void {
+    const filter = ctx.createBiquadFilter();
+    filter.type = "lowpass";
+    filter.frequency.value = 760;
+    filter.Q.value = 0.85;
+
+    const tremolo = ctx.createGain();
+    tremolo.gain.value = 0.88;
+    const rotor = ctx.createOscillator();
+    rotor.type = "triangle";
+    rotor.frequency.value = 24;
+    const rotorDepth = ctx.createGain();
+    rotorDepth.gain.value = 0.12;
+    rotor.connect(rotorDepth).connect(tremolo.gain);
+    rotor.start();
+
+    const gain = ctx.createGain();
+    gain.gain.value = 0;
+
+    const a = ctx.createOscillator();
+    a.type = "sawtooth";
+    a.frequency.value = 310;
+    const b = ctx.createOscillator();
+    b.type = "sawtooth";
+    b.frequency.value = 310;
+    b.detune.value = 9;
+
+    a.connect(filter);
+    b.connect(filter);
+    filter.connect(tremolo).connect(gain).connect(this.master);
+    a.start();
+    b.start();
+
+    this.sirenA = a;
+    this.sirenB = b;
+    this.sirenGain = gain;
+  }
+
+  /** Distance-faded fire-engine siren. Pass null to silence cleanly. */
+  setSiren(distance: number | null, dt = 0): void {
+    const ctx = this.context;
+    if (!ctx || ctx.state !== "running" || !this.sirenGain || !this.sirenA || !this.sirenB) return;
+    const now = ctx.currentTime;
+    if (distance === null || distance >= 150) {
+      this.sirenGain.gain.setTargetAtTime(0, now, 0.06);
+      return;
+    }
+    this.sirenPhase += Math.max(0, dt);
+    const high = Math.floor(this.sirenPhase / 0.55) % 2 === 1;
+    const hz = high ? 405 : 310;
+    const falloff = 1 - distance / 150;
+    const level = 0.075 * falloff * falloff;
+    this.sirenA.frequency.setTargetAtTime(hz, now, 0.03);
+    this.sirenB.frequency.setTargetAtTime(hz, now, 0.03);
+    this.sirenGain.gain.setTargetAtTime(level, now, 0.06);
   }
 
   private async startCar(ctx: AudioContext): Promise<void> {

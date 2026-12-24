@@ -2,6 +2,7 @@ import type { CarSpec } from "./cars";
 import type { District } from "./city/layout";
 import type { HiddenCars } from "./hidden-cars";
 import { formatTime, medalFor, type RaceDef, type Races } from "./races";
+import type { DiscoverySummary } from "./surprises";
 
 /**
  * The player's screen: speed, street sign, map, and whatever a race needs. Every
@@ -145,6 +146,25 @@ export class GameUi {
           })
         : [Object.assign(document.createElement("li"), { textContent: "You found every hidden car." })]),
     );
+  }
+
+  /** Compact discovery counts below the hidden-car hints on the map panel. */
+  discoveries(summary: DiscoverySummary): void {
+    const items: HTMLLIElement[] = [];
+    const add = (label: string, value: string) => {
+      const row = document.createElement("li");
+      const b = document.createElement("b");
+      b.textContent = label;
+      row.append(b, value);
+      items.push(row);
+    };
+    add("Speed traps", `${summary.trapsFound} of ${summary.trapsTotal}`);
+    add("Named jumps", `${summary.jumpsFound} of ${summary.jumpsTotal}`);
+    add("Secrets", `${summary.secretsFound} of ${summary.secretsTotal}`);
+    $("discoveries").replaceChildren(...items);
+    const hint = $("secret-hint");
+    hint.textContent = summary.hint ?? "You found every secret.";
+    hint.classList.toggle("done", summary.hint === null);
   }
 
   private offerCar(car: CarSpec, cars: HiddenCars): void {

@@ -131,15 +131,20 @@
         position: fixed; inset: 0; z-index: 4; display: grid; place-content: safe center;
         overflow-y: auto; background: rgba(18, 23, 27, 0.9);
       }
-      #map-panel .sheet { display: flex; gap: 34px; align-items: center; padding: 20px; }
-      #fullmap { width: min(640px, 84vh, 56vw); height: auto; aspect-ratio: 1; border-radius: 12px; border: 3px solid rgba(243, 244, 241, 0.92); }
-      #map-panel h2 { margin: 0 0 9px; font-size: 21px; font-weight: 720; }
-      #map-panel .side { width: 350px; font-size: 14px; }
-      #map-panel ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
-      #owned li { display: grid; grid-template-columns: 92px 1fr; gap: 14px; color: var(--dim); }
+      #map-panel .sheet { display: flex; gap: 28px; align-items: center; padding: 16px 20px; }
+      #fullmap { width: min(620px, 84vh, 54vw); height: auto; aspect-ratio: 1; border-radius: 12px; border: 3px solid rgba(243, 244, 241, 0.92); }
+      #map-panel h2 { margin: 0 0 6px; font-size: 18px; font-weight: 720; }
+      #map-panel .side { width: 372px; font-size: 13.5px; }
+      #map-panel ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 3px; }
+      #owned li { display: grid; grid-template-columns: 88px 1fr; gap: 12px; color: var(--dim); }
       #owned b { color: var(--text); font-weight: 650; white-space: nowrap; }
-      #map-panel #hints { margin: 8px 0 16px; font-weight: 600; color: #ffd488; }
-      #map-panel dl { margin: 0; display: grid; grid-template-columns: auto auto; gap: 5px 20px; align-items: baseline; }
+      #map-panel #hints { margin: 6px 0 10px; font-weight: 600; color: #ffd488; }
+      #discoveries { margin: 0 0 4px; }
+      #discoveries li { display: grid; grid-template-columns: 108px 1fr; gap: 12px; color: var(--dim); }
+      #discoveries b { color: var(--text); font-weight: 650; white-space: nowrap; }
+      #secret-hint { margin: 0 0 10px; color: #9ad7c9; font-weight: 550; }
+      #secret-hint.done { color: var(--dim); font-weight: 450; }
+      #map-panel dl { margin: 0; display: grid; grid-template-columns: auto auto; gap: 4px 16px; align-items: baseline; }
       #map-panel dt { color: var(--dim); white-space: nowrap; }
       #map-panel dd { margin: 0; white-space: nowrap; }
 
@@ -242,6 +247,9 @@
           <h2>Cars</h2>
           <ul id="owned"></ul>
           <ul id="hints"></ul>
+          <h2>Around the city</h2>
+          <ul id="discoveries"></ul>
+          <p id="secret-hint"></p>
           <h2>Controls</h2>
           <dl>
             <dt>Drive and steer</dt><dd><kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> or arrows</dd>

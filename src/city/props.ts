@@ -154,6 +154,8 @@ export class Props {
   private readonly moved = new Set<Prop>();
   /** Props a car got stuck on top of, which it now passes through. */
   private readonly under = new Set<Prop>();
+  /** Bodies restored one step ago so Rapier updates their broadphase AABB before sleeping. */
+  private readonly toSleep = new Set<Prop>();
   private readonly dirty = new Set<PropKind>();
 
   constructor(
@@ -197,6 +199,12 @@ export class Props {
 
   /** After the world step: follow whatever is awake. Returns how many were newly hit. */
   step(player: THREE.Vector3): number {
+    for (const prop of this.toSleep) {
+      prop.body.setLinvel({ x: 0, y: 0, z: 0 }, false);
+      prop.body.setAngvel({ x: 0, y: 0, z: 0 }, false);
+      prop.body.sleep();
+    }
+    this.toSleep.clear();
     let fresh = 0;
     this.world.forEachActiveRigidBody((body) => {
       const prop = this.byHandle.get(body.handle);
@@ -255,11 +263,12 @@ export class Props {
   private restore(prop: Prop): void {
     if (this.under.has(prop)) this.solidify(prop);
     _quaternion.setFromAxisAngle(Y_AXIS, prop.yaw);
-    prop.body.setTranslation(prop.home, false);
-    prop.body.setRotation(_quaternion, false);
+    // Wake for one step so Rapier updates the broadphase AABB at `home`, then sleep on the next step.
+    prop.body.setTranslation(prop.home, true);
+    prop.body.setRotation(_quaternion, true);
     prop.body.setLinvel({ x: 0, y: 0, z: 0 }, false);
     prop.body.setAngvel({ x: 0, y: 0, z: 0 }, false);
-    prop.body.sleep();
+    this.toSleep.add(prop);
     prop.moved = false;
     this.moved.delete(prop);
     this.meshes.get(prop.kind)!.setMatrixAt(prop.index, _matrix.compose(prop.home, _quaternion, _one));
