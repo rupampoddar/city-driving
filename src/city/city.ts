@@ -22,6 +22,8 @@ import {
 } from "./layout";
 import {
   Batch,
+  HAZE_FAR,
+  HAZE_NEAR,
   STYLE,
   SUN_DIRECTION,
   bakeShadows,
@@ -33,6 +35,7 @@ import {
 import { Hill, distanceToClimb } from "./hill";
 import { Drawbridge } from "./drawbridge";
 import { buildLoop } from "./loop";
+import { buildTowers, towerAt, towerHeight, towerShadows } from "./towers";
 import type { PropKind, PropSpawn } from "./props";
 
 /**
@@ -45,6 +48,9 @@ const KERB_COLLISION = (KERB_GROUP << 16) | 0xffff;
 const ASPHALT = 0x595c62;
 const YARD = 0x5b5b5a;
 const LAWN = 0x779c4c;
+const COUNTRYSIDE = 0x6f9150;
+/** How far the land and the river go on past the city, to the foot of the hills. */
+const LAND_HALF = 2300;
 const PAINT = 0xe4e2da;
 const PAINT_YELLOW = 0xe0ac3a;
 
@@ -75,6 +81,8 @@ interface Building {
   h: number;
   color: number;
   style: number;
+  /** Its plot belongs to a giant tower, so it is neither drawn nor casts a shadow. */
+  replaced?: boolean;
 }
 
 const FACADE_GEOMETRY = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0);
@@ -105,13 +113,14 @@ export class City {
   ) {
     const horizon = new THREE.Color(0xdfe6e4);
     scene.background = horizon;
-    scene.fog = new THREE.Fog(horizon, 160, 1050);
+    scene.fog = new THREE.Fog(horizon, HAZE_NEAR, HAZE_FAR);
     this.sky = buildSky(scene, horizon, new THREE.Color(0x4f93cf));
     const sun = new THREE.DirectionalLight(0xffe9c8, 2.5);
     sun.position.copy(SUN_DIRECTION).multiplyScalar(200);
     scene.add(sun, new THREE.HemisphereLight(0xcfe2f5, 0x9a917f, 2.1));
 
     this.buildGround();
+    this.buildCountryside();
     this.buildQuays();
     this.buildBridges();
     for (const block of BLOCKS) this.buildBlock(block);
@@ -124,6 +133,7 @@ export class City {
     this.buildRamps();
 
     for (const b of this.buildings) {
+      if (b.replaced) continue;
       this.casters.push({
         x0: b.x - b.w / 2,
         x1: b.x + b.w / 2,
@@ -138,6 +148,7 @@ export class City {
       const r = 2.1 * t.scale;
       this.casters.push({ x0: t.x - r, x1: t.x + r, z0: t.z - r, z1: t.z + r, y0: 3 * t.scale, height: 2.5 * t.scale, round: true });
     }
+    this.casters.push(...towerShadows());
     const shade = bakeShadows(this.casters, 2048);
 
     this.hill = new Hill(scene, rapier, world, shade);
@@ -148,7 +159,7 @@ export class City {
     buildLoop(scene, rapier, world, HARBOUR.x0 + 26, HARBOUR.z1 - 34);
 
     this.water = new THREE.Mesh(
-      new THREE.PlaneGeometry(WORLD_HALF * 4, RIVER.z1 - RIVER.z0 + 2).rotateX(-Math.PI / 2),
+      new THREE.PlaneGeometry(LAND_HALF * 2, RIVER.z1 - RIVER.z0 + 2).rotateX(-Math.PI / 2),
       makeWaterMaterial(),
     );
     this.water.position.set(0, RIVER.waterY, (RIVER.z0 + RIVER.z1) / 2);
@@ -197,6 +208,23 @@ export class City {
       this.slab({ x0: -w, x1: w, z0, z1 }, -4, 0);
       this.paving.flat(-w, z0, w, z1, 0, ASPHALT);
     }
+  }
+
+  /** Land past the edge of the city, only to look at. */
+  private buildCountryside(): void {
+    const land = new Batch();
+    const w = WORLD_HALF;
+    const far = LAND_HALF;
+    const bed = RIVER.waterY - 1;
+    land.flat(-far, -far, far, -w, 0, COUNTRYSIDE);
+    land.flat(-far, w, far, far, 0, COUNTRYSIDE);
+    for (const [x0, x1] of [[-far, -w], [w, far]]) {
+      land.flat(x0, -w, x1, RIVER.z0, 0, COUNTRYSIDE);
+      land.flat(x0, RIVER.z1, x1, w, 0, COUNTRYSIDE);
+      land.quad([x0, bed, RIVER.z0], [x1, bed, RIVER.z0], [x1, 0, RIVER.z0], [x0, 0, RIVER.z0], [0, 0, 1], COUNTRYSIDE);
+      land.quad([x1, bed, RIVER.z1], [x0, bed, RIVER.z1], [x0, 0, RIVER.z1], [x1, 0, RIVER.z1], [0, 0, -1], COUNTRYSIDE);
+    }
+    this.scene.add(new THREE.Mesh(land.build(), new THREE.MeshLambertMaterial({ vertexColors: true })));
   }
 
   private raise(rect: Rect, color: number): void {
@@ -433,19 +461,23 @@ export class City {
     }
 
     this.footprints.push(rect);
-    this.slab({ x0: x - w / 2, x1: x + w / 2, z0: z - d / 2, z1: z + d / 2 }, 0, h);
+    // A giant takes the plot over, but the building it replaces is still worked out
+    // below: skipping it would shift the random numbers for the rest of the city.
+    const tower = towerAt(x, z);
+    const replaced = tower !== undefined;
+    this.slab({ x0: x - w / 2, x1: x + w / 2, z0: z - d / 2, z1: z + d / 2 }, 0, tower ? towerHeight(tower) : h);
 
     if (h > 48) {
       // Podium, tower, crown.
       const podium = 14 + r() * 8;
       const inset = 3 + r() * 2;
-      this.buildings.push({ x, z, y: 0, w, d, h: podium, color, style });
+      this.buildings.push({ x, z, y: 0, w, d, h: podium, color, style, replaced });
       const tw = w - inset * 2;
       const td = d - inset * 2;
-      this.buildings.push({ x, z, y: podium, w: tw, d: td, h: h - podium, color, style });
+      this.buildings.push({ x, z, y: podium, w: tw, d: td, h: h - podium, color, style, replaced });
       if (r() < 0.6) {
         const k = 0.62;
-        this.buildings.push({ x, z, y: h, w: tw * k, d: td * k, h: 6 + r() * 12, color, style });
+        this.buildings.push({ x, z, y: h, w: tw * k, d: td * k, h: 6 + r() * 12, color, style, replaced });
       }
       return;
     }
@@ -728,10 +760,15 @@ export class City {
     };
 
     const geometry = FACADE_GEOMETRY.clone();
-    const facade = new Float32Array(this.buildings.length * 3);
-    this.buildings.forEach((b, i) => facade.set([b.style, this.random(), b.y], i * 3));
+    // Every building draws its number, replaced or not, to keep the sequence.
+    const seeded = this.buildings.map((b) => ({ b, seed: this.random() })).filter(({ b }) => !b.replaced);
+    const drawn = seeded.map(({ b }) => b);
+    const facade = new Float32Array(drawn.length * 3);
+    seeded.forEach(({ b, seed }, i) => facade.set([b.style, seed, b.y], i * 3));
     geometry.setAttribute("aFacade", new THREE.InstancedBufferAttribute(facade, 3));
-    fill(new THREE.InstancedMesh(geometry, makeFacadeMaterial(), this.buildings.length), this.buildings);
+    const material = makeFacadeMaterial();
+    fill(new THREE.InstancedMesh(geometry, material, drawn.length), drawn);
+    buildTowers(this.scene, FACADE_GEOMETRY, material);
 
     // Pitched roofs: a unit prism with its ridge along X.
     const roof = new Batch();
@@ -834,7 +871,7 @@ function makeWaterMaterial(): THREE.ShaderMaterial {
         float fresnel = pow(1.0 - clamp(view.y, 0.0, 1.0), 3.0);
         vec3 c = mix(vec3(0.06, 0.24, 0.29), vec3(0.62, 0.76, 0.82), fresnel * 0.8);
         c += smoothstep(0.72, 0.98, ripple) * 0.12;
-        float haze = smoothstep(160.0, 1050.0, distance(cameraPosition, vWorld));
+        float haze = smoothstep(${HAZE_NEAR.toFixed(1)}, ${HAZE_FAR.toFixed(1)}, distance(cameraPosition, vWorld));
         gl_FragColor = vec4(mix(c, vec3(0.738, 0.791, 0.775), haze), 1.0);
         #include <colorspace_fragment>
       }`,

@@ -525,7 +525,7 @@ async function boot(): Promise<void> {
 
     carMesh.update(position, quaternion, vehicle.wheels, vehicle.telemetry.brake > 0.05);
     chase.update(position, quaternion, velocity, vehicle.telemetry, dt);
-    props.render();
+    props.render(chase.camera);
     traffic.render();
     events.render(seconds);
     surprises.render(chase.camera.position);

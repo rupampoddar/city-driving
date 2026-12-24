@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { FIRST_CAR, type CameraRig } from "./cars";
+import { VIEW_DISTANCE } from "./city/geometry";
 import type { VehicleTelemetry } from "./vehicle";
 
 /**
@@ -43,7 +44,7 @@ export class ChaseCamera {
   private initialised = false;
 
   constructor(aspect: number) {
-    this.camera = new THREE.PerspectiveCamera(BASE_FOV, aspect, 0.35, 1500);
+    this.camera = new THREE.PerspectiveCamera(BASE_FOV, aspect, 0.35, VIEW_DISTANCE);
   }
 
   /** Kick from an impact, 0..1. */
