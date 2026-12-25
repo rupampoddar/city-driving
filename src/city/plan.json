@@ -1,0 +1,1622 @@
+{
+  "AVENUES": [
+    {
+      "at": -520,
+      "width": 24,
+      "name": "West Ring"
+    },
+    {
+      "at": -400,
+      "width": 16,
+      "name": "Lantern Street"
+    },
+    {
+      "at": -300,
+      "width": 16,
+      "name": "Foundry Street"
+    },
+    {
+      "at": -200,
+      "width": 16,
+      "name": "Long Drop"
+    },
+    {
+      "at": -100,
+      "width": 16,
+      "name": "Mercer Street"
+    },
+    {
+      "at": 0,
+      "width": 24,
+      "name": "Central Avenue"
+    },
+    {
+      "at": 110,
+      "width": 16,
+      "name": "Exchange Street"
+    },
+    {
+      "at": 220,
+      "width": 16,
+      "name": "Garden Street"
+    },
+    {
+      "at": 370,
+      "width": 16,
+      "name": "Orchard Street"
+    },
+    {
+      "at": 520,
+      "width": 24,
+      "name": "East Ring"
+    }
+  ],
+  "CROSS_STREETS": [
+    {
+      "at": -520,
+      "width": 24,
+      "name": "North Ring"
+    },
+    {
+      "at": -420,
+      "width": 16,
+      "name": "Station Road"
+    },
+    {
+      "at": -330,
+      "width": 16,
+      "name": "Theatre Row"
+    },
+    {
+      "at": -240,
+      "width": 24,
+      "name": "Grand Street"
+    },
+    {
+      "at": -150,
+      "width": 16,
+      "name": "Market Street"
+    },
+    {
+      "at": -50,
+      "width": 18,
+      "name": "North Quay"
+    },
+    {
+      "at": 70,
+      "width": 18,
+      "name": "South Quay"
+    },
+    {
+      "at": 190,
+      "width": 16,
+      "name": "Mill Lane"
+    },
+    {
+      "at": 310,
+      "width": 16,
+      "name": "Cooper Road"
+    },
+    {
+      "at": 410,
+      "width": 16,
+      "name": "Kiln Road"
+    },
+    {
+      "at": 520,
+      "width": 24,
+      "name": "South Ring"
+    }
+  ],
+  "COAST_POINTS": [
+    [-1100, -2600],
+    [-1010, -1900],
+    [-960, -1300],
+    [-900, -1040],
+    [-840, -900],
+    [-770, -800],
+    [-800, -690],
+    [-745, -590],
+    [-760, -470],
+    [-725, -360],
+    [-765, -250],
+    [-740, -130],
+    [-790, -44],
+    [-600, -26],
+    [-552, -22],
+    [-552, 42],
+    [-600, 46],
+    [-770, 72],
+    [-735, 170],
+    [-750, 300],
+    [-790, 410],
+    [-755, 520],
+    [-770, 640],
+    [-690, 740],
+    [-540, 735],
+    [-430, 705],
+    [-310, 725],
+    [-210, 800],
+    [-90, 850],
+    [10, 930],
+    [110, 992],
+    [195, 955],
+    [225, 850],
+    [330, 745],
+    [470, 715],
+    [590, 765],
+    [730, 835],
+    [880, 855],
+    [1010, 960],
+    [1300, 1150],
+    [1800, 1300],
+    [2900, 1500],
+    [2900, -2600]
+  ],
+  "TOWER_SITES": [
+    {
+      "x": -34,
+      "z": -304
+    },
+    {
+      "x": 165,
+      "z": -210
+    },
+    {
+      "x": 245,
+      "z": -607
+    },
+    {
+      "x": 182,
+      "z": -606
+    },
+    {
+      "x": 309,
+      "z": -611
+    },
+    {
+      "x": 212,
+      "z": -651
+    },
+    {
+      "x": 146,
+      "z": -594
+    },
+    {
+      "x": 341,
+      "z": -589
+    }
+  ],
+  "LIGHTHOUSE": {
+    "x": 123,
+    "z": 942
+  },
+  "CIRCLE": {
+    "x": 770,
+    "z": -450,
+    "radius": 20
+  },
+  "REPAIR_PLOTS": [
+    {
+      "x": -592,
+      "z": -213,
+      "hw": 18,
+      "hd": 15
+    },
+    {
+      "x": 15,
+      "z": 632,
+      "hw": 18,
+      "hd": 14
+    },
+    {
+      "x": 635,
+      "z": -269,
+      "hw": 18,
+      "hd": 14
+    }
+  ],
+  "GRID_DISTRICTS": [
+    {
+      "name": "Hill Park",
+      "label": [370, 400],
+      "bounds": [
+        220,
+        60,
+        548,
+        548
+      ],
+      "id": "Hill Park"
+    },
+    {
+      "name": "Harbour",
+      "label": [-410, 350],
+      "bounds": [
+        -548,
+        10,
+        -200,
+        548
+      ],
+      "id": "Harbour"
+    },
+    {
+      "name": "Riverside",
+      "label": [5, 260],
+      "bounds": [
+        -548,
+        10,
+        548,
+        548
+      ],
+      "id": "Riverside"
+    },
+    {
+      "name": "Old Town",
+      "label": [-350, -285],
+      "bounds": [
+        -548,
+        -548,
+        -200,
+        10
+      ],
+      "id": "Old Town"
+    },
+    {
+      "name": "Eastside",
+      "label": [370, -285],
+      "bounds": [
+        220,
+        -548,
+        548,
+        10
+      ],
+      "id": "Eastside"
+    },
+    {
+      "name": "Downtown",
+      "label": [5, -285],
+      "bounds": [
+        -548,
+        -548,
+        548,
+        10
+      ],
+      "id": "Downtown"
+    }
+  ],
+  "OUTER_DISTRICTS": [
+    {
+      "name": "Pine Ridge",
+      "label": [20, -1280],
+      "bounds": [
+        -1100,
+        -1600,
+        1500,
+        -1010
+      ],
+      "id": "Pine Ridge"
+    },
+    {
+      "name": "Highgate",
+      "label": [890, -897],
+      "bounds": [
+        510,
+        -1010,
+        1500,
+        -740
+      ],
+      "id": "Highgate"
+    },
+    {
+      "name": "Spire District",
+      "label": [225, -666],
+      "bounds": [
+        -90,
+        -1010,
+        510,
+        -548
+      ],
+      "id": "Spire District"
+    },
+    {
+      "name": "North Beach",
+      "label": [-600, -760],
+      "bounds": [
+        -1100,
+        -1010,
+        -548,
+        -60
+      ],
+      "id": "North Beach"
+    },
+    {
+      "name": "Birch Hollow",
+      "label": [-310, -730],
+      "bounds": [
+        -548,
+        -1010,
+        -90,
+        -548
+      ],
+      "id": "Birch Hollow"
+    },
+    {
+      "name": "Eastbank Works",
+      "label": [1020, -160],
+      "bounds": [
+        548,
+        -310,
+        1500,
+        10
+      ],
+      "id": "Eastbank Works"
+    },
+    {
+      "name": "Kingswood",
+      "label": [798, -490],
+      "bounds": [
+        548,
+        -740,
+        1500,
+        -310
+      ],
+      "id": "Kingswood"
+    },
+    {
+      "name": "Port Mason",
+      "label": [1150, 525],
+      "bounds": [
+        900,
+        10,
+        1500,
+        1300
+      ],
+      "id": "Port Mason"
+    },
+    {
+      "name": "The Meadows",
+      "label": [710, 470],
+      "bounds": [
+        548,
+        10,
+        900,
+        1300
+      ],
+      "id": "The Meadows"
+    },
+    {
+      "name": "West Beach",
+      "label": [-698, 270],
+      "bounds": [
+        -1100,
+        -60,
+        -548,
+        470
+      ],
+      "id": "West Beach"
+    },
+    {
+      "name": "Harbour Point",
+      "label": [-625, 655],
+      "bounds": [
+        -1100,
+        470,
+        -548,
+        1200
+      ],
+      "id": "Harbour Point"
+    },
+    {
+      "name": "Lighthouse Point",
+      "label": [100, 1010],
+      "bounds": [
+        -20,
+        800,
+        240,
+        1100
+      ],
+      "id": "Lighthouse Point"
+    },
+    {
+      "name": "South Shore",
+      "label": [-248, 666],
+      "bounds": [
+        -548,
+        548,
+        548,
+        1200
+      ],
+      "id": "South Shore"
+    }
+  ],
+  "ROUTES": [
+    {
+      "name": "Coast Highway",
+      "kind": "highway",
+      "half": 12,
+      "softness": 26,
+      "points": [
+        [-665, -250],
+        [-654, -130],
+        [-660, 10],
+        [-652, 140],
+        [-655, 280],
+        [-684, 410],
+        [-668, 530],
+        [-600, 625],
+        [-470, 640],
+        [-330, 632],
+        [-200, 690],
+        [-85, 748],
+        [40, 772],
+        [165, 738],
+        [285, 668],
+        [430, 632],
+        [590, 672],
+        [715, 655],
+        [795, 560],
+        [800, 440],
+        [810, 330]
+      ]
+    },
+    {
+      "name": "Grand Street West",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [-520, -240],
+        [-590, -237],
+        [-665, -250]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Harbour Road",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [-520, 520],
+        [-590, 530],
+        [-668, 530]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Shore Road",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [0, 520],
+        [-14, 610],
+        [18, 690],
+        [40, 772]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Meadow Road",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [520, 310],
+        [580, 316],
+        [660, 344],
+        [740, 338],
+        [810, 330]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Heron Lane",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [-520, -420],
+        [-585, -428],
+        [-640, -370],
+        [-665, -250]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Dune Lane",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [-520, 190],
+        [-575, 198],
+        [-604, 262],
+        [-582, 335],
+        [-604, 398],
+        [-684, 410]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Willow Lane",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [-300, 520],
+        [-292, 580],
+        [-210, 612],
+        [-100, 596],
+        [-10, 600]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Orchard Bend",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [110, 520],
+        [126, 580],
+        [200, 606],
+        [290, 586],
+        [362, 582],
+        [370, 520]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Park Lane",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [520, 190],
+        [590, 172],
+        [676, 196],
+        [704, 270],
+        [660, 344]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Barley Lane",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [520, 520],
+        [600, 558],
+        [684, 520],
+        [694, 428],
+        [660, 344]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Lighthouse Track",
+      "kind": "dirt",
+      "half": 5,
+      "softness": 8,
+      "floor": 2.2,
+      "points": [
+        [40, 772],
+        [78, 846],
+        [104, 900],
+        [118, 928]
+      ]
+    },
+    {
+      "name": "Ridge Highway",
+      "kind": "highway",
+      "half": 12,
+      "softness": 22,
+      "points": [
+        [810, 330],
+        [824, 216],
+        [890, 90],
+        [937, -35],
+        [1010, -170],
+        [1140, -286],
+        [1200, -453],
+        [1170, -659],
+        [1050, -773],
+        [850, -781],
+        [664, -842],
+        [496, -997],
+        [335, -1070],
+        [220, -1080],
+        [100, -1080],
+        [-100, -1080],
+        [-240, -1080],
+        [-420, -1027],
+        [-560, -900],
+        [-696, -805],
+        [-713, -647],
+        [-690, -480],
+        [-665, -250]
+      ],
+      "fixed": "ridge"
+    },
+    {
+      "name": "Pine Ridge Trail",
+      "kind": "dirt",
+      "half": 5,
+      "softness": 11,
+      "points": [
+        [-560, -900],
+        [-594, -990],
+        [-733, -1070],
+        [-724, -1188],
+        [-580, -1282],
+        [-422, -1216],
+        [-326, -1268],
+        [-400, -1384],
+        [-215, -1420],
+        [-113, -1310],
+        [30, -1236],
+        [194, -1330],
+        [360, -1260],
+        [580, -1120],
+        [496, -997]
+      ]
+    },
+    {
+      "name": "Summit Boulevard",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [110, -520],
+        [99, -616],
+        [68, -738],
+        [80, -861],
+        [15, -921],
+        [-144, -914],
+        [-245, -983],
+        [-300, -1068]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Crown Way",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [370, -520],
+        [384, -622],
+        [354, -744],
+        [378, -884],
+        [496, -997]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Exchange Walk",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [82, -693],
+        [197, -694],
+        [276, -677],
+        [370, -681]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Museum Drive",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [67, -788],
+        [163, -824],
+        [270, -813],
+        [354, -744]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Glass Lane",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [276, -677],
+        [252, -740],
+        [270, -813]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Observatory Road",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [80, -861],
+        [192, -938],
+        [287, -910],
+        [378, -884]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Birch Avenue",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [-300, -520],
+        [-282, -624],
+        [-316, -715],
+        [-417, -803],
+        [-449, -915],
+        [-420, -1027]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Linden Road",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [-400, -520],
+        [-429, -604],
+        [-554, -650],
+        [-612, -730],
+        [-696, -805]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Netmakers Row",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [-520, -520],
+        [-573, -572],
+        [-554, -650]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Cove Drive",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [-690, -480],
+        [-651, -585],
+        [-697, -699]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Ash Crescent",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [-429, -604],
+        [-459, -726],
+        [-417, -803]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Fisher Lane",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [-554, -650],
+        [-533, -753],
+        [-560, -900]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Briar Road",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [-429, -604],
+        [-357, -634],
+        [-282, -624]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Hollow Road",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [-282, -624],
+        [-164, -675],
+        [-68, -643],
+        [99, -616]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Westminster",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [-100, -520],
+        [-119, -590],
+        [-164, -675]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Copper Rise",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [-316, -715],
+        [-214, -787],
+        [-85, -758],
+        [68, -738]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Millers Way",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [-164, -675],
+        [-160, -780]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Chapel Lane",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [-417, -803],
+        [-302, -874],
+        [-144, -914]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "School Hill",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [-214, -787],
+        [-221, -893]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Fern Lane",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [-85, -758],
+        [-61, -835],
+        [-80, -924]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "King's Circle",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [730, -450],
+        [742, -478],
+        [770, -490]
+      ],
+      "softness": 7,
+      "fixed": "circle"
+    },
+    {
+      "name": "King's Circle",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [770, -490],
+        [798, -478],
+        [810, -450]
+      ],
+      "softness": 7,
+      "fixed": "circle"
+    },
+    {
+      "name": "King's Circle",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [810, -450],
+        [798, -422],
+        [770, -410]
+      ],
+      "softness": 7,
+      "fixed": "circle"
+    },
+    {
+      "name": "King's Circle",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [770, -410],
+        [742, -422],
+        [730, -450]
+      ],
+      "softness": 7,
+      "fixed": "circle"
+    },
+    {
+      "name": "Station Road East",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [520, -420],
+        [612, -408],
+        [665, -430],
+        [730, -450]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "High Street",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [810, -450],
+        [954, -472],
+        [1072, -435],
+        [1200, -453]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Royal Parade",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [770, -490],
+        [750, -610],
+        [770, -708],
+        [850, -781]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Kingswood Road",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [384, -622],
+        [525, -593],
+        [627, -620],
+        [750, -610]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Wren Close",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [520, -520],
+        [588, -497],
+        [657, -517],
+        [627, -620]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Rook Street",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [612, -408],
+        [588, -497]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Woodland Road",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [354, -744],
+        [464, -777],
+        [606, -706],
+        [770, -708]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Birch Cut",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [525, -593],
+        [493, -674],
+        [464, -777]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Kingfisher",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [606, -706],
+        [631, -767],
+        [664, -842]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "The Downs",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [750, -610],
+        [864, -562],
+        [983, -640],
+        [1170, -659]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Pavilion Lane",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [954, -472],
+        [943, -570],
+        [983, -640]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Dairy Hill",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [1072, -435],
+        [1080, -552],
+        [1040, -658]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Freight Road",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [520, -240],
+        [631, -242],
+        [772, -270],
+        [916, -242],
+        [1010, -170]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Depot Street",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [770, -410],
+        [786, -335],
+        [772, -270]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Gasworks",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [916, -242],
+        [903, -370],
+        [954, -472]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Tramway",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [903, -370],
+        [1020, -341],
+        [1140, -286]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Brick Lane",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [631, -242],
+        [672, -326],
+        [665, -430]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Canal Road",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [520, -150],
+        [658, -120],
+        [784, -135],
+        [897, -99],
+        [967, -96]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Foundry Cut",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [772, -270],
+        [732, -204],
+        [784, -135]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Logging Road",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [664, -842],
+        [736, -1010],
+        [932, -1115],
+        [1120, -1037],
+        [1300, -831],
+        [1344, -613],
+        [1200, -453]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Highgate Hill",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [850, -781],
+        [900, -927],
+        [1050, -943],
+        [1180, -976]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Pines Lane",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [736, -1010],
+        [832, -954],
+        [900, -927]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Clock Road",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [1050, -773],
+        [1080, -845],
+        [1050, -943]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Abbey Hill",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [900, -927],
+        [846, -1028],
+        [932, -1115]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Quarry Road",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [1140, -286],
+        [1280, -224],
+        [1390, -282],
+        [1360, -456],
+        [1344, -613]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Forester Trail",
+      "kind": "dirt",
+      "half": 5,
+      "softness": 9,
+      "points": [
+        [736, -1010],
+        [645, -1160],
+        [695, -1358],
+        [906, -1306],
+        [1044, -1389],
+        [1277, -1284],
+        [1214, -1152],
+        [1120, -1037]
+      ]
+    },
+    {
+      "name": "Port Road",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [810, 330],
+        [944, 338],
+        [1110, 420],
+        [1280, 392],
+        [1367, 274],
+        [1302, 135],
+        [1088, 112],
+        [890, 90]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Ship Street",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [944, 338],
+        [1076, 279],
+        [1198, 265],
+        [1280, 392]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Seafarer Road",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [1110, 420],
+        [1076, 279]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Seafarer Road",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [1076, 279],
+        [1088, 112]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Pearl Street",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [1198, 265],
+        [1180, 202],
+        [1230, 128]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Marina Drive",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [795, 560],
+        [912, 690],
+        [1111, 760],
+        [1308, 702],
+        [1372, 529],
+        [1280, 392]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Customs Road",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [944, 338],
+        [934, 496],
+        [1015, 600],
+        [1111, 760]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Salt Lane",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [1110, 420],
+        [1146, 520],
+        [1094, 578],
+        [1015, 600]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Ferry Road",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [1146, 520],
+        [1265, 555],
+        [1372, 529]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Mariners Bend",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [1094, 578],
+        [1212, 653],
+        [1308, 702]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Palm Drive",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [912, 690],
+        [920, 600],
+        [934, 496]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Beach Road",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [912, 690],
+        [1025, 828],
+        [1212, 940],
+        [1344, 885],
+        [1308, 702]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Lantern Cut",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [-520, -330],
+        [-458, -354],
+        [-400, -420]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Foundry Bend",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [-400, -420],
+        [-337, -483],
+        [-300, -520]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Malt Street",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [-300, -330],
+        [-240, -372],
+        [-200, -420]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Malt Street",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [-200, -420],
+        [-142, -455],
+        [-100, -520]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Arcade",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [0, -420],
+        [42, -449],
+        [110, -520]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Arcade",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [110, -520],
+        [174, -485],
+        [220, -420]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Union Drive",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [370, -520],
+        [433, -448],
+        [520, -420]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Union Drive",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [520, -420],
+        [456, -359],
+        [370, -330]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Opera Way",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [370, -330],
+        [282, -300],
+        [220, -240]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Opera Way",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [220, -240],
+        [272, -174],
+        [370, -150]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Quay Approach",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [370, -150],
+        [461, -125],
+        [520, -50]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Guild Road",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [-520, -240],
+        [-472, -174],
+        [-400, -150]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Guild Road",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [-400, -150],
+        [-355, -91],
+        [-300, -50]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Mercer Cut",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [-200, -240],
+        [-132, -210],
+        [-100, -150]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Mill Approach",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [-400, 70],
+        [-350, 144],
+        [-300, 190]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Cotton Road",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [-300, 190],
+        [-220, 232],
+        [-200, 310]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Cotton Road",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [-200, 310],
+        [-164, 383],
+        [-100, 410]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Cotton Road",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [-100, 410],
+        [-23, 458],
+        [0, 520]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Bank Street",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [0, 310],
+        [38, 228],
+        [110, 190]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Bank Street",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [110, 190],
+        [171, 166],
+        [220, 70]
+      ],
+      "softness": 7
+    },
+    {
+      "name": "Garden Bend",
+      "kind": "street",
+      "half": 7.5,
+      "points": [
+        [110, 520],
+        [149, 456],
+        [220, 410]
+      ],
+      "softness": 7
+    }
+  ]
+}

@@ -7,7 +7,7 @@ import {
 export { LAND_EAST, LAND_NORTH, type RoadKind } from "./plan";
 
 /** A smooth line through `points`, `per` samples to each stretch. */
-function spline(points: readonly Point[], per: number, closed = false): [number, number][] {
+export function spline(points: readonly Point[], per: number, closed = false): [number, number][] {
   const out: [number, number][] = [];
   const n = points.length;
   const at = (k: number) => (closed ? points[(k + n) % n] : points[clamp(k, 0, n - 1)]);
@@ -137,7 +137,7 @@ export const JUNCTIONS: Junction[] = [];
 export const STRETCHES: Stretch[] = [];
 
 /** Evenly spaced samples, rounded off by averaging each with its neighbours. */
-function trace(points: readonly Point[], softness: number): { x: Float64Array; z: Float64Array; step: number; length: number } {
+export function trace(points: readonly Point[], softness: number): { x: Float64Array; z: Float64Array; step: number; length: number } {
   let line = spline(points, 24);
   const resample = (path: [number, number][], spacing: number): { path: [number, number][]; step: number; length: number } => {
     const at = [0];

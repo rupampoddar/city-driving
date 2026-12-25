@@ -1130,3 +1130,7 @@ function saveSecrets(found: Set<SecretId>): void {
     // Private mode.
   }
 }
+
+export function surprisesCutOff(blocked: (p: { x: number; z: number }) => boolean): boolean {
+  return [PINS_ORIGIN, FOUNTAIN_POS, DUCK_POS, CAFE_POS, ECHO_POS, SPRAY_POS, CRANE_A, CRANE_B, RAFT_POS].some(blocked);
+}

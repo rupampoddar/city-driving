@@ -1,3 +1,4 @@
+import { districtName } from "./city/plan";
 import * as THREE from "three";
 import RAPIER from "@dimforge/rapier3d-compat";
 import {
@@ -396,6 +397,17 @@ async function boot(): Promise<void> {
     reach: vehicle.spec.shape.reach,
   };
   settleInto(vehicle.spec);
+  if (import.meta.env.DEV) {
+    import.meta.hot?.on("map-saved", () => location.reload());
+    const drive = new URLSearchParams(location.search).get("drive");
+    if (drive) {
+      const [x, z] = drive.split(",").map(Number);
+      if (Number.isFinite(x) && Number.isFinite(z)) {
+        const road = nearestAnyRoad(x, z);
+        putCar(road.x, road.z, Math.atan2(road.dx, -road.dz));
+      }
+    }
+  }
 
   /** One fixed step. The render loop and any scripted test share this exactly. */
   function step(state: InputState): void {
@@ -602,7 +614,7 @@ async function boot(): Promise<void> {
       else if (area && road.distance > road.half + 14) streetName = "Off the road";
       else if (district === "Hill Park") streetName = "Lookout Road";
       else if (district === "Harbour" && road.distance > 25) streetName = "Container Yard";
-      ui.place(streetName, district);
+      ui.place(streetName, districtName(district));
     }
 
     const target = races.target(position);

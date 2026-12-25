@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>City Driving · Map editor</title>
+    <link rel="stylesheet" href="/src/editor/style.css" />
+  </head>
+  <body>
+    <header>
+      <strong><b>◆</b> City Driving</strong><span>Map editor</span>
+      <button id="undo">↶ Undo</button><button id="redo">↷ Redo</button>
+      <input
+        type="search"
+        id="search"
+        list="streets"
+        placeholder="Find a street…"
+        aria-label="Find a street"
+      /><datalist id="streets"></datalist>
+      <span id="status" role="status">Loading…</span
+      ><button id="save">Save</button
+      ><button class="accent" id="drive">Save and drive ↗</button>
+    </header>
+    <nav>
+      <h3>Tools</h3>
+      <button id="select">Select <kbd>V</kbd></button
+      ><button id="draw">Draw road <kbd>R</kbd></button
+      ><button id="from">Drive from here <kbd>D</kbd></button>
+      <h3>Map key</h3>
+      <p>Highway</p>
+      <p>Street</p>
+      <p>Dirt road</p>
+      <p>Landmark</p>
+      <button id="fit">⛶　Fit map</button>
+    </nav>
+    <main>
+      <canvas></canvas>
+      <div id="hint"></div>
+      <div id="scale"></div>
+    </main>
+    <aside></aside>
+    <footer>
+      <strong id="count"></strong>
+      <div id="issues"></div>
+    </footer>
+    <script type="module" src="/src/editor/editor.ts"></script>
+  </body>
+</html>
