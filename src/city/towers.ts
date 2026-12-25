@@ -1,3 +1,4 @@
+import { TOWER_SITES } from "./plan";
 import * as THREE from "three";
 import { STYLE, type ShadowCaster } from "./geometry";
 
@@ -74,8 +75,7 @@ function twisted(height: number, base: number, top: number, turn: number, packs:
 export const DOWNTOWN_TOWERS: readonly Tower[] = [
   {
     // Art deco, stepping in towards a pointed crown.
-    x: -34,
-    z: -304,
+    ...TOWER_SITES[0],
     color: 0xcbb692,
     tiers: [
       ...stepped([[34, 34, 25.4], [92, 29, 22], [150, 24, 18.5], [186, 18, 14.5], [206, 12, 10]]),
@@ -84,8 +84,7 @@ export const DOWNTOWN_TOWERS: readonly Tower[] = [
   },
   {
     // Two glass blades of different height, joined by a darker spine.
-    x: 165,
-    z: -210,
+    ...TOWER_SITES[1],
     color: 0x4f7f8c,
     tiers: [
       { y: 0, w: 27.4, d: 25.4, h: 16, color: 0xa9a49a },
@@ -96,12 +95,11 @@ export const DOWNTOWN_TOWERS: readonly Tower[] = [
   },
 ];
 
-/** The new district north of the ring road: scenery until its streets are built. */
+/** The new district north of the ring road. */
 export const NORTH_TOWERS: readonly Tower[] = [
   {
     // The landmark: visible from everywhere, and tallest of all.
-    x: 245,
-    z: -607,
+    ...TOWER_SITES[2],
     color: 0x5b7f9d,
     tiers: [
       { y: 0, w: 46, d: 46, h: 22, color: 0xb9b3a6 },
@@ -121,15 +119,13 @@ export const NORTH_TOWERS: readonly Tower[] = [
     ],
   },
   {
-    x: 182,
-    z: -606,
+    ...TOWER_SITES[3],
     color: 0x7fa6a8,
     tiers: twisted(250, 33, 24, 1.75, 25),
   },
   {
     // A frame with a gap at the top.
-    x: 309,
-    z: -611,
+    ...TOWER_SITES[4],
     color: 0x55606b,
     tiers: [
       { y: 0, w: 38, d: 26, h: 176 },
@@ -140,8 +136,7 @@ export const NORTH_TOWERS: readonly Tower[] = [
   },
   {
     // Blocks pushed out of line with each other.
-    x: 212,
-    z: -651,
+    ...TOWER_SITES[5],
     color: 0xd6d4cc,
     tiers: [
       { y: 0, w: 25, d: 25, h: 48 },
@@ -152,14 +147,12 @@ export const NORTH_TOWERS: readonly Tower[] = [
     ],
   },
   {
-    x: 146,
-    z: -594,
+    ...TOWER_SITES[6],
     color: 0xa5694f,
     tiers: [...stepped([[70, 26, 24], [128, 22, 20], [160, 17, 15]]), { y: 160, w: 8, d: 8, h: 10, color: STEEL, style: plain }],
   },
   {
-    x: 341,
-    z: -589,
+    ...TOWER_SITES[7],
     color: 0x4c6f66,
     tiers: [...stepped([[26, 30, 28], [180, 22, 22]]), { y: 180, w: 15, d: 15, h: 6, color: STEEL, style: plain }],
   },

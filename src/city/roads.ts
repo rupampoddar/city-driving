@@ -1,32 +1,10 @@
-import { CITY_HALF, KERB_HEIGHT, NODES, RIVER, clamp, nearestRoad, type Node } from "./layout";
+import { CITY_HALF, outerDistrictAt, KERB_HEIGHT, NODES, RIVER, clamp, nearestRoad, type Node } from "./layout";
 
-/**
- * Everything outside the old square, as pure data: the shape of the coast, how
- * high the ground would be without roads, and the curved roads that cross it.
- *
- * The square's streets stay on their grid in `layout.ts`. A road here is a smooth
- * line sampled every couple of metres, each sample with its own height. The land
- * (see `land.ts`) is then pressed to fit the roads, so a road and the ground
- * beside it are one surface.
- */
-
-/** Edges of the land you can drive on, past which a wall or the sea stops you. */
-export const LAND_EAST = 938;
-export const LAND_NORTH = -CITY_HALF;
-
-// --- Coast -----------------------------------------------------------------
-
-type Point = readonly [number, number];
-
-/** Runs down the west, along the south and off to the east; the rest is far out of sight. */
-const COAST_POINTS: readonly Point[] = [
-  [-1100, -2600], [-1010, -1900], [-960, -1300], [-900, -1040], [-840, -900], [-770, -800], [-800, -690],
-  [-745, -590], [-760, -470], [-725, -360], [-765, -250], [-740, -130], [-790, -44], [-600, -26], [-552, -22],
-  [-552, 42], [-600, 46], [-770, 72], [-735, 170], [-750, 300], [-790, 410], [-755, 520], [-770, 640],
-  [-690, 740], [-540, 735], [-430, 705], [-310, 725], [-210, 800], [-90, 850], [10, 930], [110, 992],
-  [195, 955], [225, 850], [330, 745], [470, 715], [590, 765], [730, 835], [880, 855], [1010, 960],
-  [1300, 1150], [1800, 1300], [2900, 1500], [2900, -2600],
-];
+import {
+  COAST_POINTS, LAND_EAST, LAND_NORTH, REPAIR_PLOTS, ROUTES, TUNNEL,
+  type Point, type RoadKind, type RoadPlan,
+} from "./plan";
+export { LAND_EAST, LAND_NORTH, type RoadKind } from "./plan";
 
 /** A smooth line through `points`, `per` samples to each stretch. */
 function spline(points: readonly Point[], per: number, closed = false): [number, number][] {
@@ -99,10 +77,12 @@ export function outsideCity(x: number, z: number): number {
 export function bareHeight(x: number, z: number, shore = shoreDistance(x, z)): number {
   const out = outsideCity(x, z);
   let land = KERB_HEIGHT + smooth(out / 140) * (3.8 + 4 * rolls(x, z));
-  // Level where the northern wall stands, then up into the hills behind it.
-  if (x < -CITY_HALF) land = mix(KERB_HEIGHT, land, smooth(Math.abs(z - LAND_NORTH) / 80));
-  const far = Math.max(LAND_NORTH - 230 - z, x - LAND_EAST - 60);
-  land += smooth(far / 650) * (62 + 40 * rolls(x * 0.6, z * 0.6));
+  // The ridge rises above the highway cut. Gentler shoulders carry the trail.
+  const ridge = smooth((-z - 860) / 470);
+  land += ridge * (55 + 12 * rolls(x * 0.5, z * 0.5) + 16 * smooth((420 - Math.abs(x)) / 250));
+  land += smooth((x - 1080) / 480) * (14 + 5 * rolls(x, z));
+  const edge = Math.max(LAND_NORTH + 105 - z, x - LAND_EAST + 84);
+  land += smooth(edge / 108) * (47 + 15 * rolls(x, z));
   const beach = shore <= 0 ? Math.max(RIVER.waterY + shore * 0.17, RIVER.waterY - 8) : RIVER.waterY + shore * 0.1;
   const y = mix(beach, land, smooth(shore / 62));
   // Meet the edge of the square dead level, except where the river runs out of it.
@@ -112,10 +92,9 @@ export function bareHeight(x: number, z: number, shore = shoreDistance(x, z)): n
 
 // --- Roads -------------------------------------------------------------------
 
-export type RoadKind = "highway" | "street" | "dirt";
-
 export interface Road {
   readonly name: string;
+  readonly inCity: boolean;
   readonly kind: RoadKind;
   readonly half: number;
   /** Samples `STEP` metres apart: position, height, and unit direction. */
@@ -202,16 +181,6 @@ function soften(values: number[], reach: number): number[] {
   });
 }
 
-interface RoadPlan {
-  name: string;
-  kind: RoadKind;
-  half: number;
-  points: Point[];
-  softness: number;
-  /** Lowest the road may lie, so it clears the beach. */
-  floor?: number;
-}
-
 /** Height of whatever this road starts or ends on, or null where it just stops. */
 type Pin = { x: number; z: number; y: number; road: Road | null; at: number; city: Node | null } | null;
 
@@ -242,15 +211,23 @@ function lay(plan: RoadPlan): void {
   if (pins[1]) points[last] = [pins[1].x, pins[1].z];
   const { x, z, step, length } = trace(points, plan.softness);
   const count = x.length;
+  const inCity = points.every(([px, pz]) => outsideCity(px, pz) === 0);
 
   // Heights: follow the ground, but ease over its bumps and lift clear of water.
-  const wet = (i: number) => x[i] < -CITY_HALF && Math.abs(z[i] - 10) < 118;
+  const wet = (i: number) => Math.abs(x[i]) > CITY_HALF && Math.abs(z[i] - 10) < 118;
   const floor = plan.floor ?? 1.5;
   const reach = plan.kind === "highway" ? 34 : 17;
   let y = Array.from({ length: count }, (_, i) =>
     plan.kind === "highway" && wet(i) ? 4.4 : Math.max(bareHeight(x[i], z[i]), floor * smooth(outsideCity(x[i], z[i]) / 90)),
   );
   y = soften(soften(y, reach), reach / 2);
+  if (plan.kind === "highway") {
+    for (let i = 0; i < count; i++) {
+      if (Math.abs(z[i] - TUNNEL.z) > 150) continue;
+      const approach = Math.max(TUNNEL.x0 - x[i], x[i] - TUNNEL.x1);
+      y[i] = mix(TUNNEL.floor, y[i], smooth((approach - 40) / 240));
+    }
+  }
   pins.forEach((pin, end) => {
     if (!pin) return;
     // A street has to leave the square level for as long as it crosses the verge.
@@ -262,6 +239,14 @@ function lay(plan: RoadPlan): void {
       y[i] = mix(pin.y, y[i], smooth((d - hold) / Math.min(ease, length * 0.45)));
     }
   });
+
+  // Limit the grade in both directions. A steep final climb into a pinned
+  // junction must start earlier, even when the terrain itself stays low.
+  const maxGrade = plan.kind === "dirt" ? 0.16 : 0.11;
+  const rise = Math.max(maxGrade, Math.abs(y[count - 1] - y[0]) / length) * step;
+  for (let i = 1; i < count - 1; i++) y[i] = clamp(y[i], y[i - 1] - rise, y[i - 1] + rise);
+  for (let i = count - 2; i > 0; i--) y[i] = clamp(y[i], y[i + 1] - rise, y[i + 1] + rise);
+  y = soften(y, 6);
 
   let bridge: [number, number] | null = null;
   if (plan.kind === "highway") {
@@ -279,7 +264,8 @@ function lay(plan: RoadPlan): void {
     dz[i] = (z[b] - z[a]) / l;
   }
   const road: Road = {
-    name: plan.name, kind: plan.kind, half: plan.half, x, z, y: Float64Array.from(y), dx, dz, count, step, length, bridge,
+    inCity,
+    name: plan.name, kind: plan.kind, half: plan.half, x, z, y: inCity ? new Float64Array(count) : Float64Array.from(y), dx, dz, count, step, length, bridge,
   };
   ROADS.push(road);
   pins.forEach((pin, end) => {
@@ -287,40 +273,10 @@ function lay(plan: RoadPlan): void {
   });
 }
 
-const street = (name: string, points: Point[]): RoadPlan => ({ name, kind: "street", half: 7.5, points, softness: 7 });
-
-// The order matters: a road can only join one that is already there.
-lay({
-  name: "Coast Highway",
-  kind: "highway",
-  half: 12,
-  softness: 26,
-  points: [
-    [-665, -250], [-654, -130], [-660, 10], [-652, 140], [-655, 280], [-684, 410], [-668, 530], [-600, 625],
-    [-470, 640], [-330, 632], [-200, 690], [-85, 748], [40, 772], [165, 738], [285, 668], [430, 632],
-    [590, 672], [715, 655], [795, 560], [800, 440], [810, 330],
-  ],
-});
-lay(street("Grand Street West", [[-520, -240], [-590, -237], [-665, -250]]));
-lay(street("Harbour Road", [[-520, 520], [-590, 530], [-668, 530]]));
-lay(street("Shore Road", [[0, 520], [-14, 610], [18, 690], [40, 772]]));
-lay(street("Meadow Road", [[520, 310], [580, 316], [660, 344], [740, 338], [810, 330]]));
-lay(street("Heron Lane", [[-520, -420], [-585, -428], [-640, -370], [-665, -250]]));
-lay(street("Dune Lane", [[-520, 190], [-575, 198], [-604, 262], [-582, 335], [-604, 398], [-684, 410]]));
-lay(street("Willow Lane", [[-300, 520], [-292, 580], [-210, 612], [-100, 596], [-10, 600]]));
-lay(street("Orchard Bend", [[110, 520], [126, 580], [200, 606], [290, 586], [362, 582], [370, 520]]));
-lay(street("Park Lane", [[520, 190], [590, 172], [676, 196], [704, 270], [660, 344]]));
-lay(street("Barley Lane", [[520, 520], [600, 558], [684, 520], [694, 428], [660, 344]]));
-lay({
-  name: "Lighthouse Track", kind: "dirt", half: 5, softness: 8, floor: 2.2,
-  points: [[40, 772], [78, 846], [104, 900], [118, 928]],
-});
+for (const route of ROUTES) lay(route);
 
 /** Level, paved ground kept free beside a road, for the repair shops to come. */
-export const PLOTS: readonly { x: number; z: number; hw: number; hd: number; y: number }[] = [
-  { x: -592, z: -213, hw: 18, hd: 15 },
-  { x: 15, z: 632, hw: 18, hd: 14 },
-].map((plot) => {
+export const PLOTS = REPAIR_PLOTS.map((plot) => {
   let near = Infinity;
   let y = 0;
   for (const road of ROADS) {
@@ -397,12 +353,28 @@ export function roadAt(road: Road, s: number, out: RoadSpot): RoadSpot {
 export function deckAt(x: number, z: number): number | null {
   for (const { bridge, half, step, x: xs, z: zs, y: ys } of ROADS) {
     if (!bridge) continue;
-    const from = Math.floor((bridge[0] - 12) / step);
-    const to = Math.ceil((bridge[1] + 12) / step);
-    if (Math.hypot(xs[from] - x, zs[from] - z) > (to - from) * step + half) continue;
-    for (let i = from; i <= to; i++) {
-      if (Math.abs(zs[i] - z) <= step && Math.abs(xs[i] - x) < half + 1) return ys[i];
+    const from = Math.max(0, Math.floor((bridge[0] - 12) / step));
+    const to = Math.min(xs.length - 1, Math.ceil((bridge[1] + 12) / step));
+    if (Math.abs(xs[from] - x) > (to - from) * step + half + 1) continue;
+    let nearest = (half + 0.9) ** 2;
+    let height: number | null = null;
+    for (let i = from; i < to; i++) {
+      const dx = xs[i + 1] - xs[i];
+      const dz = zs[i + 1] - zs[i];
+      const u = ((x - xs[i]) * dx + (z - zs[i]) * dz) / (dx * dx + dz * dz);
+      // Include the wedges outside bends, but stop at the two deck end planes.
+      if ((i === from && u < 0) || (i === to - 1 && u > 1)) {
+        height = null;
+        break;
+      }
+      const t = clamp(u, 0, 1);
+      const distanceSq = (x - xs[i] - t * dx) ** 2 + (z - zs[i] - t * dz) ** 2;
+      if (distanceSq < nearest) {
+        nearest = distanceSq;
+        height = mix(ys[i], ys[i + 1], t);
+      }
     }
+    if (height !== null) return height;
   }
   return null;
 }
@@ -430,15 +402,13 @@ export function nearestAnyRoad(x: number, z: number, allowBridges = true): NearR
     name: old.edge.street.name, half: old.edge.width / 2, distance: old.distance,
     x: old.x, y: 0, z: old.z, dx: alongX ? 1 : 0, dz: alongX ? 0 : 1,
   };
-  if (outsideCity(x, z) === 0 && old.distance < 60) return best;
   let nearest = best.distance;
   let found: { road: Road; i: number } | null = null;
-  for (const road of ROADS) {
-    for (let i = 0; i < road.count; i++) {
+  for (const { road, start, end, x0, x1, z0, z1 } of sections) {
+    if (x < x0 - nearest || x > x1 + nearest || z < z0 - nearest || z > z1 + nearest) continue;
+    for (let i = start; i < end; i++) {
       const d = Math.hypot(road.x[i] - x, road.z[i] - z);
       if (d >= nearest) continue;
-      // Inside the square the old streets have the say.
-      if (outsideCity(road.x[i], road.z[i]) === 0) continue;
       const s = i * road.step;
       if (!allowBridges && road.bridge && s > road.bridge[0] - 14 && s < road.bridge[1] + 14) continue;
       nearest = d;
@@ -455,22 +425,31 @@ export function nearestAnyRoad(x: number, z: number, allowBridges = true): NearR
   return best;
 }
 
-/** Metres from the middle of the nearest curved road, less its half-width. */
-export function clearOfRoads(x: number, z: number): number {
-  let best = Infinity;
-  for (const road of ROADS) {
-    for (let i = 0; i < road.count; i += 2) {
+// Broad phase for placement and per-frame lookups. Long roads can span most of the map.
+const sections = ROADS.flatMap((road) => {
+  const parts = [];
+  for (let start = 0; start < road.count; start += 48) {
+    const end = Math.min(start + 48, road.count);
+    const xs = road.x.subarray(start, end);
+    const zs = road.z.subarray(start, end);
+    parts.push({ road, start, end, x0: Math.min(...xs), x1: Math.max(...xs), z0: Math.min(...zs), z1: Math.max(...zs) });
+  }
+  return parts;
+});
+
+/** Clearance from the edge of the nearest road, up to the specified search radius. */
+export function clearOfRoads(x: number, z: number, radius = Infinity): number {
+  let best = radius;
+  for (const { road, start, end, x0, x1, z0, z1 } of sections) {
+    const range = best + road.half;
+    if (x < x0 - range || x > x1 + range || z < z0 - range || z > z1 + range) continue;
+    for (let i = start; i < end; i++) {
       best = Math.min(best, Math.hypot(road.x[i] - x, road.z[i] - z) - road.half);
     }
   }
   return best;
 }
 
-/** What people call the land outside the square. */
 export function areaAt(x: number, z: number): string | null {
-  if (outsideCity(x, z) === 0) return null;
-  if (x < -CITY_HALF) return z < -60 ? "North Beach" : z < 470 ? "West Beach" : "Harbour Point";
-  if (x > CITY_HALF) return "The Meadows";
-  if (z > 800 && x > -20 && x < 240) return "Lighthouse Point";
-  return "South Shore";
+  return outsideCity(x, z) === 0 ? null : outerDistrictAt(x, z);
 }

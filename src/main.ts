@@ -456,7 +456,7 @@ async function boot(): Promise<void> {
     else if (city.isWater(x, y, z)) {
       audio.splash();
       const area = areaAt(x, z);
-      ui.toast(area && area !== "The Meadows" ? "In the sea" : "In the river", "Back on the road you go.");
+      ui.toast(area && (x < 0 || Math.abs(z - 10) > 40) ? "In the sea" : "In the river", "Back on the road you go.");
       backOnTheRoad();
     }
   }

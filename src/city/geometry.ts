@@ -19,7 +19,7 @@ const SHADOW_Z = -SUN_DIRECTION.z / SUN_DIRECTION.y;
 export const HAZE_NEAR = 220;
 export const HAZE_FAR = 2300;
 /** Radii of the two rings of distant hills, nearest last. */
-const HILL_RINGS = [2250, 1950];
+const HILL_RINGS = [2850, 2450];
 /** Beyond the hills from anywhere in the city; the camera has to reach further. */
 const SKY_RADIUS = 3300;
 export const VIEW_DISTANCE = 3500;

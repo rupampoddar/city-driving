@@ -1,12 +1,11 @@
-/**
- * The city plan: pure data and lookups, no rendering or physics.
- *
- * Streets sit on an irregular grid. Two places drop the grid entirely — the
- * harbour yard and the hill park — so the map has somewhere to drive that is
- * not a street. A river splits the city, and only five streets cross it.
- *
- * World axes: +X is east, +Z is south, so the car's -Z forward faces north.
- */
+import {
+  AVENUES, BRIDGES, CROSS_STREETS, DRAWBRIDGE, GRID_DISTRICTS, HARBOUR_CELLS, OUTER_DISTRICTS, PARK_CELLS, RIVER_ROW,
+  type CellRegion, type District, type Street,
+} from "./plan";
+export {
+  AVENUES, BRIDGES, CITY_HALF, CROSS_STREETS, DRAWBRIDGE, KERB_HEIGHT, RIVER, RIVER_JUMP,
+  SIDEWALK, WORLD_HALF, type District, type Street,
+} from "./plan";
 
 export interface Rect {
   x0: number;
@@ -14,68 +13,6 @@ export interface Rect {
   x1: number;
   z1: number;
 }
-
-export interface Street {
-  at: number;
-  width: number;
-  name: string;
-}
-
-export type District = "Downtown" | "Old Town" | "Eastside" | "Riverside" | "Harbour" | "Hill Park";
-
-/** North-south streets, by x. */
-export const AVENUES: readonly Street[] = [
-  { at: -520, width: 24, name: "West Ring" },
-  { at: -400, width: 16, name: "Lantern Street" },
-  { at: -300, width: 16, name: "Foundry Street" },
-  { at: -200, width: 16, name: "Long Drop" },
-  { at: -100, width: 16, name: "Mercer Street" },
-  { at: 0, width: 24, name: "Central Avenue" },
-  { at: 110, width: 16, name: "Exchange Street" },
-  { at: 220, width: 16, name: "Garden Street" },
-  { at: 370, width: 16, name: "Orchard Street" },
-  { at: 520, width: 24, name: "East Ring" },
-];
-
-/** East-west streets, by z. */
-export const CROSS_STREETS: readonly Street[] = [
-  { at: -520, width: 24, name: "North Ring" },
-  { at: -420, width: 16, name: "Station Road" },
-  { at: -330, width: 16, name: "Theatre Row" },
-  { at: -240, width: 24, name: "Grand Street" },
-  { at: -150, width: 16, name: "Market Street" },
-  { at: -50, width: 18, name: "North Quay" },
-  { at: 70, width: 18, name: "South Quay" },
-  { at: 190, width: 16, name: "Mill Lane" },
-  { at: 310, width: 16, name: "Cooper Road" },
-  { at: 410, width: 16, name: "Kiln Road" },
-  { at: 520, width: 24, name: "South Ring" },
-];
-
-export const CITY_HALF = 548; // the perimeter wall
-export const WORLD_HALF = 620; // how far the ground slabs reach
-export const RIVER = { z0: -20, z1: 40, waterY: -5 };
-export const KERB_HEIGHT = 0.12;
-export const SIDEWALK = 5;
-
-/** Avenue indices that cross the river. Central Avenue is the drawbridge. */
-export const BRIDGES: readonly number[] = [0, 2, 5, 7, 9];
-export const DRAWBRIDGE = 5;
-/** Long Drop has no bridge — it has ramps. */
-export const RIVER_JUMP = 3;
-
-const RIVER_ROW = 5; // cell row between North Quay and South Quay
-
-interface CellRegion {
-  i0: number;
-  i1: number;
-  j0: number;
-  j1: number;
-}
-
-// Cell ranges (inclusive) that are merged into one open space.
-const HARBOUR_CELLS: CellRegion = { i0: 0, i1: 1, j0: 7, j1: 9 };
-const PARK_CELLS: CellRegion = { i0: 7, i1: 8, j0: 6, j1: 9 };
 
 const inCells = (r: CellRegion, i: number, j: number) =>
   i >= r.i0 && i <= r.i1 && j >= r.j0 && j <= r.j1;
@@ -184,15 +121,17 @@ for (let i = 0; i < AVENUES.length - 1; i++) {
   }
 }
 
+function covers(x: number, z: number) {
+  return ({ bounds: [x0, z0, x1, z1] }: { bounds: readonly number[] }) => x >= x0 && z >= z0 && x <= x1 && z <= z1;
+}
+
+export function outerDistrictAt(x: number, z: number): string {
+  return OUTER_DISTRICTS.find(covers(x, z))?.name ?? "Pine Ridge";
+}
+
+/** The six original districts also select the architecture inside the grid. */
 export function districtAt(x: number, z: number): District {
-  if (z > 10) {
-    if (x > 220 && z > 60) return "Hill Park";
-    if (x < -200) return "Harbour";
-    return "Riverside";
-  }
-  if (x < -200) return "Old Town";
-  if (x > 220) return "Eastside";
-  return "Downtown";
+  return GRID_DISTRICTS.find(covers(x, z))?.name ?? "Downtown";
 }
 
 // --- Lookups ---------------------------------------------------------------

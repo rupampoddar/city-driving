@@ -236,7 +236,7 @@ export class Pedestrians {
     this.blocks = BLOCKS.filter(
       (b) => Math.hypot(player.x - clamp(player.x, b.x0, b.x1), player.z - clamp(player.z, b.z0, b.z1)) < NEAR,
     );
-    this.lanes = ROADS.filter((r) => r.kind === "street" && roadWithin(r, 0, r.length, player.x, player.z, NEAR));
+    this.lanes = ROADS.filter((r) => r.kind === "street" && r.length > 2 * LANE_END && roadWithin(r, 0, r.length, player.x, player.z, NEAR));
   }
 
   private relocate(w: Walker, player: THREE.Vector3): void {

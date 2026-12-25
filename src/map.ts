@@ -1,3 +1,4 @@
+import { DISTRICTS } from "./city/plan";
 import { CITY_HALF, EDGES, HARBOUR, PARK, RIVER, type Rect } from "./city/layout";
 import { CLIMB } from "./city/hill";
 import { COAST, ROADS } from "./city/roads";
@@ -17,9 +18,9 @@ const STUNTS = [
 ] as const;
 
 /** What the drawing covers, in metres: the coast, and as much sea as the minimap can show. */
-const BASE = { x: -1170, z: -860, size: 2160 };
+const BASE = { x: -1450, z: -1920, size: 3600 };
 /** The part of it the full map shows. */
-const FULL = { x: -815, z: -655, size: 1770 };
+const FULL = { x: -1140, z: -1570, size: 2750 };
 const BASE_SCALE = 0.85; // pixels per metre
 type Outline = readonly (readonly [number, number])[];
 const COLORS = {
@@ -133,18 +134,8 @@ export class CityMap {
 
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.font = "600 15px ui-sans-serif, system-ui, sans-serif";
-    for (const [name, lx, lz] of [
-      ["Old Town", -350, -285],
-      ["Downtown", 5, -285],
-      ["Eastside", 370, -285],
-      ["Harbour", -410, 350],
-      ["Riverside", 5, 260],
-      ["Hill Park", 370, 400],
-      ["The Meadows", 790, 470],
-      ["West Beach", -698, 330],
-      ["Lighthouse Point", 100, 1010],
-    ] as const) {
+    ctx.font = "600 13px ui-sans-serif, system-ui, sans-serif";
+    for (const { name, label: [lx, lz] } of DISTRICTS) {
       const [mx, my] = to({ x: lx, z: lz });
       label(ctx, name, mx, my, "#ffffff");
     }
