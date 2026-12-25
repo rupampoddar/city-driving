@@ -493,7 +493,11 @@ function pick(p: P, alt: boolean) {
     return;
   }
   if (coast) {
-    sel = { title: "Coast point", point: coast };
+    sel = {
+      title: "Coast point",
+      point: coast,
+      reason: "Drag this point to reshape the coast.",
+    };
     drag = (v) => coast.splice(0, 2, ...v.map(Math.round));
     return;
   }

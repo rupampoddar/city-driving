@@ -14,12 +14,15 @@ export function format(plan: Plan) {
 }
 
 export function mapFile(): Plugin {
-  const file = resolve("src/city/plan.json");
+  let file: string;
   const version = (raw: string) =>
     createHash("sha256").update(raw).digest("hex");
   return {
     name: "local-map",
     apply: "serve",
+    configResolved({ root }) {
+      file = resolve(root, "src/city/plan.json");
+    },
     handleHotUpdate({ file: changed, server }) {
       if (changed !== file) return;
       server.moduleGraph.invalidateAll();
