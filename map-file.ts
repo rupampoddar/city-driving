@@ -78,6 +78,8 @@ export function mapFile(): Plugin {
             const temp = file + "." + randomUUID();
             writeFileSync(temp, next, { flag: "wx" });
             renameSync(temp, file);
+            // Drive can request the game before the file watcher sees the rename.
+            server.moduleGraph.invalidateAll();
           }
           res.end(version(next));
         } catch {

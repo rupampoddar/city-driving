@@ -57,12 +57,18 @@ export function geometry(m: Plan) {
     ...m.COAST_POINTS.slice(-3),
   ];
   const roads: Line[] = [];
+  // Key by the original control point so coincident ends keep their own pins.
+  const joined = new Set<P>();
+  const parents = new Map<P, Route>();
   for (const route of m.ROUTES) {
     const control = route.points.slice();
     if (control.length >= 2) {
       for (const i of [0, control.length - 1]) {
         const p = control[i];
-        if (nodes.some((n) => !distance(n, p))) continue;
+        if (nodes.some((n) => !distance(n, p))) {
+          joined.add(p);
+          continue;
+        }
         // pinFor chooses a sampled vertex, even on the inside of a bend.
         let nearest = 24;
         for (const line of roads)
@@ -71,8 +77,17 @@ export function geometry(m: Plan) {
             if (d < nearest) {
               nearest = d;
               control[i] = q;
+              parents.set(p, line.route!);
             }
           }
+        const parent = parents.get(p);
+        if (parent) {
+          joined.add(p);
+          // A later branch can complete an earlier road at its loose end.
+          for (const end of ends(parent)) {
+            if (distance(end, control[i]) < 24) joined.add(end);
+          }
+        }
       }
     }
     let points = control.slice(0, 1);
@@ -84,6 +99,8 @@ export function geometry(m: Plan) {
   }
   return {
     nodes,
+    joined,
+    parents,
     grid,
     coast,
     roads,
@@ -92,18 +109,26 @@ export function geometry(m: Plan) {
 }
 
 // Move a newly attached road after its host, keeping its own branches with it.
-export function attach(m: Plan, road: Route, host: Route) {
+export function attach(
+  m: Plan,
+  road: Route,
+  host: Route,
+  parents: Map<P, Route>,
+) {
   const routes = m.ROUTES;
-  if (routes.indexOf(host) <= routes.indexOf(road)) return;
+  const start = routes.indexOf(road);
+  const stop = routes.indexOf(host);
+  if (stop <= start) return;
   const moving = new Set([road]);
-  for (const child of routes.slice(routes.indexOf(road) + 1)) {
-    if (child === host || child.fixed) continue;
+  // Only branches we would overtake need moving. Follow actual pins, including
+  // ones between control points. Any loop left open is reported after relaying.
+  for (const child of routes.slice(start + 1, stop)) {
+    if (child.fixed) continue;
     if (
-      ends(child).some((p) =>
-        [...moving].some((parent) =>
-          parent.points.some((q) => !distance(p, q)),
-        ),
-      )
+      ends(child).some((p) => {
+        const parent = parents.get(p);
+        return parent && moving.has(parent);
+      })
     )
       moving.add(child);
   }
@@ -136,14 +161,7 @@ export function problems(
       continue;
     }
     for (const end of ends(r)) {
-      if (
-        !g.nodes.some((q) => !distance(q, end)) &&
-        !closest(
-          end,
-          g.roads.filter((l) => l.route !== r),
-          24,
-        )
-      )
+      if (!g.joined.has(end))
         list.push({ message: r.name + " has a loose end", p: end });
     }
     const wet = points.find(

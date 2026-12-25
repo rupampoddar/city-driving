@@ -618,7 +618,8 @@ canvas.onpointermove = (e) => {
 };
 canvas.onlostpointercapture = () => {
   if (!down) return;
-  if (host && sel?.road && !sel.road.fixed) attach(m, sel.road, host);
+  if (host && sel?.road && !sel.road.fixed)
+    attach(m, sel.road, host, g.parents);
   down = false;
   drag = host = snap = undefined;
   record(before);
@@ -647,7 +648,11 @@ $("search").onchange = (e) => {
   refresh();
 };
 async function save(p?: P) {
-  if (busy || blocked) return;
+  if (busy) return;
+  if (blocked) {
+    $("status").textContent = "Fix the problems below first.";
+    return;
+  }
   const tab = p ? window.open("", "city-drive") : null;
   const sent = snapshot();
   busy = true;
