@@ -398,7 +398,9 @@ async function boot(): Promise<void> {
   };
   settleInto(vehicle.spec);
   if (import.meta.env.DEV) {
-    import.meta.hot?.on("map-saved", () => location.reload());
+    // Wait a moment: "Drive from here" saves and then sends this tab to a new
+    // spot, and reloading at once would cancel that.
+    import.meta.hot?.on("map-saved", () => setTimeout(() => location.reload(), 600));
     const drive = new URLSearchParams(location.search).get("drive");
     if (drive) {
       const [x, z] = drive.split(",").map(Number);
