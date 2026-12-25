@@ -126,12 +126,12 @@ function covers(x: number, z: number) {
 }
 
 export function outerDistrictAt(x: number, z: number): string {
-  return OUTER_DISTRICTS.find(covers(x, z))?.name ?? "Pine Ridge";
+  return OUTER_DISTRICTS.find(covers(x, z))?.id ?? "Pine Ridge";
 }
 
 /** The six original districts also select the architecture inside the grid. */
 export function districtAt(x: number, z: number): District {
-  return GRID_DISTRICTS.find(covers(x, z))?.name ?? "Downtown";
+  return GRID_DISTRICTS.find(covers(x, z))?.id ?? "Downtown";
 }
 
 // --- Lookups ---------------------------------------------------------------

@@ -1,3 +1,4 @@
+import { districtName } from "./city/plan";
 import type { CarSpec } from "./cars";
 import type { District } from "./city/layout";
 import type { HiddenCars } from "./hidden-cars";
@@ -141,7 +142,8 @@ export class GameUi {
       ...(hints.length
         ? hints.map(({ district, count }) => {
             const row = document.createElement("li");
-            const where = district === "Harbour" ? "the Harbour" : district;
+            const name = districtName(district);
+            const where = name === "Harbour" ? "the Harbour" : name;
             row.textContent = `${count} ${count === 1 ? "car" : "cars"} hidden in ${where}`;
             return row;
           })

@@ -1,6 +1,8 @@
+import { mapFile } from "./map-file.ts";
 import { defineConfig } from "vite";
 
 export default defineConfig({
+  plugins: [mapFile()],
   // Relative paths, so the build runs from any folder (GitHub Pages serves it
   // from /city-driving/).
   base: "./",

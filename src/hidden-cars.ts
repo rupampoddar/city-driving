@@ -206,3 +206,7 @@ function glintTexture(): THREE.Texture {
   texture.colorSpace = THREE.SRGBColorSpace;
   return texture;
 }
+
+export function carsCutOff(blocked: (p: { x: number; z: number }) => boolean): boolean {
+  return SPOTS.some(blocked);
+}
