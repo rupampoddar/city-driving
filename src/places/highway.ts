@@ -1,9 +1,10 @@
 import * as THREE from "three";
 import type RAPIER from "@dimforge/rapier3d-compat";
+import type { GroundCut } from "../city/land";
 import { Batch } from "../city/geometry";
-import { LAND_EAST, ROADS, bareHeight, roadAt } from "../city/roads";
+import { LAND_EAST, ROADS, bareHeight, clearOfRoads, roadAt } from "../city/roads";
 import type { Place } from "./place";
-import { DESERT_NAME, CITY_NAME, MOUTH_CITY, MOUTH_DESERT, REPEAT, TUNNEL_HALF, TUNNEL_Y, ease, tunnel, type Route } from "./route";
+import { DESERT_NAME, CITY_NAME, MOUTH_CITY, MOUTH_DESERT, REPEAT, TUNNEL_HALF, TUNNEL_Y, ease, nearestOn, tunnel, type Route } from "./route";
 
 export function cityHighway(): { route: Route; gate: readonly [number, number] } {
   // Look for an eastbound paved stretch near the works instead of pinning the
@@ -25,24 +26,41 @@ export function cityHighway(): { route: Route; gate: readonly [number, number] }
   }
   const mouth = tunnel[0];
   const gateZ = join.z + 22 * join.dz;
-  const route = [
-    ...Array.from({ length: 41 }, (_, i) => {
-      const t = i / 40;
-      const x = join.x + (LAND_EAST + 125 - join.x) * t;
-      const z = join.z + 22 * join.dz * (1 - Math.exp(-9 * t));
-      const y = join.y + (TUNNEL_Y - join.y) * ease(t);
-      return { x, y, z };
-    }),
-    ...Array.from({ length: 32 }, (_, i) => {
-      const t = (i + 1) / 32;
-      return {
-        x: LAND_EAST + 125 + (MOUTH_CITY - LAND_EAST - 125) * t,
-        y: TUNNEL_Y,
-        z: gateZ + (mouth.z - gateZ) * ease(t),
-      };
-    }),
-  ];
-  return { route, gate: [gateZ - TUNNEL_HALF - 2, gateZ + TUNNEL_HALF + 2] };
+  const length = MOUTH_CITY - join.x;
+  const ramp = Math.max(1100, Math.abs(TUNNEL_Y - join.y) * 1.5 / 0.09);
+  const count = Math.ceil(length / 8);
+  const route = Array.from({ length: count + 1 }, (_, i) => {
+    const distance = length * (i / count);
+    const x = join.x + distance;
+    const z = join.z + (gateZ - join.z) * (1 - Math.exp(-distance / 35))
+      + (mouth.z - gateZ) * ease(Math.max(0, x - LAND_EAST) / (MOUTH_CITY - LAND_EAST));
+    return { x, y: join.y + (TUNNEL_Y - join.y) * ease(Math.min(1, distance / ramp)), z };
+  });
+  const zAtWall = nearestOn(route, LAND_EAST, gateZ).z;
+  return { route, gate: [zAtWall - TUNNEL_HALF - 2, zAtWall + TUNNEL_HALF + 2] };
+}
+
+/** Cut a corridor only where the original ground rises above the deck. */
+export function highwayCut(route: Route): GroundCut {
+  const x0 = route[0].x + 12;
+  const z1 = Math.max(...route.map((p) => p.z)) + 52;
+  const z0 = Math.min(...route.map((p) => p.z)) - 52;
+  return {
+    x0, z0, z1,
+    height(x, z, ground) {
+      if (x <= x0 || z < z0 || z > z1) return ground;
+      const road = nearestOn(route, x, z);
+      let blend = 1 - ease(Math.max(0, Math.min(1, (road.distance - 22) / 23)));
+      // Leave neighbouring streets at their original height outside the tie-in.
+      if (x < LAND_EAST && road.distance > 12 && blend > 0) {
+        const besideStreet = ease(Math.max(0, Math.min(1, clearOfRoads(x, z, 12) / 12)));
+        const awayFromDeck = ease(Math.min(1, (road.distance - 12) / 7));
+        blend *= 1 - awayFromDeck * (1 - besideStreet);
+      }
+      const entry = ease(Math.min(1, (x - x0) / 25));
+      return ground - Math.max(0, ground - road.y + 1.4) * blend * entry;
+    },
+  };
 }
 
 type XYZ = [number, number, number];

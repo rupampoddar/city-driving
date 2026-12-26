@@ -31,15 +31,7 @@ export class Place {
     });
     this.scene.clear();
     for (const material of materials) {
-      for (const value of Object.values(material)) {
-        if (value instanceof THREE.Texture) textures.add(value);
-      }
-      if (material.userData.bakedShadow instanceof THREE.Texture) textures.add(material.userData.bakedShadow);
-      if (material instanceof THREE.ShaderMaterial) {
-        for (const { value } of Object.values(material.uniforms)) {
-          if (value instanceof THREE.Texture) textures.add(value);
-        }
-      }
+      for (const texture of materialTextures(material)) textures.add(texture);
       material.dispose();
       yield;
     }
@@ -56,5 +48,18 @@ export class Place {
       yield;
     }
     this.world.free();
+  }
+}
+
+
+export function* materialTextures(material: THREE.Material): Generator<THREE.Texture> {
+  for (const value of Object.values(material)) {
+    if (value instanceof THREE.Texture) yield value;
+  }
+  if (material.userData.bakedShadow instanceof THREE.Texture) yield material.userData.bakedShadow;
+  if (material instanceof THREE.ShaderMaterial) {
+    for (const { value } of Object.values(material.uniforms)) {
+      if (value instanceof THREE.Texture) yield value;
+    }
   }
 }

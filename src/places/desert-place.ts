@@ -4,7 +4,7 @@ import { buildSky, HAZE_FAR, HAZE_NEAR, SUN_DIRECTION } from "../city/geometry";
 import data from "./desert.json";
 import { buildStrip, tunnelSign } from "./highway";
 import { Place } from "./place";
-import { DESERT_BOUNDS, MOUTH_DESERT, TUNNEL_Y, desertHighway, nearestOn, tunnel, tunnelRoad } from "./route";
+import { DESERT_BOUNDS, MOUTH_DESERT, TUNNEL_HALF, TUNNEL_Y, desertHighway, nearestOn, tunnel, tunnelRoad } from "./route";
 
 export class DesertPlace extends Place {
   readonly kind = "desert";
@@ -70,9 +70,15 @@ export class DesertPlace extends Place {
     return x < MOUTH_DESERT ? tunnelRoad(x, z) : nearestOn(desertHighway, x, z);
   }
 
-  heightAt(x: number, z: number): number {
+  outside(x: number, z: number): boolean {
+    const { x0, x1, z0, z1 } = DESERT_BOUNDS;
+    if (x < MOUTH_DESERT && tunnelRoad(x, z).distance <= TUNNEL_HALF + 8) return false;
+    return x < x0 || x > x1 || z < z0 || z > z1;
+  }
+
+  heightAt(x: number, z: number, carY = Infinity): number {
     const road = this.road(x, z);
-    return road.distance <= road.half + 0.35 ? road.y : sandHeight(x, z);
+    return road.distance <= road.half + 0.35 && carY >= road.y - 1 ? road.y : sandHeight(x, z);
   }
 }
 
@@ -80,5 +86,5 @@ function sandHeight(x: number, z: number): number {
   const road = nearestOn(desertHighway, x, z);
   const rises = 10 * Math.sin(x * 0.008 + 0.4) * Math.cos(z * 0.012) + 6 * Math.sin(x * 0.019 + z * 0.008);
   const flat = Math.min(1, Math.max(0, (road.distance - 36) / 90));
-  return (road.distance < 160 ? road.y : TUNNEL_Y) - 3 - 6 * flat + flat * rises;
+  return (road.distance < 160 ? road.y : TUNNEL_Y) - 0.14 - 6 * flat + flat * rises;
 }

@@ -28,7 +28,8 @@ import { CityPlace } from "./places/city-place";
 import { DesertPlace } from "./places/desert-place";
 import { Garage } from "./hidden-cars";
 import { CityMap } from "./map";
-import { CITY_NAME, DESERT_NAME, MIDPOINT, MOUTH_CITY, MOUTH_DESERT, REPEAT, TUNNEL_HALF, TUNNEL_Y } from "./places/route";
+import { warmView } from "./places/warm-view";
+import { CITY_NAME, DESERT_NAME, MIDPOINT, MOUTH_CITY, MOUTH_DESERT, REPEAT, TUNNEL_HALF, TUNNEL_Y, tunnel } from "./places/route";
 import type { PlayerProbe } from "./city/traffic";
 import { districtAt } from "./city/layout";
 import { areaAt, nearestAnyRoad, nearestRoadIncludingClimb } from "./city/roads";
@@ -104,7 +105,7 @@ async function boot(): Promise<void> {
   let scene = place.scene;
   scene.add(player, tunnelVisuals);
   let world = place.world;
-  let pending: ReturnType<typeof createPlace> & { map?: CityMap; ready?: boolean } | undefined;
+  let pending: ReturnType<typeof createPlace> & { finish?: Generator<void, CityMap>; map?: CityMap } | undefined;
   let retiring: Generator<void> | undefined;
   let insideTunnel = false;
   let buildFailed = false;
@@ -146,10 +147,13 @@ async function boot(): Promise<void> {
   const input = new Input();
   const audio = new CarAudio();
   const ui = new GameUi();
-  const makeMap = (p: ActivePlace) => p.kind === "city"
-    ? p.makeMap(ui.mini, ui.full)
-    : new CityMap(ui.mini, ui.full);
-  let map = makeMap(place);
+  function* makeMap(p: ActivePlace): Generator<void, CityMap> {
+    return p.kind === "city" ? yield* p.makeMap(ui.mini, ui.full) : new CityMap(ui.mini, ui.full);
+  }
+  const firstMap = makeMap(place);
+  let loadedMap = firstMap.next();
+  while (!loadedMap.done) loadedMap = firstMap.next();
+  let map = loadedMap.value;
 
   // The camera only cares about solid scenery, not traffic or loose props.
   const sight = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 1 });
@@ -179,8 +183,8 @@ async function boot(): Promise<void> {
     return Math.atan2(forward.x, -forward.z);
   };
 
-  function putCar(x: number, z: number, yaw: number): void {
-    vehicle.place({ x, y: place.heightAt(x, z) + vehicle.spec.rideHeight, z }, yaw);
+  function putCar(x: number, z: number, yaw: number, carY = Infinity): void {
+    vehicle.place({ x, y: place.heightAt(x, z, carY) + vehicle.spec.rideHeight, z }, yaw);
     skidMarks.lift();
     cityPlace?.traffic.clear(vehicle.position, 7 + vehicle.spec.shape.reach[1]);
     chase.snap();
@@ -506,13 +510,15 @@ async function boot(): Promise<void> {
     upended = upright < 0.35 && vehicle.telemetry.speed < 4 ? upended + FIXED_DT : 0;
     if (upended > 1.2) {
       upended = 0;
-      putCar(vehicle.position.x, vehicle.position.z, headingYaw());
+      putCar(vehicle.position.x, vehicle.position.z, headingYaw(), vehicle.position.y);
     }
 
     const { x, y, z } = vehicle.position;
     // Squeezed through the ground somehow: nothing down there to stop the fall.
-    const offStrip = x > 1480 && place.road(x, z).distance > TUNNEL_HALF + 8;
-    if (offStrip || y < place.heightAt(x, z) - 14) backOnTheRoad();
+    const outside = place.kind === "city"
+      ? x > 1480 && place.road(x, z).distance > TUNNEL_HALF + 8
+      : place.outside(x, z);
+    if (outside || y < place.heightAt(x, z, y) - 14) backOnTheRoad();
     else if (x < 1480 && cityPlace?.city.isWater(x, y, z)) {
       audio.splash();
       const area = areaAt(x, z);
@@ -565,7 +571,7 @@ async function boot(): Promise<void> {
       get world() { return world; },
       get scene() { return scene; },
       get place() { return place.kind; },
-      get transition() { return { pending: pending?.next.kind, ready: pending?.ready, retiring: !!retiring, repeats }; },
+      get transition() { return { pending: pending?.next.kind, ready: !!pending?.map, retiring: !!retiring, repeats }; },
       get frameStats() { return { ...stats }; },
       get highway() { return cityPlace?.highway.route; },
       putCar, startRace, switchCar,
@@ -708,6 +714,7 @@ async function boot(): Promise<void> {
   function cancelBuild(): void {
     if (!pending) return;
     pending.build.return(undefined);
+    pending.finish?.return(map);
     retiring = pending.next.release();
     pending = undefined;
   }
@@ -721,7 +728,7 @@ async function boot(): Promise<void> {
       } while (retiring && performance.now() < deadline);
       return;
     }
-    if (!pending || pending.ready) return;
+    if (!pending || pending.map) return;
     const job = pending;
     try {
       const count = job.next.world.colliders.len();
@@ -733,11 +740,13 @@ async function boot(): Promise<void> {
         return;
       }
       do {
-        if (job.build.next().done) {
-          job.next.world.step();
-          job.map = makeMap(job.next);
-          job.ready = true;
-          return;
+        if (job.finish || job.build.next().done) {
+          job.finish ??= finishPlace(job.next);
+          const result = job.finish.next();
+          if (result.done) {
+            job.map = result.value;
+            return;
+          }
         }
       } while (performance.now() < deadline);
     } catch (error) {
@@ -746,6 +755,21 @@ async function boot(): Promise<void> {
       buildFailed = true;
       ui.toast("Couldn't open the road ahead", "Turn around and try again.");
     }
+  }
+
+  function* finishPlace(next: ActivePlace): Generator<void, CityMap> {
+    next.world.step();
+    yield;
+    const target = yield* makeMap(next);
+    const camera = chase.camera.clone();
+    const citySide = next.kind === "city";
+    const portal = citySide ? tunnel[0] : tunnel[tunnel.length - 1];
+    camera.position.set(portal.x, portal.y + 2.4, portal.z);
+    camera.lookAt(portal.x + (citySide ? -100 : 100), portal.y, portal.z);
+    if (citySide) next.city.render(camera.position, simSeconds);
+    else next.render(camera);
+    yield* warmView(() => renderer, next.scene, camera);
+    return target;
   }
 
   function activatePlace(next: ActivePlace, nextMap: CityMap): void {
@@ -797,7 +821,7 @@ async function boot(): Promise<void> {
       pending = createPlace(cityPlace ? "desert" : "city");
     }
     if (distanceInto < REPEAT || !movingAcross) return;
-    if (pending?.ready && pending.map) {
+    if (pending?.map) {
       activatePlace(pending.next, pending.map);
       pending = undefined;
       return;

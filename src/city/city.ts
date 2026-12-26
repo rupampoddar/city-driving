@@ -36,7 +36,7 @@ import { cleared } from "./edits";
 import { Hill, distanceToClimb } from "./hill";
 import { Drawbridge } from "./drawbridge";
 import { buildLoop } from "./loop";
-import { Land, buildFarLand } from "./land";
+import { Land, buildFarLand, type GroundCut } from "./land";
 import { Country } from "./country";
 import { ROADS, clearOfRoads, deckAt, outsideCity } from "./roads";
 import { buildWear, showWearNear } from "./wear";
@@ -127,7 +127,7 @@ export class City {
     if (!deferred) for (const _ of this.build()) { /* normal boot */ }
   }
 
-  *build(eastGate?: readonly [number, number]): Generator<void> {
+  *build(eastGate?: readonly [number, number], cut?: GroundCut): Generator<void> {
     const { scene, rapier, world } = this;
     const horizon = new THREE.Color(0xdfe6e4);
     scene.background = horizon;
@@ -140,9 +140,12 @@ export class City {
     this.land = new Land();
     yield* this.land.prepare();
     this.buildGround();
-    buildFarLand(scene);
+    yield;
+    yield* buildFarLand(scene, cut);
     this.buildQuays();
+    yield;
     this.buildBridges();
+    yield;
     for (const block of BLOCKS) {
       this.buildBlock(block);
       yield;
@@ -205,6 +208,7 @@ export class City {
     }
     this.trees.push(...planted);
     const landShade = yield* bakeShadows([...this.casters, ...this.country.casters], 2048, SHADE_HALF);
+    if (cut) yield* this.land.cutGround(cut);
     yield* this.land.build(scene, rapier, world, landShade, SHADE_HALF);
 
     this.wear = yield* buildWear(scene, this.land, (material) => receiveBakedShadow(material, landShade, SHADE_HALF));

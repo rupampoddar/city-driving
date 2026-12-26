@@ -8,9 +8,9 @@ import { Races } from "../races";
 import { HiddenCars, type Garage, clearOfHidingSpots } from "../hidden-cars";
 import { Surprises, clearOfSurpriseSpots } from "../surprises";
 import { WorldEvents } from "../events";
-import { CityMap } from "../map";
+import { CityMap, drawCityBase } from "../map";
 import { Place } from "./place";
-import { buildStrip, cityHighway, highwaySupports, sign, tunnelSign } from "./highway";
+import { buildStrip, cityHighway, highwayCut, highwaySupports, sign, tunnelSign } from "./highway";
 import { DESERT_NAME, MOUTH_CITY, nearestOn, tunnel, tunnelRoad } from "./route";
 
 export class CityPlace extends Place {
@@ -28,7 +28,7 @@ export class CityPlace extends Place {
   *build(rapier: typeof RAPIER, garage: Garage, tunnelVisuals?: Group): Generator<void> {
     const { scene, world } = this;
     const city = this.city = new City(scene, rapier, world, true);
-    yield* city.build(this.highway.gate);
+    yield* city.build(this.highway.gate, highwayCut(this.highway.route));
     const heightAt = (x: number, z: number) => city.heightAt(x, z);
     this.props = new Props(world);
     yield* this.props.build(scene, rapier, city.propSpawns.filter((p) => clearOfHidingSpots(p) && clearOfSurpriseSpots(p)));
@@ -55,14 +55,18 @@ export class CityPlace extends Place {
     return x >= MOUTH_CITY ? tunnelRoad(x, z) : nearestOn(this.highway.route, x, z);
   }
 
-  heightAt(x: number, z: number): number {
+  heightAt(x: number, z: number, carY = Infinity): number {
     const road = this.road(x, z);
-    const ground = this.city.heightAt(x, z);
-    return road.distance <= road.half + 0.35 ? Math.max(road.y, ground) : ground;
+    const { city } = this;
+    let ground = city.heightAt(x, z);
+    if (city.land.contains(x, z)) ground += city.land.heightAt(x, z, true) - city.land.heightAt(x, z);
+    const onDeck = road.distance <= road.half + 0.35 && carY >= road.y - 1;
+    return onDeck ? Math.max(road.y, ground) : ground;
   }
 
-  makeMap(mini: HTMLCanvasElement, full: HTMLCanvasElement): CityMap {
+  *makeMap(mini: HTMLCanvasElement, full: HTMLCanvasElement): Generator<void, CityMap> {
     const { footprints, lawns, country } = this.city;
-    return new CityMap(mini, full, footprints, lawns, country.outlines, country.placedOutlines, this.highway.route);
+    const base = yield* drawCityBase(footprints, lawns, country.outlines, country.placedOutlines);
+    return new CityMap(mini, full, base, this.highway.route);
   }
 }

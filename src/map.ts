@@ -40,7 +40,6 @@ const COLORS = {
 };
 
 export class CityMap {
-  readonly base?: HTMLCanvasElement;
   private readonly mini: CanvasRenderingContext2D;
   private readonly full: CanvasRenderingContext2D;
   private readonly miniSize: number;
@@ -50,13 +49,9 @@ export class CityMap {
   constructor(
     mini: HTMLCanvasElement,
     full: HTMLCanvasElement,
-    footprints?: Rect[],
-    lawns: Rect[] = [],
-    houses: readonly Outline[] = [],
-    placed: readonly Outline[] = [],
+    readonly base?: HTMLCanvasElement,
     private readonly route: Route = desertHighway,
   ) {
-    if (footprints) this.base = drawBase(footprints, lawns, houses, placed);
     this.miniSize = mini.clientWidth || 196;
     this.fullSize = 740;
     this.mini = fit(mini, this.miniSize);
@@ -233,7 +228,7 @@ function drawHighway(ctx: CanvasRenderingContext2D, route: Route, place: "city" 
   ctx.restore();
 }
 
-function drawBase(footprints: Rect[], lawns: Rect[], houses: readonly Outline[], placed: readonly Outline[]): HTMLCanvasElement {
+export function* drawCityBase(footprints: Rect[], lawns: Rect[], houses: readonly Outline[], placed: readonly Outline[]): Generator<void, HTMLCanvasElement> {
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = Math.round(BASE.size * BASE_SCALE);
   const ctx = canvas.getContext("2d")!;
@@ -257,6 +252,7 @@ function drawBase(footprints: Rect[], lawns: Rect[], houses: readonly Outline[],
   ctx.lineWidth = 56;
   ctx.stroke();
   ctx.restore();
+  yield;
   const rect = (r: Rect, color: string) => {
     ctx.fillStyle = color;
     ctx.fillRect(r.x0, r.z0, r.x1 - r.x0, r.z1 - r.z0);
@@ -266,7 +262,10 @@ function drawBase(footprints: Rect[], lawns: Rect[], houses: readonly Outline[],
   rect(PARK, COLORS.green);
   rect(HARBOUR, COLORS.yard);
   rect({ x0: -w - 6, x1: BASE.x + BASE.size, z0: RIVER.z0, z1: RIVER.z1 }, COLORS.water);
-  for (const f of footprints) rect(f, COLORS.building);
+  for (const [i, f] of footprints.entries()) {
+    rect(f, COLORS.building);
+    if (i % 128 === 127) yield;
+  }
   ctx.lineCap = "round";
   for (const road of ROADS) {
     ctx.beginPath();
@@ -274,13 +273,16 @@ function drawBase(footprints: Rect[], lawns: Rect[], houses: readonly Outline[],
     ctx.lineWidth = road.half * 2;
     ctx.strokeStyle = { highway: COLORS.ring, street: COLORS.street, dirt: COLORS.dirt }[road.kind];
     ctx.stroke();
+    yield;
   }
   ctx.fillStyle = COLORS.building;
-  for (const house of houses) {
+  for (const [i, house] of houses.entries()) {
     trace(house);
     ctx.fill();
+    if (i % 128 === 127) yield;
   }
-  for (const e of EDGES) {
+  for (const [i, e] of EDGES.entries()) {
+    if (i % 128 === 127) yield;
     const half = e.width / 2;
     rect(
       e.axis === "x"
