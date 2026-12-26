@@ -103,7 +103,9 @@ const across = (route: Route, i: number): readonly [number, number] => {
   const { x } = route[i];
   // Both strips share the same cross-section at each east-west tunnel mouth.
   if ((i === 0 || i === route.length - 1) && (x === MOUTH_CITY || x === MOUTH_DESERT)) return [0, 1];
-  const a = route[Math.max(0, i - 1)], b = route[Math.min(route.length - 1, i + 1)];
+  const closed = route[0] === route[route.length - 1];
+  const a = route[i === 0 && closed ? route.length - 2 : Math.max(0, i - 1)];
+  const b = route[i === route.length - 1 && closed ? 1 : Math.min(route.length - 1, i + 1)];
   const dx = b.x - a.x, dz = b.z - a.z;
   const length = Math.hypot(dx, dz);
   return [-dz / length, dx / length];
@@ -114,8 +116,9 @@ export function* buildStrip(
   place: Place,
   rapier: typeof RAPIER,
   route: Route,
-  { enclosed = false, openFrom = Infinity, visuals }: {
+  { enclosed = false, openFrom = Infinity, visuals, half = TUNNEL_HALF, bank, guide = true }: {
     enclosed?: boolean; openFrom?: number; visuals?: THREE.Group;
+    half?: number; bank?: (x: number, offset: number) => number; guide?: boolean;
   } = {},
 ): Generator<void> {
   const material = enclosed
@@ -123,7 +126,7 @@ export function* buildStrip(
     : new THREE.MeshLambertMaterial({ vertexColors: true });
   const point = (i: number, offset: number, up: number): XYZ => {
     const p = route[i], [nx, nz] = across(route, i);
-    return [p.x + nx * offset, p.y + up, p.z + nz * offset];
+    return [p.x + nx * offset, (bank ? bank(p.x, offset) : p.y) + up, p.z + nz * offset];
   };
   for (let start = 0; start < route.length - 1; start += 12) {
     const end = Math.min(start + 12, route.length - 1);
@@ -140,7 +143,6 @@ export function* buildStrip(
       positions.push(...a, ...b, ...c, ...d);
       indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
     }
-    const half = TUNNEL_HALF;
     for (let i = start; i < end; i++) {
       const j = i + 1;
       panel(point(i, half, 0), point(j, half, 0), point(j, -half, 0), point(i, -half, 0), enclosed ? 0x41444a : 0x555960);
@@ -158,7 +160,7 @@ export function* buildStrip(
         }
       }
       // Paint and lamps in the straight section have the exact repeat pitch.
-      if (enclosed ? (i % (REPEAT / 6) === 0) : i % 2 === 0) {
+      if (guide && (enclosed ? i % (REPEAT / 6) === 0 : i % 2 === 0)) {
         panel(point(i, 0.11, 0.025), point(j, 0.11, 0.025), point(j, -0.11, 0.025), point(i, -0.11, 0.025), 0xe9bd66, false);
         if (enclosed) {
           for (const offset of [-4.7, 4.7]) {

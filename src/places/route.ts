@@ -10,10 +10,6 @@ export const MIDPOINT = (MOUTH_CITY + MOUTH_DESERT) / 2;
 export const DESERT_NAME = "Redrock Flats";
 export const CITY_NAME = "The city";
 
-export interface DesertPlan {
-  rocks: { x: number; z: number; size: number }[];
-}
-
 export const DESERT_BOUNDS = { x0: MOUTH_DESERT - 30, x1: 5980, z0: -1040, z1: 650 };
 export interface RoadPoint { x: number; y: number; z: number }
 export type Route = readonly RoadPoint[];
@@ -34,7 +30,7 @@ const loopRadius = 54;
 function highwayPoint(t: number): RoadPoint {
   return {
     x: exit.x + (loopX - exit.x) * t,
-    y: exit.y + 8 * Math.sin(Math.PI * t) ** 2 * Math.cos(t * Math.PI * 2),
+    y: exit.y + 24 * Math.sin(Math.PI * t) ** 2 * Math.cos(t * Math.PI * 2) + 33 * Math.sin(Math.PI * t) ** 2 * Math.exp(-((t - 0.28) ** 2) / 0.013),
     z: exit.z + 64 * Math.sin(t * Math.PI * 2) ** 3,
   };
 }

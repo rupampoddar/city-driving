@@ -1,3 +1,5 @@
+import { desertMarkers, desertPlan } from "./places/desert-features";
+import { paintDesert } from "./places/desert-map";
 import { CITY_NAME, DESERT_NAME, MOUTH_CITY, MOUTH_DESERT, desertHighway, tunnel, type Route } from "./places/route";
 import { DISTRICTS } from "./city/plan";
 import { CITY_HALF, EDGES, HARBOUR, PARK, RIVER, type Rect } from "./city/layout";
@@ -81,6 +83,7 @@ export class CityMap {
     ctx.scale(scale, scale);
     ctx.translate(-x, -z);
     if (this.base) ctx.drawImage(this.base, BASE.x, BASE.z, BASE.size, BASE.size);
+    else paintDesert(ctx, desertPlan.mesas ?? []);
     drawHighway(ctx, this.route, this.base ? "city" : "desert");
     ctx.restore();
 
@@ -108,6 +111,7 @@ export class CityMap {
       });
     }
 
+    if (!this.base) for (const point of desertMarkers) mark(point, "#ffe1ad", false);
     mark(this.base ? this.route[0] : tunnel[tunnel.length - 1], COLORS.gate, false);
     arrow(ctx, half, half * 1.24, 0, 8);
   }
@@ -133,6 +137,7 @@ export class CityMap {
     ctx.scale(scale, scale);
     ctx.translate(-bounds.x, -bounds.z);
     if (this.base) ctx.drawImage(this.base, BASE.x, BASE.z, BASE.size, BASE.size);
+    else paintDesert(ctx, desertPlan.mesas ?? []);
     drawHighway(ctx, this.route, this.base ? "city" : "desert");
     ctx.restore();
     const to = (p: RacePoint): [number, number] => [(p.x - bounds.x) * scale, (p.z - bounds.z) * scale];
@@ -144,7 +149,13 @@ export class CityMap {
     label(ctx, this.base ? "To " + DESERT_NAME : "To " + CITY_NAME.toLowerCase(), ex + (this.base ? 0 : 8), ey - 12, "#ffffff");
     if (!this.base) {
       ctx.textAlign = "center";
-      label(ctx, DESERT_NAME, size / 2, size * 0.38, "#ffffff");
+      label(ctx, DESERT_NAME, size / 2, size * 0.16, "#ffffff");
+      for (const point of desertMarkers) {
+        const [mx, my] = to(point);
+        const align = mx > size - 140 ? "right" : "center";
+        ctx.textAlign = align;
+        label(ctx, point.name, mx, my - 10, "#ffffff");
+      }
       const [px, py] = to({ x, z });
       arrow(ctx, px, py, yaw, 10);
       return;

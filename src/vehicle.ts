@@ -361,7 +361,7 @@ export class Vehicle {
   }
 
   /** One fixed physics step. Applies all forces; the caller steps the world. */
-  update(input: InputState, dt: number): void {
+  update(input: InputState, dt: number, surfaceGrip = 1): void {
     const t = this.tuning;
     const shape = this.spec.shape;
     const radius = shape.wheelRadius;
@@ -524,7 +524,7 @@ export class Vehicle {
         (wheel.isFront ? t.gripFront : t.gripRear) *
         clamp(1 - t.loadSensitivity * (loadRatio - 1), 0.35, 1.6) *
         (handbrakeActive ? t.handbrakeGrip : 1);
-      const gripLimit = mu * wheel.load;
+      const gripLimit = mu * wheel.load * surfaceGrip;
 
       // Lateral: the force that would cancel sideways slip this step, softened.
       const cornerMass = Math.max(wheel.load / 9.81, 40);
