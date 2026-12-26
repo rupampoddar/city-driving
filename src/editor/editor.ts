@@ -1,3 +1,4 @@
+import { enablePlaceSwitch } from "./place-select";
 import {
   geometry,
   closest,
@@ -34,7 +35,7 @@ const $ = (id: string) => document.getElementById(id)!;
 const canvas = document.querySelector("canvas")!,
   ctx = canvas.getContext("2d")!;
 const side = document.querySelector("aside")!;
-const response = await fetch("/__map");
+const response = await fetch("/__map?place=city");
 if (!response.ok)
   throw new Error(($("status").textContent = await response.text()));
 let { plan: m, version }: { plan: Plan; version: string } =
@@ -1120,7 +1121,7 @@ async function save(p?: P) {
   busy = true;
   refresh();
   try {
-    const result = await fetch("/__map", {
+    const result = await fetch("/__map?place=city", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ version, plan: m }),
@@ -1147,6 +1148,7 @@ $("undo").onclick = () => historyStep(undo, redo);
 $("redo").onclick = () => historyStep(redo, undo);
 for (const id of TOOLS) $(id).onclick = () => switchTo(id);
 for (const kind of Object.keys(ROAD_NAMES) as RoadKind[]) $(kind).onclick = () => beginRoad(kind);
+enablePlaceSwitch(() => snapshot() !== saved, () => busy);
 window.onbeforeunload = (e) => {
   if (snapshot() !== saved) {
     e.preventDefault();
