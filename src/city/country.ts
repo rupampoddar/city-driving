@@ -83,6 +83,11 @@ function tile(tiles: Map<string, Batch>, x: number, z: number): Batch {
   return batch;
 }
 
+export interface RoadTurnoff {
+  road: Road;
+  at: number;
+}
+
 export class Country {
   readonly casters: ShadowCaster[] = [];
   readonly trees: CountryTree[] = [];
@@ -103,13 +108,13 @@ export class Country {
     private readonly land: Land,
   ) {}
 
-  *build(eastGate?: readonly [number, number]): Generator<void> {
+  *build(eastGate?: readonly [number, number], turnoff?: RoadTurnoff): Generator<void> {
     for (const road of ROADS) {
       yield* this.pave(road);
       yield;
     }
     for (const road of ROADS) {
-      yield* this.mark(road);
+      yield* this.mark(road, turnoff?.road === road ? turnoff.at : undefined);
       yield;
     }
     yield* this.paveCorners();
@@ -179,10 +184,11 @@ export class Country {
     }
   }
 
-  private *mark(road: Road): Generator<void> {
+  private *mark(road: Road, turnoff?: number): Generator<void> {
     if (road.kind === "dirt") return;
     const [from, to] = this.span(road);
     const gaps: number[] = road.inCity ? [0, road.length] : [];
+    if (turnoff !== undefined) gaps.push(turnoff);
     for (const { x, z, city } of JUNCTIONS) {
       if (city) continue;
       let near = 30;
@@ -415,10 +421,10 @@ export class Country {
     return this.storeHouse(x, z, w, d, h, yaw, color, roof, style, (x, z) => this.land.heightAt(x, z), false);
   }
 
-  addPlacedBuilding(b: PlacedBuilding, ground: (x: number, z: number) => number): ShadowCaster {
+  addPlacedBuilding(b: PlacedBuilding, ground: (x: number, z: number) => number): ShadowCaster | undefined {
     const { color, roof, style } = LOOKS[b.look];
     const house = this.storeHouse(b.x, b.z, b.w, b.d, b.h, b.turn * Math.PI / 180, color, roof, style, ground, true);
-    return this.installHouse(house);
+    return house.hidden ? undefined : this.installHouse(house);
   }
 
   private storeHouse(
@@ -426,14 +432,17 @@ export class Country {
     color: number, roof: number, style: number, ground: (x: number, z: number) => number,
     placed: boolean,
   ): House {
-    const heights = buildingCorners(x, z, w, d, yaw).map(([x, z]) => ground(x, z));
+    const corners = buildingCorners(x, z, w, d, yaw);
+    const heights = corners.map(([x, z]) => ground(x, z));
+    const radius = Math.hypot(w, d) / 2;
+    const inCutting = this.land.clearsScenery(x, z, radius) || corners.some(([x, z]) => Math.abs(this.land.groundShift(x, z)) > 0.5);
     const low = Math.min(...heights) - 0.3;
     const top = Math.max(...heights) + h;
     const house = {
       x, z, y: low, w, d, h: top - low, yaw, color, roof, style, placed,
       shadowHeight: (placed ? top - low : h) + 2,
-      radius: Math.hypot(w, d) / 2,
-      hidden: !placed && cleared(CLEARINGS, x, z),
+      radius,
+      hidden: inCutting || (!placed && cleared(CLEARINGS, x, z)),
     };
     this.houses.push(house);
     return house;

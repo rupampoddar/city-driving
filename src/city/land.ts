@@ -74,6 +74,7 @@ export interface GroundCut {
   z0: number;
   z1: number;
   height(x: number, z: number, ground: number): number;
+  clears(x: number, z: number, radius: number): boolean;
 }
 
 export class Land {
@@ -187,8 +188,10 @@ export class Land {
   }
 
   private surface?: Float32Array;
+  private cut?: GroundCut;
 
   *cutGround(cut: GroundCut): Generator<void> {
+    this.cut = cut;
     const heights = this.surface = this.heights.slice();
     const c0 = Math.max(0, Math.floor((cut.x0 - xAt(0)) / CELL));
     const r0 = Math.max(0, Math.floor((cut.z0 - zAt(0)) / CELL));
@@ -200,6 +203,16 @@ export class Land {
       }
       if (r % 8 === 0) yield;
     }
+  }
+
+  groundShift(x: number, z: number): number {
+    const cut = this.cut;
+    if (!cut || x < cut.x0 - CELL || z < cut.z0 - CELL || z > cut.z1 + CELL) return 0;
+    return this.heightAt(x, z, true) - this.heightAt(x, z);
+  }
+
+  clearsScenery(x: number, z: number, radius: number): boolean {
+    return this.cut?.clears(x, z, radius) ?? false;
   }
 
   /** Interpolate the original ground or the exact triangles used for driving. */
@@ -222,7 +235,7 @@ export class Land {
    * Cuts a flat shape along the ground's own triangles and hands back the pieces
    * lying on it, so what is laid on the ground never dips below it.
    */
-  drape(shape: readonly (readonly [number, number])[], put: (piece: number[][]) => void): void {
+  drape(shape: readonly (readonly [number, number])[], put: (piece: number[][]) => void, drivenOn = false): void {
     const us = shape.map(([x]) => (x + CITY_HALF) / CELL - I0);
     const vs = shape.map(([, z]) => (z + CITY_HALF) / CELL - J0);
     const flat = us.map((u, i) => [u, vs[i]]);
@@ -247,7 +260,7 @@ export class Land {
           put(piece.map(([u, v]) => {
             const x = xAt(u);
             const z = zAt(v);
-            return [x, this.heightAt(x, z), z];
+            return [x, this.heightAt(x, z, drivenOn), z];
           }));
         }
       }

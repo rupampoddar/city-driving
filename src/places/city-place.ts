@@ -10,7 +10,7 @@ import { Surprises, clearOfSurpriseSpots } from "../surprises";
 import { WorldEvents } from "../events";
 import { CityMap, drawCityBase } from "../map";
 import { Place } from "./place";
-import { buildStrip, cityHighway, highwayCut, highwaySupports, sign, tunnelSign } from "./highway";
+import { buildApron, buildStrip, cityHighway, highwayCut, highwaySupports, sign, tunnelSign } from "./highway";
 import { DESERT_NAME, MOUTH_CITY, nearestOn, tunnel, tunnelRoad } from "./route";
 
 export class CityPlace extends Place {
@@ -28,10 +28,16 @@ export class CityPlace extends Place {
   *build(rapier: typeof RAPIER, garage: Garage, tunnelVisuals?: Group): Generator<void> {
     const { scene, world } = this;
     const city = this.city = new City(scene, rapier, world, true);
-    yield* city.build(this.highway.gate, highwayCut(this.highway.route));
+    yield* city.build(this.highway.gate, highwayCut(this.highway), this.highway.junction);
     const heightAt = (x: number, z: number) => city.heightAt(x, z);
     this.props = new Props(world);
-    yield* this.props.build(scene, rapier, city.propSpawns.filter((p) => clearOfHidingSpots(p) && clearOfSurpriseSpots(p)));
+    const spawns = city.propSpawns
+      .filter((p) => clearOfHidingSpots(p) && clearOfSurpriseSpots(p) && !city.land.clearsScenery(p.x, p.z, p.kind === "lamp" ? 2 : 1))
+      .map((p) => {
+        const shift = city.land.groundShift(p.x, p.z);
+        return shift ? { ...p, y: p.y + shift } : p;
+      });
+    yield* this.props.build(scene, rapier, spawns);
     yield;
     this.traffic = new Traffic(scene, rapier, world, heightAt);
     yield;
@@ -43,12 +49,14 @@ export class CityPlace extends Place {
     this.surprises = new Surprises(scene, rapier, world);
     yield;
     this.events = new WorldEvents(scene, rapier, world);
-    yield* buildStrip(this, rapier, this.highway.route, { openStart: true });
-    highwaySupports(this, this.highway.route);
+    buildApron(this, city.land, this.highway.apron);
+    yield* buildStrip(this, rapier, this.highway.deck);
+    highwaySupports(this, this.highway.deck);
     yield* buildStrip(this, rapier, tunnel, { enclosed: true, visuals: tunnelVisuals });
     tunnelSign(this, true);
     const join = this.highway.route[0];
-    sign(this, join.x + 10, join.y + 0.6, join.z + 11, true, DESERT_NAME);
+const signX = join.x + 22, signZ = join.z + 13;
+    sign(this, signX, city.land.heightAt(signX, signZ, true), signZ, true, DESERT_NAME);
   }
 
   road(x: number, z: number) {
@@ -59,8 +67,8 @@ export class CityPlace extends Place {
     const road = this.road(x, z);
     const { city } = this;
     let ground = city.heightAt(x, z);
-    if (city.land.contains(x, z)) ground += city.land.heightAt(x, z, true) - city.land.heightAt(x, z);
-    const onDeck = road.distance <= road.half + 0.35 && carY >= road.y - 1;
+    if (city.land.contains(x, z)) ground += city.land.groundShift(x, z);
+    const onDeck = x >= this.highway.deck[0].x && road.distance <= road.half + 0.35 && carY >= road.y - 1;
     return onDeck ? Math.max(road.y, ground) : ground;
   }
 

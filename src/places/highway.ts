@@ -1,48 +1,52 @@
 import * as THREE from "three";
 import type RAPIER from "@dimforge/rapier3d-compat";
-import type { GroundCut } from "../city/land";
+import type { GroundCut, Land } from "../city/land";
 import { Batch } from "../city/geometry";
-import { LAND_EAST, ROADS, bareHeight, clearOfRoads, roadAt } from "../city/roads";
+import { LAND_EAST, ROADS, bareHeight, clearOfRoads, roadAt, type Road } from "../city/roads";
 import type { Place } from "./place";
 import { DESERT_NAME, CITY_NAME, MOUTH_CITY, MOUTH_DESERT, REPEAT, TUNNEL_HALF, TUNNEL_Y, ease, nearestOn, tunnel, type Route } from "./route";
 
-export function cityHighway(): { route: Route; gate: readonly [number, number] } {
-  // Look for an eastbound paved stretch near the works instead of pinning the
-  // ramp to a plan vertex that can move in the editor.
+export function cityHighway() {
+  // Meet the quarry spur where it runs north, so the new road can leave at a T.
+  // Pick a point on the current plan, since roads can be moved in the editor.
   let best = Infinity;
-  let join = { x: 1280, y: 14, z: -230, dx: 1, dz: 0 };
+  let junction: { road: Road; at: number } | undefined;
+  let join = { x: 1370, y: 14, z: -310, dx: 0, dz: -1 };
   for (const road of ROADS) {
-    if (road.inCity || road.kind === "dirt") continue;
+    if (road.inCity || road.kind === "dirt" || road.bridge) continue;
     for (let i = 2; i < road.count - 2; i++) {
       const x = road.x[i], z = road.z[i];
-      if (x >= LAND_EAST - 105 || z >= -65) continue;
-      const score = Math.hypot(x - 1290, z + 240) + 90 * (1 - Math.abs(road.dx[i]));
+      if (x > LAND_EAST - 60 || z >= -65) continue;
+      const score = Math.hypot(x - 1390, z + 305) + 75 * Math.abs(road.dx[i]);
       if (score >= best) continue;
       best = score;
-      const at = roadAt(road, i * road.step, { ...join });
-      const heading = Math.sign(at.dx) || 1;
-      join = { ...at, dx: at.dx * heading, dz: at.dz * heading };
+      junction = { road, at: i * road.step };
+      join = roadAt(road, junction.at, { ...join });
     }
   }
+
   const mouth = tunnel[0];
-  const gateZ = join.z + 22 * join.dz;
   const length = MOUTH_CITY - join.x;
-  const ramp = Math.max(1100, Math.abs(TUNNEL_Y - join.y) * 1.5 / 0.09);
-  const count = Math.ceil(length / 8);
-  const route = Array.from({ length: count + 1 }, (_, i) => {
-    const distance = length * (i / count);
-    const x = join.x + distance;
-    const z = join.z + (gateZ - join.z) * (1 - Math.exp(-distance / 35))
-      + (mouth.z - gateZ) * ease(Math.max(0, x - LAND_EAST) / (MOUTH_CITY - LAND_EAST));
-    return { x, y: join.y + (TUNNEL_Y - join.y) * ease(Math.min(1, distance / ramp)), z };
+  const ramp = Math.min(length, Math.max(1050, Math.abs(TUNNEL_Y - join.y) * 1.5 / 0.09));
+  const point = (x: number) => ({
+    x,
+    y: join.y + (TUNNEL_Y - join.y) * ease(Math.min(1, (x - join.x) / ramp)),
+    z: join.z + (mouth.z - join.z) * ease(Math.max(0, x - LAND_EAST) / (MOUTH_CITY - LAND_EAST)),
   });
-  const zAtWall = nearestOn(route, LAND_EAST, gateZ).z;
-  return { route, gate: [zAtWall - TUNNEL_HALF - 2, zAtWall + TUNNEL_HALF + 2] };
+  const deckStart = LAND_EAST - 14;
+  const apronSteps = Math.ceil((deckStart - join.x) / 5);
+  const deckSteps = Math.ceil((MOUTH_CITY - deckStart) / 8);
+  const apron = Array.from({ length: apronSteps }, (_, i) => point(join.x + (deckStart - join.x) * i / apronSteps));
+  const deck = Array.from({ length: deckSteps + 1 }, (_, i) => point(deckStart + (MOUTH_CITY - deckStart) * i / deckSteps));
+  const route = [...apron, ...deck];
+  const gate = [join.z - TUNNEL_HALF - 2, join.z + TUNNEL_HALF + 2] as const;
+  return { route, apron: [...apron, deck[0]], deck, gate, junction };
 }
 
-/** Cut a corridor only where the original ground rises above the deck. */
-export function highwayCut(route: Route): GroundCut {
-  const x0 = route[0].x + 12;
+/** Shape the new approach while retaining the ground triangles under existing roads. */
+export function highwayCut(highway: ReturnType<typeof cityHighway>): GroundCut {
+  const { route, deck } = highway;
+  const x0 = route[0].x;
   const z1 = Math.max(...route.map((p) => p.z)) + 52;
   const z0 = Math.min(...route.map((p) => p.z)) - 52;
   return {
@@ -50,17 +54,48 @@ export function highwayCut(route: Route): GroundCut {
     height(x, z, ground) {
       if (x <= x0 || z < z0 || z > z1) return ground;
       const road = nearestOn(route, x, z);
-      let blend = 1 - ease(Math.max(0, Math.min(1, (road.distance - 22) / 23)));
-      // Leave neighbouring streets at their original height outside the tie-in.
-      if (x < LAND_EAST && road.distance > 12 && blend > 0) {
-        const besideStreet = ease(Math.max(0, Math.min(1, clearOfRoads(x, z, 12) / 12)));
-        const awayFromDeck = ease(Math.min(1, (road.distance - 12) / 7));
-        blend *= 1 - awayFromDeck * (1 - besideStreet);
+      const blend = 1 - ease(Math.max(0, Math.min(1, (road.distance - 17) / 28)));
+      if (!blend) return ground;
+      if (x < LAND_EAST) {
+        // Preserve the vertices of every triangle that can reach existing asphalt.
+        const verge = clearOfRoads(x, z, 14);
+        const away = ease(Math.max(0, Math.min(1, (verge - 10) / 4)));
+        const floor = road.y - 1.4 * ease(Math.max(0, Math.min(1, (x - deck[0].x) / 14)));
+        return ground + (floor - ground) * blend * away;
       }
-      const entry = ease(Math.min(1, (x - x0) / 25));
-      return ground - Math.max(0, ground - road.y + 1.4) * blend * entry;
+      return ground - Math.max(0, ground - road.y + 1.4) * blend;
+    },
+    clears(x, z, radius) {
+      if (x + radius < x0 || z + radius < z0 || z - radius > z1) return false;
+      return nearestOn(route, x, z).distance < TUNNEL_HALF + 1 + radius;
     },
   };
+}
+
+/** The turnoff shares the terrain collider with the existing road. */
+export function buildApron(place: Place, land: Land, apron: Route): void {
+  const asphalt = new Batch();
+  const paint = new Batch();
+  const stamp = (batch: Batch, shape: [number, number][], color: number, lift: number) => {
+    land.drape(shape, (piece) => {
+      for (const p of piece) p[1] += lift;
+      for (let i = 1; i + 1 < piece.length; i += 2) {
+        batch.quad(piece[0], piece[i], piece[i + 1], piece[Math.min(i + 2, piece.length - 1)], [0, 1, 0], color);
+      }
+    }, true);
+  };
+  for (let i = 1; i < apron.length; i++) {
+    const a = apron[i - 1], b = apron[i];
+    const width = (x: number) => TUNNEL_HALF + 4 * (1 - Math.min(1, (x - apron[0].x) / 16));
+    stamp(asphalt, [[a.x, a.z + width(a.x)], [b.x, b.z + width(b.x)],
+      [b.x, b.z - width(b.x)], [a.x, a.z - width(a.x)]], 0x55585e, 0.039);
+    if (a.x - apron[0].x < 17 || i % 2 === 0) continue;
+    stamp(paint, [[a.x, a.z + 0.11], [b.x, b.z + 0.11], [b.x, b.z - 0.11], [a.x, a.z - 0.11]], 0xe9bd66, 0.06);
+  }
+  const material = new THREE.MeshLambertMaterial({
+    vertexColors: true, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4,
+  });
+  place.scene.add(new THREE.Mesh(asphalt.build(), material), new THREE.Mesh(paint.build(), material));
 }
 
 type XYZ = [number, number, number];
@@ -76,8 +111,8 @@ export function* buildStrip(
   place: Place,
   rapier: typeof RAPIER,
   route: Route,
-  { enclosed = false, openStart = false, openFrom = Infinity, visuals }: {
-    enclosed?: boolean; openStart?: boolean; openFrom?: number; visuals?: THREE.Group;
+  { enclosed = false, openFrom = Infinity, visuals }: {
+    enclosed?: boolean; openFrom?: number; visuals?: THREE.Group;
   } = {},
 ): Generator<void> {
   const material = enclosed
@@ -110,7 +145,7 @@ export function* buildStrip(
         const [lo, hi] = side > 0 ? [half, half - 0.18] : [-half + 0.18, -half];
         panel(point(i, lo, 0.02), point(j, lo, 0.02), point(j, hi, 0.02), point(i, hi, 0.02), 0xd9dacd, false);
         const height = enclosed ? 8 : 1.15;
-        if ((!openStart || i >= 4) && i < openFrom) {
+        if (i < openFrom) {
           const a = point(i, side * half, enclosed ? 0 : -0.05);
           const b = point(j, side * half, enclosed ? 0 : -0.05);
           const c = point(j, side * half, height);

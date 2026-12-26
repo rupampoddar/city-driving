@@ -4,7 +4,7 @@ import { buildSky, HAZE_FAR, HAZE_NEAR, SUN_DIRECTION } from "../city/geometry";
 import data from "./desert.json";
 import { buildStrip, tunnelSign } from "./highway";
 import { Place } from "./place";
-import { DESERT_BOUNDS, MOUTH_DESERT, TUNNEL_HALF, TUNNEL_Y, desertHighway, nearestOn, tunnel, tunnelRoad } from "./route";
+import { DESERT_BOUNDS, ease, MOUTH_DESERT, TUNNEL_HALF, TUNNEL_Y, desertHighway, nearestOn, tunnel, tunnelRoad } from "./route";
 
 export class DesertPlace extends Place {
   readonly kind = "desert";
@@ -87,5 +87,7 @@ function sandHeight(x: number, z: number): number {
   const road = nearestOn(desertHighway, x, z);
   const rises = 10 * Math.sin(x * 0.008 + 0.4) * Math.cos(z * 0.012) + 6 * Math.sin(x * 0.019 + z * 0.008);
   const flat = Math.min(1, Math.max(0, (road.distance - 36) / 90));
-  return (road.distance < 160 ? road.y : TUNNEL_Y) - 0.14 - 6 * flat + flat * rises;
+  const blend = ease(Math.min(1, Math.max(0, (road.distance - 125) / 70)));
+  const base = road.y + (TUNNEL_Y - road.y) * blend;
+  return base - 0.14 - 6 * flat + flat * rises;
 }

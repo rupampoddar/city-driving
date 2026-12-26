@@ -37,7 +37,7 @@ import { Hill, distanceToClimb } from "./hill";
 import { Drawbridge } from "./drawbridge";
 import { buildLoop } from "./loop";
 import { Land, buildFarLand, type GroundCut } from "./land";
-import { Country } from "./country";
+import { Country, type RoadTurnoff } from "./country";
 import { ROADS, clearOfRoads, deckAt, outsideCity } from "./roads";
 import { buildWear, showWearNear } from "./wear";
 import { buildTowers, towerAt, towerHeight, towerShadows } from "./towers";
@@ -127,7 +127,7 @@ export class City {
     if (!deferred) for (const _ of this.build()) { /* normal boot */ }
   }
 
-  *build(eastGate?: readonly [number, number], cut?: GroundCut): Generator<void> {
+  *build(eastGate?: readonly [number, number], cut?: GroundCut, turnoff?: RoadTurnoff): Generator<void> {
     const { scene, rapier, world } = this;
     const horizon = new THREE.Color(0xdfe6e4);
     scene.background = horizon;
@@ -139,6 +139,7 @@ export class City {
 
     this.land = new Land();
     yield* this.land.prepare();
+    if (cut) yield* this.land.cutGround(cut);
     this.buildGround();
     yield;
     yield* buildFarLand(scene, cut);
@@ -182,12 +183,13 @@ export class City {
     this.casters.push(...towerShadows());
 
     this.country = new Country(rapier, world, this.land);
-    yield* this.country.build(eastGate);
+    yield* this.country.build(eastGate, turnoff);
     this.hill = new Hill();
     yield* this.hill.build(scene, rapier, world);
     this.propSpawns.push(...this.country.propSpawns);
     for (const b of BUILDINGS) {
-      this.casters.push(this.country.addPlacedBuilding(b, (x, z) => this.heightAt(x, z)));
+      const caster = this.country.addPlacedBuilding(b, (x, z) => this.heightAt(x, z));
+      if (caster) this.casters.push(caster);
     }
     const planted: typeof this.trees = [];
     for (const t of TREES) {
@@ -208,7 +210,6 @@ export class City {
     }
     this.trees.push(...planted);
     const landShade = yield* bakeShadows([...this.casters, ...this.country.casters], 2048, SHADE_HALF);
-    if (cut) yield* this.land.cutGround(cut);
     yield* this.land.build(scene, rapier, world, landShade, SHADE_HALF);
 
     this.wear = yield* buildWear(scene, this.land, (material) => receiveBakedShadow(material, landShade, SHADE_HALF));
@@ -872,6 +873,7 @@ export class City {
   }
 
   private addTreeShadow({ x, z, scale }: { x: number; z: number; scale: number }): void {
+    if (this.land.clearsScenery(x, z, 2.1 * scale)) return;
     const r = 2.1 * scale;
     this.casters.push({ x0: x - r, x1: x + r, z0: z - r, z1: z + r, y0: 3 * scale, height: 2.5 * scale, round: true });
   }
@@ -900,7 +902,8 @@ export class City {
         if (t.planted) color.setHSL(0.25, 0.47, 0.47);
         else color.setHSL(0.21 + this.random() * 0.09, 0.4 + this.random() * 0.14, 0.42 + this.random() * 0.1);
         if (!t.planted && cleared(CLEARINGS, t.x, t.z)) continue;
-        const y = this.heightAt(t.x, t.z);
+        if (this.land.clearsScenery(t.x, t.z, 2.1 * t.scale)) continue;
+        const y = this.heightAt(t.x, t.z) + this.land.groundShift(t.x, t.z);
         matrix.compose(position.set(t.x, y, t.z), quaternion, scale.setScalar(t.scale));
         mesh.setMatrixAt(count, matrix);
         mesh.setColorAt(count++, color);
