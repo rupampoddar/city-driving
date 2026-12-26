@@ -114,16 +114,25 @@
       @keyframes pop { from { transform: scale(1.35); opacity: 0.2; } }
 
       #result {
-        position: absolute; top: 50%; left: 50%; transform: translate(-50%, -58%);
-        width: min(420px, calc(100vw - 40px)); padding: 26px 30px 24px; text-align: center;
+        position: absolute; top: 50%; left: 50%; transform: translate(-50%, -54%);
+        width: min(440px, calc(100vw - 40px)); padding: 24px 28px 22px; text-align: center;
       }
-      #result-time { font-size: 66px; font-weight: 770; letter-spacing: -0.03em; line-height: 1.15; font-variant-numeric: tabular-nums; }
+      #result-place { font-size: 16px; font-weight: 700; color: var(--race); margin-top: 2px; }
+      #result-time { font-size: 60px; font-weight: 770; letter-spacing: -0.03em; line-height: 1.12; font-variant-numeric: tabular-nums; }
       #result-medal { font-size: 19px; font-weight: 700; }
       #result-medal[data-medal="gold"] { color: #ffcf4a; }
       #result-medal[data-medal="silver"] { color: #d7e0e6; }
       #result-medal[data-medal="bronze"] { color: #e59a63; }
       #result-medal[data-medal="none"] { color: var(--dim); font-weight: 550; }
-      #result-note { margin: 6px 0 20px; color: var(--dim); }
+      #result-note { margin: 6px 0 14px; color: var(--dim); }
+      #result-standings {
+        list-style: none; margin: 0 0 18px; padding: 10px 0 0; border-top: 1px solid var(--line);
+        display: grid; gap: 5px; text-align: left; font-size: 14px;
+      }
+      #result-standings li { display: grid; grid-template-columns: 36px 12px 1fr auto; gap: 8px; align-items: center; color: var(--dim); }
+      #result-standings li.you { color: var(--text); font-weight: 700; }
+      #result-standings .swatch { width: 10px; height: 10px; border-radius: 50%; }
+      #result-standings .t { font-variant-numeric: tabular-nums; }
       #result .foot { display: flex; justify-content: center; gap: 24px; font-weight: 600; }
 
       /* ---- Map ----------------------------------------------------------- */
@@ -227,15 +236,18 @@
         <svg id="race-arrow" viewBox="-24 -24 48 48" aria-hidden="true">
           <path d="M0 -19 L14 15 L0 7 L-14 15 Z" fill="#28d7c4" stroke="#12181b" stroke-width="2" stroke-linejoin="round" />
         </svg>
+        <div class="stat"><span class="big" id="race-place"></span><small>place</small></div>
         <div class="stat"><span class="big" id="race-distance"></span><small>to go</small></div>
         <div class="stat"><span class="big" id="race-left"></span><small>checkpoints</small></div>
       </div>
       <div id="count" hidden></div>
       <section id="result" class="card" hidden>
         <h2 id="result-name"></h2>
+        <div id="result-place"></div>
         <div id="result-time"></div>
         <div id="result-medal"></div>
         <p id="result-note"></p>
+        <ol id="result-standings"></ol>
         <div class="foot"><span><kbd>E</kbd> Race again</span><span><kbd>Esc</kbd> Keep driving</span></div>
       </section>
     </div>

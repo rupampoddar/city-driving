@@ -24,6 +24,7 @@ import { CLIMB } from "./city/hill";
 import { COAST, ROADS } from "./city/roads";
 import type { FoundTunnel } from "./city/hidden-tunnels";
 import { RACES, type RacePoint, type Races } from "./races";
+import type { MapRivalMarker } from "./rivals";
 import type { MapJumpMarker, MapTrapMarker } from "./surprises";
 
 /**
@@ -90,6 +91,7 @@ export class CityMap {
     races?: Races,
     dashTarget: RacePoint | null = null,
     tunnels: readonly FoundTunnel[] = [],
+    rivals: readonly MapRivalMarker[] = [],
   ): void {
     const ctx = this.mini;
     const size = this.miniSize;
@@ -145,6 +147,7 @@ export class CityMap {
         const next = races.collected.indexOf(false);
         if (!races.collected[i] && (races.current!.anyOrder || i <= next + 1)) mark(p, COLORS.gate, true);
       });
+      for (const rival of rivals) mark(rival, rival.hex, true);
     }
 
     if (this.placeKind === "desert") {
@@ -169,6 +172,7 @@ export class CityMap {
     jumps: readonly MapJumpMarker[] = [],
     dashTarget: RacePoint | null = null,
     tunnels: readonly FoundTunnel[] = [],
+    rivals: readonly MapRivalMarker[] = [],
   ): void {
     const ctx = this.full;
     const size = this.fullSize;
@@ -337,6 +341,10 @@ export class CityMap {
         const [mx, my] = to(p);
         dot(ctx, mx, my, 7, COLORS.gate);
       });
+      for (const rival of rivals) {
+        const [mx, my] = to(rival);
+        dot(ctx, mx, my, 6, rival.hex);
+      }
     }
     const [px, py] = to({ x, z });
     arrow(ctx, px, py, yaw, 10);

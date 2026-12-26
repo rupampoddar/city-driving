@@ -102,6 +102,7 @@ export class Pedestrians {
     velocity: THREE.Vector3,
     horn: boolean,
     extra: PedestrianHazard | null = null,
+    rivals: readonly PedestrianHazard[] = [],
   ): void {
     this.clock += dt;
     this.lookAround(player);
@@ -165,6 +166,11 @@ export class Pedestrians {
           extra.reach[1],
           Boolean(extra.early),
         );
+      }
+      for (const r of rivals) {
+        const rs = Math.hypot(r.velocity.x, r.velocity.z);
+        if (rs <= 3.5) continue;
+        checkDodge(w, r.position.x, r.position.z, r.velocity.x / rs, r.velocity.z / rs, rs, r.reach[0], r.reach[1], false);
       }
 
       const ground = w.road ? this.groundAt(w.x, w.z) : KERB_HEIGHT;

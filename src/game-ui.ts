@@ -3,6 +3,7 @@ import type { CarSpec } from "./cars";
 import type { District } from "./city/layout";
 import type { HiddenCars } from "./hidden-cars";
 import { formatTime, medalFor, type RaceDef, type Races } from "./races";
+import { ordinal, type RaceStanding } from "./rivals";
 import type { DiscoverySummary } from "./surprises";
 
 /**
@@ -25,6 +26,7 @@ export class GameUi {
   private readonly prompt = $("prompt");
   private readonly raceBar = $("race-bar");
   private readonly raceTime = $("race-time");
+  private readonly racePlace = $("race-place");
   private readonly raceLeft = $("race-left");
   private readonly raceAim = $("race-aim");
   private readonly raceDistance = $("race-distance");
@@ -61,16 +63,26 @@ export class GameUi {
   }
 
   /** `bearing` is the target direction relative to the view, 0 = straight ahead. */
-  race(races: Races, aim: { bearing: number; distance: number } | null, cars: HiddenCars, dashOffer = false): void {
+  race(
+    races: Races,
+    aim: { bearing: number; distance: number } | null,
+    cars: HiddenCars,
+    dashOffer = false,
+    standings: readonly RaceStanding[] = [],
+  ): void {
     const { phase, current } = races;
     if (phase === "roam" && !races.nearby && cars.nearby) this.offerCar(cars.nearby, cars);
     else if (phase === "roam" && !races.nearby && !cars.nearby && dashOffer) this.offerDash();
     else this.showPrompt(phase === "roam" ? races.nearby : null, races);
 
+    if (phase === "finished" && standings.length > 0) this.updateStandings(standings);
+
     const active = current !== null && (phase === "racing" || phase === "countdown");
     this.raceBar.hidden = !active;
     if (!active || !current) return;
     text(this.raceTime, formatTime(races.seconds));
+    const me = standings.find((s) => s.isPlayer);
+    text(this.racePlace, me ? `${ordinal(me.place)} of ${standings.length}` : "");
     const done = races.collected.filter(Boolean).length;
     text(this.raceLeft, `${done} of ${current.checkpoints.length}`);
     const medal = medalFor(current, races.seconds);
@@ -103,7 +115,7 @@ export class GameUi {
     if (n === 0) this.countTimer = window.setTimeout(() => (this.count.hidden = true), 700);
   }
 
-  showResult(races: Races): void {
+  showResult(races: Races, standings: readonly RaceStanding[] = []): void {
     const r = races.result;
     if (!r) return;
     text($("result-name"), r.race.name);
@@ -119,7 +131,32 @@ export class GameUi {
           : `New best, ${(r.previousBest - r.seconds).toFixed(2)} s quicker.`
         : `Your best is ${formatTime(r.previousBest!)}.`,
     );
+    this.updateStandings(standings);
     this.result.hidden = false;
+  }
+
+  private updateStandings(standings: readonly RaceStanding[]): void {
+    const me = standings.find((s) => s.isPlayer);
+    text($("result-place"), me ? `${ordinal(me.place)} of ${standings.length}` : "");
+    const list = $("result-standings");
+    list.replaceChildren(
+      ...standings.map((s) => {
+        const li = document.createElement("li");
+        if (s.isPlayer) li.className = "you";
+        const place = document.createElement("span");
+        place.textContent = ordinal(s.place);
+        const dot = document.createElement("span");
+        dot.className = "swatch";
+        dot.style.background = s.hex;
+        const name = document.createElement("span");
+        name.textContent = s.name;
+        const time = document.createElement("span");
+        time.className = "t";
+        time.textContent = s.finished && s.time !== null ? formatTime(s.time) : "Still racing";
+        li.append(place, dot, name, time);
+        return li;
+      }),
+    );
   }
 
   hideRace(): void {
