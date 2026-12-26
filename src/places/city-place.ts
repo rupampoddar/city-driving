@@ -1,10 +1,11 @@
 import type RAPIER from "@dimforge/rapier3d-compat";
-import { City } from "../city/city";
+import { City, KERB_GROUP } from "../city/city";
 import { clearOfHiddenTunnels, hiddenTunnelLandCuts } from "../city/hidden-tunnels";
 import { Props } from "../city/props";
 import { Traffic } from "../city/traffic";
 import { Pedestrians } from "../city/pedestrians";
 import { Races } from "../races";
+import { Rivals } from "../rivals";
 import { HiddenCars, type Garage, clearOfHidingSpots } from "../hidden-cars";
 import { Surprises, clearOfSurpriseSpots } from "../surprises";
 import { WorldEvents } from "../events";
@@ -49,6 +50,7 @@ export class CityPlace extends Place {
   traffic!: Traffic;
   pedestrians!: Pedestrians;
   races!: Races;
+  rivals!: Rivals;
   hiddenCars!: HiddenCars;
   surprises!: Surprises;
   events!: WorldEvents;
@@ -78,6 +80,7 @@ export class CityPlace extends Place {
     yield;
     this.pedestrians = new Pedestrians(scene, heightAt);
     this.races = new Races(scene, heightAt);
+    this.rivals = new Rivals(scene, rapier, world, heightAt, (x, y, z) => city.isWater(x, y, z), KERB_GROUP);
     yield;
     this.hiddenCars = new HiddenCars(scene, rapier, world, heightAt, garage);
     yield;

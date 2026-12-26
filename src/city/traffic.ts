@@ -413,7 +413,12 @@ export class Traffic {
     return false;
   }
 
-  step(dt: number, player: PlayerProbe, extra: TrafficObstacle | null = null): void {
+  step(
+    dt: number,
+    player: PlayerProbe,
+    extra: TrafficObstacle | null = null,
+    rivals: readonly PlayerProbe[] = [],
+  ): void {
     this.clock += dt;
     this.paintSignals();
 
@@ -430,6 +435,10 @@ export class Traffic {
         continue;
       }
       if (distance < 22 && this.aboutToTouch(car, player)) {
+        this.letGo(car);
+        continue;
+      }
+      if (rivals.length > 0 && rivals.some((r) => Math.hypot(car.position.x - r.position.x, car.position.z - r.position.z) < 22 && this.aboutToTouch(car, r))) {
         this.letGo(car);
         continue;
       }

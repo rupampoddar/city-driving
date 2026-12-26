@@ -20,7 +20,7 @@ import { Input, type InputState } from "./input";
 import { buildTuningPanel, loadTuning, type Tuning } from "./tuning";
 import { GhostReplay } from "./ghost";
 import { GameUi } from "./game-ui";
-import type { RaceDef } from "./races";
+import { RACES, type RaceDef } from "./races";
 import type { EventKind } from "./events";
 import { HAZE_FAR, HAZE_NEAR, SUN_DIRECTION } from "./city/geometry";
 import { KERB_GROUP } from "./city/city";
@@ -328,27 +328,30 @@ async function boot(): Promise<void> {
     return highway.distance < local.distance ? highway : local;
   }
 
-  function startRace(race: RaceDef): void {
+  function startRace(race: RaceDef, seedOffset?: number): void {
     if (!cityPlace) return;
-    const { events, traffic, races } = cityPlace;
+    const { events, traffic, races, rivals } = cityPlace;
     events.clear();
     audio.setSiren(null);
+    ui.dismissIntro();
     ui.hideRace();
     skidMarks.clear();
     putCar(race.start.x, race.start.z, race.start.yaw);
     traffic.clear(vehicle.position, 34);
     ghost.load(race.id, vehicle.spec);
     races.begin(race);
+    rivals.begin(race, seedOffset);
   }
 
   function leaveRace(): void {
     cityPlace?.races.leave();
+    cityPlace?.rivals.clear();
     ghost.stop();
     ui.hideRace();
   }
 
   function bindCity(city: CityPlace): void {
-    const { races, traffic, surprises, events } = city;
+    const { races, rivals, traffic, surprises, events } = city;
     races.onCount = (n) => {
       ui.counting(n);
       audio.chime([n > 0 ? 440 : 880], 0.09, 0.2);
@@ -359,7 +362,7 @@ async function boot(): Promise<void> {
       ghost.stop();
       if (result.isBest) ghost.setSamples(samples);
       audio.chime(result.medal ? [523, 659, 784, 1047] : [523, 659], 0.12);
-      ui.showResult(races);
+      ui.showResult(races, rivals.standings(vehicle.position, races.collected, result.seconds));
     };
     traffic.onHonk = (distance) => audio.horn(0.12 * Math.max(0, 1 - distance / 50), 0.84, 0.5);
     surprises.onToast = (t) => ui.toast(t.title, t.detail);
@@ -528,14 +531,20 @@ async function boot(): Promise<void> {
     vehicle.update(held ? HOLD : state, FIXED_DT, salty ? 0.78 : 1);
     probe.heading.set(0, 0, -1).applyQuaternion(vehicle.quaternion).setY(0).normalize();
     if (cityPlace) {
-      const { events, traffic, city } = cityPlace;
+      const { events, traffic, city, races, rivals } = cityPlace;
+      if (races.phase !== "roam") {
+        rivals.preStep(FIXED_DT, races.phase, vehicle.position, races.collected.filter(Boolean).length, traffic, city.drawbridge);
+      }
       events.step(FIXED_DT, roaming, probe, traffic, city.drawbridge);
-      traffic.step(FIXED_DT, probe, events.hazard());
+      traffic.step(FIXED_DT, probe, events.hazard(), rivals.probes());
     }
 
     const before = vehicle.body.linvel();
     world.step();
     vehicle.syncTransform();
+    if (cityPlace && cityPlace.races.phase !== "roam") {
+      cityPlace.rivals.postStep(FIXED_DT, cityPlace.races.phase);
+    }
     const after = vehicle.body.linvel();
     velocity.set(after.x, after.y, after.z);
 
@@ -684,6 +693,7 @@ async function boot(): Promise<void> {
       get props() { return cityPlace!.props; },
       get traffic() { return cityPlace!.traffic; },
       get races() { return cityPlace!.races; },
+      get rivals() { return cityPlace?.rivals; },
       get hiddenCars() { return cityPlace!.hiddenCars; },
       get surprises() { return cityPlace!.surprises; },
       get hiddenTunnels() { return cityPlace?.city.hiddenTunnels; },
@@ -697,7 +707,31 @@ async function boot(): Promise<void> {
       get highway() { return cityPlace?.highway.route; },
       get mountainFreeway() { return cityPlace?.mountainFreeway.route; },
       get mountainPass() { return cityPlace?.mountainPass.route; },
-      putCar, startRace, switchCar,
+      putCar, startRace, leaveRace, switchCar,
+      /** Runs one race with the player parked and returns rival finish times, resets & physics cost. */
+      simRace: (raceId: string, seedOffset = 1, maxSeconds = 210) => {
+        if (!cityPlace) return null;
+        const race = RACES.find((r) => r.id === raceId);
+        if (!race) return null;
+        startRace(race, seedOffset);
+        const maxSteps = Math.round(maxSeconds / FIXED_DT);
+        const t0 = performance.now();
+        let steps = 0;
+        for (; steps < maxSteps; steps++) {
+          step(HOLD);
+          if (cityPlace.rivals.allFinished) break;
+        }
+        const elapsedMs = performance.now() - t0;
+        const summary = cityPlace.rivals.summary();
+        leaveRace();
+        return {
+          race: race.id,
+          seed: seedOffset,
+          allFinished: summary.every((s) => s.finished),
+          msPerStep: +(elapsedMs / Math.max(1, steps)).toFixed(3),
+          rivals: summary,
+        };
+      },
       honk: soundHorn,
       spawnEvent: (kind: EventKind, near = true) => cityPlace?.events.spawn(kind, probe, cityPlace.traffic, cityPlace.city.drawbridge, near),
       get carMesh() {
@@ -777,12 +811,13 @@ async function boot(): Promise<void> {
     chase.update(position, quaternion, velocity, vehicle.telemetry, dt);
     const view = renderScene();
     if (cityPlace && view === scene) {
-      const { props, traffic, events, surprises, pedestrians, city, races, hiddenCars } = cityPlace;
+      const { props, traffic, events, surprises, pedestrians, city, races, rivals, hiddenCars } = cityPlace;
       props.render(chase.camera);
       traffic.render();
+      rivals.render(alpha);
       events.render(seconds);
       surprises.render(chase.camera.position, seconds);
-      pedestrians.update(dt, vehicle.position, velocity, simSeconds < hornUntil, events.hazard());
+      pedestrians.update(dt, vehicle.position, velocity, simSeconds < hornUntil, events.hazard(), rivals.pedestrianHazards());
       city.render(chase.camera.position, seconds);
       races.render(seconds, chase.camera.position);
       hiddenCars.render(seconds, chase.camera.position);
@@ -802,7 +837,7 @@ async function boot(): Promise<void> {
     const yaw = headingYaw();
     ui.drive(vehicle.telemetry.speed, vehicle.telemetry.gear);
     // The map redraws every other frame; nobody can tell, and it halves the cost.
-    if (drawTick++ % 2 === 0) map.drawMini(position.x, position.z, yaw, vehicle.telemetry.speed, cityPlace?.races, cityPlace?.events.dashTarget, cityPlace?.city.hiddenTunnels.foundTunnels());
+    if (drawTick++ % 2 === 0) map.drawMini(position.x, position.z, yaw, vehicle.telemetry.speed, cityPlace?.races, cityPlace?.events.dashTarget, cityPlace?.city.hiddenTunnels.foundTunnels(), cityPlace?.rivals.mapMarkers());
     if (ui.mapOpen) drawFullMap(position.x, position.z, yaw);
     if (drawTick % 15 === 0) {
       const hidden = cityPlace?.city.hiddenTunnels.inside(position.x, position.y, position.z);
@@ -839,7 +874,12 @@ async function boot(): Promise<void> {
         distance: Math.hypot(dx, dz),
       };
     }
-    if (cityPlace) ui.race(cityPlace.races, aim, cityPlace.hiddenCars, cityPlace.events.dashOffer);
+    if (cityPlace) {
+      const standings = cityPlace.races.phase === "roam"
+        ? []
+        : cityPlace.rivals.standings(vehicle.position, cityPlace.races.collected, cityPlace.races.result?.seconds ?? null);
+      ui.race(cityPlace.races, aim, cityPlace.hiddenCars, cityPlace.events.dashOffer, standings);
+    }
     if (!introGone && simSeconds > 14) {
       introGone = true;
       ui.dismissIntro();
@@ -849,7 +889,7 @@ async function boot(): Promise<void> {
   function drawFullMap(x: number, z: number, yaw: number): void {
     map.drawFull(x, z, yaw, cityPlace?.races, cityPlace?.surprises.foundTraps(vehicle.spec.id),
       cityPlace?.surprises.foundJumps(vehicle.spec.id), cityPlace?.events.dashTarget,
-      cityPlace?.city.hiddenTunnels.foundTunnels());
+      cityPlace?.city.hiddenTunnels.foundTunnels(), cityPlace?.rivals.mapMarkers());
   }
 
   function cancelBuild(): void {

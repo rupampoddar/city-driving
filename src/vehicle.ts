@@ -103,7 +103,6 @@ const _tyreFwd = new THREE.Vector3();
 const _tyreLat = new THREE.Vector3();
 const _force = new THREE.Vector3();
 const _accel = new THREE.Vector3();
-const _lastLinvel = new THREE.Vector3();
 const _rapierVec = { x: 0, y: 0, z: 0 };
 const _rapierInertia = { x: 0, y: 0, z: 0 };
 
@@ -135,6 +134,7 @@ export class Vehicle {
   private world: RAPIER.World;
   private collider: RAPIER.Collider;
   private readonly ray: RAPIER.Ray;
+  private readonly lastLinvel = new THREE.Vector3();
   /** Wheels roll on the world and on other cars, never up onto loose props. */
   private readonly wheelFilter: number;
 
@@ -198,6 +198,10 @@ export class Vehicle {
     this.body.setAngvel(angular, true);
     this.collider = world.createCollider(this.colliderFor(this.spec), this.body);
     this.applyMassProperties();
+  }
+
+  setEnabled(enabled: boolean): void {
+    this.body.setEnabled(enabled);
   }
 
   shift(dx: number, dz: number): void {
@@ -354,7 +358,7 @@ export class Vehicle {
     this.pedal = 0;
     this.airSeconds = 0;
     _linvel.set(0, 0, 0);
-    _lastLinvel.set(0, 0, 0);
+    this.lastLinvel.set(0, 0, 0);
     for (const wheel of this.wheels) {
       wheel.slipOmega = 0;
       wheel.slipRatio = 0;
@@ -387,7 +391,7 @@ export class Vehicle {
 
     const linvel = this.body.linvel();
     const angvel = this.body.angvel();
-    _lastLinvel.copy(_linvel);
+    this.lastLinvel.copy(_linvel);
     _linvel.set(linvel.x, linvel.y, linvel.z);
     _angvel.set(angvel.x, angvel.y, angvel.z);
     const com = this.body.worldCom();
@@ -636,7 +640,7 @@ export class Vehicle {
     tel.slip = worstSlip;
     tel.sideslip = speed > 1 ? Math.atan2(lateralSpeed, Math.abs(forwardSpeed)) : 0;
     // Acceleration from the velocity delta, low-passed so the readout is legible.
-    _accel.copy(_linvel).sub(_lastLinvel).multiplyScalar(1 / dt);
+    _accel.copy(_linvel).sub(this.lastLinvel).multiplyScalar(1 / dt);
     tel.gLat = tel.gLat * 0.85 + (_accel.dot(_right) / 9.81) * 0.15;
     tel.gLong = tel.gLong * 0.85 + (_accel.dot(_fwd) / 9.81) * 0.15;
   }
