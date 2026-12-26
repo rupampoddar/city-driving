@@ -1,4 +1,4 @@
-import { bowl, jumpMesas, salt, town, type DesertPlan, type Mesa, type SaltSize } from "../places/desert-features";
+import { bowl, jump, jumpMesas, rest, salt, town, type DesertPlan, type Mesa, type SaltSize } from "../places/desert-features";
 import { DESERT_BOUNDS, desertHighway, nearestOn } from "../places/route";
 
 const inside = (x: number, z: number, margin = 0) => {
@@ -18,7 +18,9 @@ export function validMesa({ x, z, size, height }: Mesa): boolean {
     nearestOn(desertHighway, x, z).distance > size + 16 &&
     clear(salt.x, salt.z, 580, 285) &&
     clear(bowl.x, bowl.z, 339, 188) &&
-    clear(town.x, town.z, 102, 103) &&
+    clear(town.x, town.z, 102, 125) &&
+    clear(rest.x, rest.z - 38, 53, 19) &&
+    clear(4315, jump.z, 135, 30) &&
     jumpMesas.every((mesa) => clear(mesa.x, mesa.z, mesa.size, 45));
 }
 

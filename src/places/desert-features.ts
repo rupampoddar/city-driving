@@ -27,18 +27,30 @@ export const saltRadius = (x: number, z: number) =>
 export const onSalt = (x: number, z: number) => saltRadius(x, z) < 0.98;
 export const bowlOffset = (x: number, z: number) =>
   Math.hypot(Math.max(0, Math.abs(x - bowl.x) - bowl.straight), z - bowl.z) - bowl.radius;
+export const bowlTrackX = (x: number, offset: number) => {
+  const center = bowl.x + Math.max(-bowl.straight, Math.min(bowl.straight, x - bowl.x));
+  return center + (x - center) * bowl.radius / Math.max(1, bowl.radius + offset);
+};
 const bowlBank = (x: number) => 0.36 * smooth((Math.abs(x - bowl.x) - bowl.straight + 44) / 80);
 export const bowlHeight = (x: number, offset: number) => TUNNEL_Y + 6 + offset * bowlBank(x);
+export const bowlShoulder = 24;
+
+export function bowlApproach(x: number, offset: number): number {
+  const edge = Math.max(-bowl.half, Math.min(bowl.half, offset));
+  const t = Math.min(1, Math.abs(offset - edge) / 18);
+  // Carry the banking through the edge, then level off into the wide verge.
+  return bowlHeight(x, edge + Math.sign(offset) * 18 * (t - t * t / 2));
+}
 
 function makeOval(): RoadPoint[] {
   const path: RoadPoint[] = [];
   const point = (x: number, z: number) => ({ x, z, y: bowlHeight(x, 0) });
   for (const side of [1, -1]) {
-    for (let i = 0; i < 38; i++) {
-      path.push(point(bowl.x + side * bowl.straight * (2 * i / 38 - 1), bowl.z + side * bowl.radius));
+    for (let i = 0; i < 76; i++) {
+      path.push(point(bowl.x + side * bowl.straight * (2 * i / 76 - 1), bowl.z + side * bowl.radius));
     }
-    for (let i = 0; i < 60; i++) {
-      const angle = i * Math.PI / 60;
+    for (let i = 0; i < 120; i++) {
+      const angle = i * Math.PI / 120;
       path.push(point(bowl.x + side * (bowl.straight + bowl.radius * Math.sin(angle)), bowl.z + side * bowl.radius * Math.cos(angle)));
     }
   }
@@ -50,7 +62,7 @@ export const townRoad = Array.from({ length: 31 }, (_, i) => {
   const t = (i - 15) / 15;
   const x = town.x - 24 * t * t;
   const z = town.z + 114 * t;
-  return { x, z, y: nearestOn(desertHighway, town.x, town.z).y };
+  return { x, z, y: nearestOn(desertHighway, x, z).y };
 });
 export const desertMarkers = [
   salt, bowl, town, rest, jump,

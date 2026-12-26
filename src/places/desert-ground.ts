@@ -1,4 +1,4 @@
-import { bowl, bowlHeight, bowlOffset, desertPlan, jump, jumpMesas, saltRadius, smooth, town, townRoad, type Mesa } from "./desert-features";
+import { bowl, bowlApproach, bowlOffset, bowlShoulder, bowlTrackX, desertPlan, jump, jumpMesas, rest, saltRadius, smooth, town, townRoad, type Mesa } from "./desert-features";
 import { DESERT_BOUNDS, TUNNEL_Y, desertHighway, nearestOn } from "./route";
 
 export const GRID_X = 348;
@@ -11,6 +11,8 @@ export function mesaRadius(mesa: Mesa, x: number, z: number): number {
   const dz = (z - mesa.z) / (mesa.size * 0.78);
   return (dx ** 4 + dz ** 4) ** 0.25;
 }
+
+const restY = nearestOn(desertHighway, rest.x, rest.z).y - 1.6;
 
 export function sandHeight(x: number, z: number): number {
   const road = nearestOn(desertHighway, x, z);
@@ -26,17 +28,37 @@ export function sandHeight(x: number, z: number): number {
 
   const saltBlend = 1 - smooth((saltRadius(x, z) - 0.99) / 0.22);
   y += (61 - y) * saltBlend;
-  if (Math.abs(x - bowl.x) < 360 && Math.abs(z - bowl.z) < 215) {
+  if (Math.abs(x - bowl.x) < 420 && Math.abs(z - bowl.z) < 270) {
     const offset = bowlOffset(x, z);
-    const edge = Math.max(-bowl.half, Math.min(bowl.half, offset));
-    const bank = bowlHeight(x, edge) - 0.48;
-    y += (bank - y) * (1 - smooth((Math.abs(offset) - bowl.half - 5) / 34));
+    const pastEdge = Math.abs(offset) - bowl.half;
+    const grade = bowlApproach(bowlTrackX(x, offset), offset);
+    const inset = 0.55 * (1 - smooth((pastEdge - 8) / (bowlShoulder - 8)));
+    y += (grade - inset - y) * (1 - smooth((pastEdge - 24) / 72));
   }
-  if (Math.abs(x - town.x) < 150 && Math.abs(z - town.z) < 145) {
+  const southStraight = z - (bowl.z + bowl.radius);
+  const acrossApron = Math.abs(x - bowl.x);
+  if (acrossApron < 80 && southStraight > -206 && southStraight < 212) {
+    const corridor = (1 - smooth((acrossApron - 24) / 56)) *
+      smooth((southStraight + 206) / 34) * (1 - smooth((southStraight - 156) / 56));
+    // Give the south straight a long drive-up from the highway side and the infield.
+    const grade = TUNNEL_Y + 6 - 9 * smooth((southStraight - 40) / 126) -
+      5 * smooth((-southStraight - 42) / 130);
+    const inset = 0.55 * (1 - smooth((Math.abs(southStraight) - bowl.half - 8) / (bowlShoulder - 8)));
+    y += (grade - inset - y) * corridor;
+  }
+  if (Math.abs(x - town.x) < 150 && Math.abs(z - town.z) < 172) {
     const cross = nearestOn(townRoad, x, z);
-    const pad = (1 - smooth((Math.abs(x - town.x) - 86) / 55)) *
-      (1 - smooth((Math.abs(z - town.z) - 102) / 40));
-    y += (Math.min(road.y, cross.y) - 0.26 - y) * pad;
+    const pad = (1 - smooth((Math.abs(x - town.x) - 86) / 57)) *
+      (1 - smooth((Math.abs(z - town.z) - 124) / 44));
+    const highwayVerge = 1 - smooth((road.distance - 11) / 16);
+    const grade = cross.y + (road.y - cross.y) * highwayVerge;
+    const reach = Math.max(0, (Math.abs(z - town.z) - 94) / 20);
+    y += (grade - 0.21 + 0.15 * smooth(reach) * (1 - highwayVerge) - y) * pad;
+  }
+  if (Math.abs(x - rest.x) < 86 && Math.abs(z - rest.z + 38) < 46) {
+    const pad = (1 - smooth((Math.abs(x - rest.x) - 53) / 32)) *
+      (1 - smooth((Math.abs(z - rest.z + 38) - 19) / 26));
+    y += (restY - y) * pad * smooth((road.distance - 13) / 16);
   }
 
   for (const mesa of jumpMesas) {

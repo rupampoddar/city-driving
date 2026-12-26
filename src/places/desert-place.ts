@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import type RAPIER from "@dimforge/rapier3d-compat";
 import { buildSky, HAZE_FAR, HAZE_NEAR, SUN_DIRECTION } from "../city/geometry";
-import { bowl, bowlHeight, bowlOffset, desertPlan, jump, jumpMesas, oval, rest, salt, saltRadius, smooth, town, townRoad, trap } from "./desert-features";
+import { bowl, bowlApproach, bowlHeight, bowlOffset, bowlShoulder, bowlTrackX, desertPlan, jump, jumpMesas, oval, rest, salt, saltRadius, smooth, town, townRoad, trap } from "./desert-features";
 import { DX, DZ, GRID_X, GRID_Z, groundHeight, mesaRadius, sandHeight } from "./desert-ground";
 import { buildStop } from "./desert-stop";
 import { buildStrip, sign, tunnelSign } from "./highway";
@@ -29,7 +29,7 @@ export class DesertPlace extends Place {
     const crust = new THREE.Color(0xf0e8d9), band = new THREE.Color(0x833d2e);
     const tint = new THREE.Color();
     const mesas = [...(desertPlan.mesas ?? []), ...jumpMesas];
-    const tile = 16;
+    const tile = 12;
     for (let ix = 0; ix < GRID_X; ix += tile) {
       for (let iz = 0; iz < GRID_Z; iz += tile) {
         const nx = Math.min(tile, GRID_X - ix), nz = Math.min(tile, GRID_Z - iz);
@@ -50,6 +50,7 @@ export class DesertPlace extends Place {
         geometry.setAttribute("color", new THREE.BufferAttribute(colors, 3));
         geometry.computeVertexNormals();
         scene.add(new THREE.Mesh(geometry, sand));
+        if (ix === 0 && iz === 0) yield;
         world.createCollider(rapier.ColliderDesc.trimesh(
           new Float32Array(positions.array), new Uint32Array(geometry.index!.array), rapier.TriMeshFlags.FIX_INTERNAL_EDGES,
         ));
@@ -69,8 +70,14 @@ export class DesertPlace extends Place {
       yield;
     }
     yield* buildStrip(this, rapier, desertHighway, { openFrom: 3 });
-    yield* buildStrip(this, rapier, townRoad, { openFrom: 0, half: 5.5, guide: false });
-    yield* buildStrip(this, rapier, oval, { openFrom: 0, half: bowl.half, bank: bowlHeight, guide: false });
+    yield* buildStrip(this, rapier, townRoad, { openFrom: 0, half: 5.5, guide: false, crossing: true });
+    yield* buildStrip(this, rapier, oval, {
+      openFrom: 0, half: bowl.half, bank: bowlHeight, guide: false,
+      shoulder: {
+        width: bowlShoulder,
+        height: ovalShoulderHeight,
+      },
+    });
     yield* buildStop(this, rapier, rest.x, rest.z, false);
     yield* buildStop(this, rapier, town.x, town.z, true);
     for (const [x, label, side] of [
@@ -78,7 +85,8 @@ export class DesertPlace extends Place {
       [4980, "Salt Flat / Speedbowl", -1], [5435, town.name, 1],
     ] as const) {
       const road = nearestOn(desertHighway, x, -194);
-      sign(this, road.x, road.y, road.z + side * 11, true, label);
+      const z = road.z + side * 11;
+      sign(this, road.x, groundHeight(road.x, z), z, true, label);
       yield;
     }
     sign(this, jump.x - 178, groundHeight(jump.x - 178, jump.z + 18), jump.z + 18, true, jump.name);
@@ -113,9 +121,18 @@ export class DesertPlace extends Place {
 
   heightAt(x: number, z: number, carY = Infinity): number {
     const road = this.road(x, z);
-    if (road.name === bowl.name && road.distance <= road.half) {
-      return bowlHeight(road.x, bowlOffset(x, z));
+    if (Math.abs(x - bowl.x) < 350 && Math.abs(z - bowl.z) < 200) {
+      const offset = bowlOffset(x, z);
+      const centerX = bowlTrackX(x, offset);
+      if (Math.abs(offset) <= bowl.half) return bowlHeight(centerX, offset);
+      if (Math.abs(offset) <= bowl.half + bowlShoulder) return ovalShoulderHeight(centerX, offset, x, z);
     }
     return road.distance <= road.half + 0.35 && carY >= road.y - 1 ? road.y : groundHeight(x, z);
   }
+}
+
+function ovalShoulderHeight(centerX: number, offset: number, x: number, z: number): number {
+  const grade = bowlApproach(centerX, offset);
+  const blend = smooth((Math.abs(offset) - bowl.half - 12) / (bowlShoulder - 12));
+  return grade + (groundHeight(x, z) - grade) * blend;
 }

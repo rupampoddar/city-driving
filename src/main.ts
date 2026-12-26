@@ -740,7 +740,7 @@ async function boot(): Promise<void> {
       const road = roadNear(position.x, position.z);
       // Hold the last name through junctions so the sign doesn't flicker.
       if (road.distance < road.half + 2) streetName = road.name;
-      else if (area && road.distance > road.half + 14) streetName = "Off the road";
+      else if ((area || !cityPlace) && road.distance > road.half + 14) streetName = "Off the road";
       else if (district === "Hill Park") streetName = "Lookout Road";
       else if (district === "Harbour" && road.distance > 25) streetName = "Container Yard";
       const placeName = insideTunnel ? "Redrock Tunnel" : cityPlace ? districtName(district) : DESERT_NAME;

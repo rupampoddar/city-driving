@@ -116,18 +116,24 @@ export function* buildStrip(
   place: Place,
   rapier: typeof RAPIER,
   route: Route,
-  { enclosed = false, openFrom = Infinity, visuals, half = TUNNEL_HALF, bank, guide = true }: {
+  { enclosed = false, openFrom = Infinity, visuals, half = TUNNEL_HALF, bank, guide = true, shoulder, crossing = false }: {
     enclosed?: boolean; openFrom?: number; visuals?: THREE.Group;
     half?: number; bank?: (x: number, offset: number) => number; guide?: boolean;
+    shoulder?: { width: number; height: (centerX: number, offset: number, x: number, z: number) => number };
+    crossing?: boolean;
   } = {},
 ): Generator<void> {
   const material = enclosed
     ? (visuals && new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide }))
-    : new THREE.MeshLambertMaterial({ vertexColors: true });
+    : new THREE.MeshLambertMaterial({ vertexColors: true, polygonOffset: crossing, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
   const point = (i: number, offset: number, up: number): XYZ => {
     const p = route[i], [nx, nz] = across(route, i);
-    return [p.x + nx * offset, (bank ? bank(p.x, offset) : p.y) + up, p.z + nz * offset];
+    const x = p.x + nx * offset, z = p.z + nz * offset;
+    const y = shoulder && Math.abs(offset) > half ? shoulder.height(p.x, offset, x, z) : bank ? bank(p.x, offset) : p.y;
+    return [x, y + up, z];
   };
+  const sections = bank ? 8 : 1;
+  const edges = Array.from({ length: sections + 1 }, (_, i) => half * (1 - 2 * i / sections));
   for (let start = 0; start < route.length - 1; start += 12) {
     const end = Math.min(start + 12, route.length - 1);
     const batch = new Batch();
@@ -145,8 +151,18 @@ export function* buildStrip(
     }
     for (let i = start; i < end; i++) {
       const j = i + 1;
-      panel(point(i, half, 0), point(j, half, 0), point(j, -half, 0), point(i, -half, 0), enclosed ? 0x41444a : 0x555960);
+      for (let k = 0; k < sections; k++) {
+        const a = edges[k], b = edges[k + 1];
+        panel(point(i, a, 0), point(j, a, 0), point(j, b, 0), point(i, b, 0), enclosed ? 0x41444a : 0x555960);
+      }
       for (const side of [-1, 1]) {
+        if (shoulder) {
+          for (let k = 0; k < 4; k++) {
+            const a = side * (half + k * shoulder.width / 4), b = a + side * shoulder.width / 4;
+            const lo = Math.max(a, b), hi = Math.min(a, b);
+            panel(point(i, lo, 0), point(j, lo, 0), point(j, hi, 0), point(i, hi, 0), 0xa27457);
+          }
+        }
         const [lo, hi] = side > 0 ? [half, half - 0.18] : [-half + 0.18, -half];
         panel(point(i, lo, 0.02), point(j, lo, 0.02), point(j, hi, 0.02), point(i, hi, 0.02), 0xd9dacd, false);
         const height = enclosed ? 8 : 1.15;
