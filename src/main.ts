@@ -25,6 +25,7 @@ import type { EventKind } from "./events";
 import { HAZE_FAR, HAZE_NEAR, SUN_DIRECTION } from "./city/geometry";
 import { KERB_GROUP } from "./city/city";
 import { CityPlace } from "./places/city-place";
+import { jump, onSalt, salt, trap } from "./places/desert-features";
 import { DesertPlace } from "./places/desert-place";
 import { Garage } from "./hidden-cars";
 import { CityMap } from "./map";
@@ -189,6 +190,7 @@ async function boot(): Promise<void> {
     cityPlace?.traffic.clear(vehicle.position, 7 + vehicle.spec.shape.reach[1]);
     chase.snap();
     airborne = null;
+    saltRun = drift = trapSide = 0;
     cityPlace?.surprises.resetTransient();
   }
 
@@ -431,6 +433,10 @@ async function boot(): Promise<void> {
   let upended = 0;
   let airborne: { x: number; z: number; seconds: number } | null = null;
   let bestJump = Number(readStorage(BEST_JUMP_KEY)) || 0;
+  let saltRun = 0;
+  let drift = 0;
+  let trapSide = 0;
+  let activityCar = vehicle.spec.id;
   const velocity = new THREE.Vector3();
   const probe: PlayerProbe = {
     position: vehicle.position,
@@ -450,7 +456,8 @@ async function boot(): Promise<void> {
         const highway = place.road(x, z);
         const local = cityPlace && nearestRoadIncludingClimb(x, z);
         const road = local && Math.hypot(local.x - x, local.z - z) < highway.distance ? local : highway;
-        putCar(road.x, road.z, Math.atan2(road.dx, -road.dz));
+        const free = place.kind === "desert" && highway.distance > highway.half && !place.outside(x, z);
+        putCar(free ? x : road.x, free ? z : road.z, free ? Math.PI / 2 : Math.atan2(road.dx, -road.dz));
       }
     }
   }
@@ -461,7 +468,8 @@ async function boot(): Promise<void> {
     const held = cityPlace?.races.phase === "countdown";
     const roaming = cityPlace?.races.phase === "roam";
     cityPlace?.city.step(FIXED_DT);
-    vehicle.update(held ? HOLD : state, FIXED_DT);
+    const salty = place.kind === "desert" && onSalt(vehicle.position.x, vehicle.position.z);
+    vehicle.update(held ? HOLD : state, FIXED_DT, salty ? 0.78 : 1);
     probe.heading.set(0, 0, -1).applyQuaternion(vehicle.quaternion).setY(0).normalize();
     if (cityPlace) {
       const { events, traffic, city } = cityPlace;
@@ -490,7 +498,6 @@ async function boot(): Promise<void> {
         props.slipOutFromUnder(vehicle.body.collider(0));
         events.slipOutFromUnder(vehicle.body.collider(0));
       }
-      trackJump(cityPlace);
       races.step(FIXED_DT, vehicle.position, vehicle.quaternion);
       hiddenCars.step(vehicle.position, vehicle.spec.shape.reach[1]);
       surprises.step(
@@ -504,6 +511,9 @@ async function boot(): Promise<void> {
         vehicle.spec,
       );
     }
+
+    trackJump(cityPlace);
+    if (!cityPlace) desertActivities(salty);
 
     // On its roof or side and going nowhere: set it back on its wheels.
     const upright = 1 - 2 * (vehicle.quaternion.x ** 2 + vehicle.quaternion.z ** 2);
@@ -528,8 +538,8 @@ async function boot(): Promise<void> {
     travel();
   }
 
-  function trackJump({ races, surprises }: CityPlace): void {
-    if (races.phase !== "roam") {
+  function trackJump(city?: CityPlace): void {
+    if (city && city.races.phase !== "roam") {
       airborne = null;
       return;
     }
@@ -543,15 +553,64 @@ async function boot(): Promise<void> {
     const { x: x0, z: z0, seconds } = airborne;
     airborne = null;
     const metres = Math.hypot(x - x0, z - z0);
+    if (!city) {
+      if (seconds >= 0.55 && metres >= 18 && x0 >= jump.x - 23 && x0 <= jump.x + 21 &&
+          Math.abs(z0 - jump.z) < 21 && x >= jump.x + 32 && Math.abs(z - jump.z) < 47) {
+        desertResult("mesa", jump.name, metres, "m");
+      }
+      return;
+    }
     if (seconds < 0.75 || metres < 14) return;
     const record = metres > bestJump + 0.5;
     if (record) {
       bestJump = metres;
       writeStorage(BEST_JUMP_KEY, metres.toFixed(1));
     }
-    const toast = surprises.recordJump(x0, z0, z, metres, vehicle.spec, record);
+    const toast = city.surprises.recordJump(x0, z0, z, metres, vehicle.spec, record);
     if (toast.fanfare) audio.chime([587, 880], 0.08, 0.15);
     ui.toast(toast.title, toast.detail);
+  }
+
+  function desertResult(id: string, name: string, value: number, unit: string): void {
+    const key = `city-driving.desert.${id}.${vehicle.spec.id}.v1`;
+    const score = unit === "s" ? Math.round(value * 10) / 10 : Math.round(value);
+    const best = Number(readStorage(key)) || 0;
+    const record = score > best;
+    if (record) {
+      writeStorage(key, String(score));
+      audio.chime([587, 880], 0.08, 0.15);
+    }
+    ui.toast(name, `${score} ${unit} · ${record ? "Personal best" : `Best ${best} ${unit}`}`);
+  }
+
+  function desertActivities(salty: boolean): void {
+    if (activityCar !== vehicle.spec.id) {
+      activityCar = vehicle.spec.id;
+      saltRun = drift = trapSide = 0;
+      airborne = null;
+    }
+    const { x, z } = vehicle.position;
+    const speed = vehicle.telemetry.speed;
+    const side = Math.sign(x - trap.x);
+    if (trapSide && side && side !== trapSide && Math.abs(x - trap.x) < 6 && speed > 8) {
+      const road = place.road(x, z);
+      if (road.distance < road.half && vehicle.telemetry.wheelsOnGround > 0) {
+        desertResult("trap", trap.name, speed * 3.6, "km/h");
+      }
+    }
+    trapSide = side || trapSide;
+    const sliding = salty && speed >= 12 && vehicle.telemetry.wheelsOnGround >= 2 &&
+      Math.abs(velocity.x * probe.heading.z - velocity.z * probe.heading.x) > speed * 0.22;
+    if (sliding) drift += FIXED_DT;
+    else if (drift) {
+      if (drift >= 0.85) desertResult("drift", "Salt Flat Drift", drift, "s");
+      drift = 0;
+    }
+    if (salty && speed >= 5) saltRun = Math.max(saltRun, speed * 3.6);
+    else if (saltRun) {
+      if (saltRun >= 50) desertResult("speed", "Salt Flat Top Speed", saltRun, "km/h");
+      saltRun = 0;
+    }
   }
 
   cityPlace?.traffic.populate(vehicle.position);
@@ -681,11 +740,14 @@ async function boot(): Promise<void> {
       const road = roadNear(position.x, position.z);
       // Hold the last name through junctions so the sign doesn't flicker.
       if (road.distance < road.half + 2) streetName = road.name;
-      else if (area && road.distance > road.half + 14) streetName = "Off the road";
+      else if ((area || !cityPlace) && road.distance > road.half + 14) streetName = "Off the road";
       else if (district === "Hill Park") streetName = "Lookout Road";
       else if (district === "Harbour" && road.distance > 25) streetName = "Container Yard";
       const placeName = insideTunnel ? "Redrock Tunnel" : cityPlace ? districtName(district) : DESERT_NAME;
-      ui.place(insideTunnel ? "" : streetName, placeName);
+      const saltStatus = !cityPlace && onSalt(position.x, position.z)
+        ? drift > 0.25 ? `Drift · ${drift.toFixed(1)} s` : saltRun > 18 ? `Top speed · ${Math.round(saltRun)} km/h` : "Top speed / Drift"
+        : "";
+      ui.place(insideTunnel ? "" : saltStatus || streetName, saltStatus ? salt.name : placeName);
     }
 
     const target = cityPlace?.races.target(position);
@@ -732,7 +794,7 @@ async function boot(): Promise<void> {
     const job = pending;
     try {
       const count = job.next.world.colliders.len();
-      if (count - job.preparedColliders >= 800) {
+      if (count - job.preparedColliders >= (job.next.kind === "desert" ? 96 : 800)) {
         // Grow Rapier's broadphase as colliders arrive, so the first step with
         // the player's car doesn't also have to register an entire city.
         job.next.world.step();
@@ -788,6 +850,8 @@ async function boot(): Promise<void> {
     }
     skidMarks.keepTunnel(MOUTH_CITY, MOUTH_DESERT);
     streetName = "Redrock Highway";
+    airborne = null;
+    saltRun = drift = trapSide = 0;
     ui.clearRace();
     ui.toast(cityPlace ? CITY_NAME : DESERT_NAME);
     retiring = old.release();

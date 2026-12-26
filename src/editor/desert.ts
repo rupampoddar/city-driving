@@ -1,6 +1,8 @@
 import { enablePlaceSwitch } from "./place-select";
-import { validRock } from "./desert-rules";
-import { CITY_NAME, DESERT_BOUNDS, desertHighway, tunnel, type DesertPlan, type Route } from "../places/route";
+import { paintDesert } from "../places/desert-map";
+import { salt, type DesertPlan, type Mesa, type SaltSize } from "../places/desert-features";
+import { validMesa, validRock, validSalt } from "./desert-rules";
+import { CITY_NAME, DESERT_BOUNDS, desertHighway, tunnel, type Route } from "../places/route";
 
 const find = (id: string) => document.getElementById(id)!;
 const canvas = document.querySelector("canvas")!;
@@ -13,8 +15,9 @@ if (!response.ok) throw new Error((status.textContent = await response.text()));
 const { plan, version: loadedVersion }: { plan: DesertPlan; version: string } = await response.json();
 const snapshot = () => JSON.stringify(plan);
 let saved = snapshot(), version = loadedVersion, busy = false;
-let tool: "select" | "rock" | "from" = "select";
-let selected: DesertPlan["rocks"][number] | undefined;
+type Rock = DesertPlan["rocks"][number];
+let tool: "select" | "rock" | "mesa" | "from" = "select";
+let selected: Rock | Mesa | SaltSize | undefined;
 let zoom = 1, w = 0, h = 0, cx = 0, cz = 0;
 const { x0, x1, z0, z1 } = DESERT_BOUNDS;
 const screen = (x: number, z: number): [number, number] => [(x - cx) * zoom + w / 2, (z - cz) * zoom + h / 2];
@@ -31,6 +34,11 @@ function line(route: Route, color: string): void {
 function paint(): void {
   ctx.fillStyle = "#9d7d62";
   ctx.fillRect(0, 0, w, h);
+  ctx.save();
+  ctx.translate(w / 2 - cx * zoom, h / 2 - cz * zoom);
+  ctx.scale(zoom, zoom);
+  paintDesert(ctx, plan.mesas ?? [], selected && "height" in selected ? selected : undefined, plan.salt);
+  ctx.restore();
   line(tunnel.slice(37), "#418e7c");
   line(desertHighway, "#353840");
   const [tx, tz] = screen(tunnel[tunnel.length - 1].x, tunnel[tunnel.length - 1].z);
@@ -44,7 +52,7 @@ function paint(): void {
     ctx.fill();
   }
   find("scale").textContent = `${Math.round(100 / zoom)} m`;
-  find("count").textContent = `${plan.rocks.length} rocks`;
+  find("count").textContent = `${plan.rocks.length} rocks · ${plan.mesas?.length ?? 0} mesas`;
 }
 
 function fit(): void {
@@ -57,8 +65,9 @@ function fit(): void {
 function choose(mode: typeof tool): void {
   tool = mode;
   find("hint").textContent = mode === "rock" ? "Click to place a rock" :
-    mode === "from" ? "Click to save and drive" : "Click a rock to edit it";
-  for (const [id, value] of [["desert-select", "select"], ["rock", "rock"], ["desert-from", "from"]]) {
+    mode === "mesa" ? "Click to place a mesa" :
+    mode === "from" ? "Click to save and drive" : "Click a rock, mesa or salt flat";
+  for (const [id, value] of [["desert-select", "select"], ["rock", "rock"], ["mesa", "mesa"], ["desert-from", "from"]]) {
     find(id).classList.toggle("active", value === mode);
   }
 }
@@ -67,40 +76,55 @@ function refresh(): void {
   status.textContent = busy ? "Saving…" : snapshot() !== saved ? "Unsaved changes" : "Saved";
   for (const id of ["save", "drive"]) (find(id) as HTMLButtonElement).disabled = busy;
   side.replaceChildren();
-  if (selected) {
-    const rock = selected;
-    const title = document.createElement("h3");
-    title.textContent = "Rock";
-    side.append(title);
-    for (const [key, name] of [["x", "East"], ["z", "South"], ["size", "Size"]] as const) {
-      const label = document.createElement("label");
-      const field = document.createElement("input");
-      field.type = "number";
-      field.value = String(rock[key]);
-      field.onchange = () => {
-        const next = { ...rock, [key]: field.valueAsNumber };
-        if (validRock(next)) {
-          Object.assign(rock, next);
-          refresh();
-        } else {
-          field.value = String(rock[key]);
-          status.textContent = "Keep rocks on the sand and clear of the road.";
-        }
-      };
-      label.append(name, field);
-      side.append(label);
-    }
+  if (selected && "rx" in selected) {
+    edit("Salt Flat", selected, [["rx", "Half length"], ["rz", "Half width"]], validSalt, "Keep the salt flat within the basin.", undefined, (size) => { plan.salt = size; });
+  } else if (selected && "height" in selected) {
+    edit("Mesa", selected, [["x", "East"], ["z", "South"], ["size", "Size"], ["height", "Height"]],
+      validMesa, "Keep mesas clear of roads and activities.", plan.mesas);
+  } else if (selected) {
+    edit("Rock", selected, [["x", "East"], ["z", "South"], ["size", "Size"]],
+      validRock, "Keep rocks on the sand and clear of the road.", plan.rocks);
+  }
+  paint();
+}
+
+function edit<T extends object>(
+  name: string, feature: T, fields: [keyof T, string][],
+  valid: (value: T) => boolean, error: string, collection?: T[], onEdit?: (value: T) => void,
+): void {
+  const title = document.createElement("h3");
+  title.textContent = name;
+  side.append(title);
+  for (const [key, caption] of fields) {
+    const label = document.createElement("label");
+    const field = document.createElement("input");
+    field.type = "number";
+    field.value = String(feature[key]);
+    field.onchange = () => {
+      const next = { ...feature, [key]: field.valueAsNumber };
+      if (valid(next)) {
+        Object.assign(feature, next);
+        onEdit?.(feature);
+        refresh();
+      } else {
+        field.value = String(feature[key]);
+        status.textContent = error;
+      }
+    };
+    label.append(caption, field);
+    side.append(label);
+  }
+  if (collection) {
     const remove = document.createElement("button");
     remove.className = "delete";
-    remove.textContent = "Remove rock";
+    remove.textContent = "Remove " + name.toLowerCase();
     remove.onclick = () => {
-      plan.rocks.splice(plan.rocks.indexOf(rock), 1);
+      collection.splice(collection.indexOf(feature), 1);
       selected = undefined;
       refresh();
     };
     side.append(remove);
   }
-  paint();
 }
 
 async function save(drive?: [number, number]): Promise<void> {
@@ -147,8 +171,20 @@ canvas.onclick = (event) => {
     plan.rocks.push(rock);
     selected = rock;
     choose("select");
+  } else if (tool === "mesa") {
+    const mesa = { x, z, size: 48, height: 30 };
+    if ((plan.mesas?.length ?? 0) >= 48 || !validMesa(mesa)) {
+      status.textContent = "Keep mesas clear of roads and activities.";
+      return;
+    }
+    (plan.mesas ??= []).push(mesa);
+    selected = mesa;
+    choose("select");
   } else {
-    selected = plan.rocks.find((rock) => Math.hypot(rock.x - x, rock.z - z) * zoom < Math.max(8, rock.size * zoom));
+    selected = plan.rocks.find((rock) => Math.hypot(rock.x - x, rock.z - z) * zoom < Math.max(8, rock.size * zoom)) ??
+      plan.mesas?.find((mesa) => Math.hypot(mesa.x - x, mesa.z - z) < mesa.size);
+    const size = plan.salt ?? { rx: salt.rx, rz: salt.rz };
+    if (!selected && Math.abs(x - salt.x) < size.rx && Math.abs(z - salt.z) < size.rz) selected = size;
   }
   refresh();
 };
@@ -164,6 +200,7 @@ find("save").onclick = () => void save();
 find("drive").onclick = () => void save([cx, cz]);
 find("desert-select").onclick = () => choose("select");
 find("rock").onclick = () => choose("rock");
+find("mesa").onclick = () => choose("mesa");
 find("desert-from").onclick = () => choose("from");
 find("desert-fit").onclick = fit;
 enablePlaceSwitch(() => snapshot() !== saved, () => busy);
