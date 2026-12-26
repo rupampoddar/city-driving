@@ -1,7 +1,7 @@
 import { TOWER_PLAZA } from "./plan";
 import * as THREE from "three";
 import type RAPIER from "@dimforge/rapier3d-compat";
-import { CITY_HALF, KERB_HEIGHT, RIVER, clamp } from "./layout";
+import { CITY_HALF, KERB_HEIGHT, RIVER, clamp, type Rect } from "./layout";
 import {
   LAND_EAST,
   LAND_NORTH,
@@ -190,6 +190,11 @@ export class Land {
 
   private surface?: Float32Array;
   private cuts: readonly GroundCut[] = [];
+  private portalHoles: readonly Rect[] = [];
+
+  setPortalHoles(holes: readonly Rect[]): void {
+    this.portalHoles = holes;
+  }
 
   *cutGround(cuts: readonly GroundCut[]): Generator<void> {
     this.cuts = cuts;
@@ -381,11 +386,16 @@ export class Land {
     }
   }
 
-  /** Cells under the square, or deep under water don't exist. */
+  /** Cells under the square, inside a tunnel portal opening, or deep under water don't exist. */
   private hasCell(c: number, r: number): boolean {
     const i = c + I0;
     const j = r + J0;
     if (i >= 0 && i < CELLS_ACROSS && j >= 0 && j < CELLS_ACROSS) return false;
+    if (this.portalHoles.length) {
+      const cx = xAt(c + 0.5);
+      const cz = zAt(r + 0.5);
+      if (this.portalHoles.some((h) => cx > h.x0 && cx < h.x1 && cz > h.z0 && cz < h.z1)) return false;
+    }
     const at = r * COLS + c;
     return Math.max(this.shore[at], this.shore[at + 1], this.shore[at + COLS], this.shore[at + COLS + 1]) > -46;
   }

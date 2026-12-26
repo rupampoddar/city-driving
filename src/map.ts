@@ -22,6 +22,7 @@ import { DISTRICTS } from "./city/plan";
 import { CITY_HALF, EDGES, HARBOUR, PARK, RIVER, type Rect } from "./city/layout";
 import { CLIMB } from "./city/hill";
 import { COAST, ROADS } from "./city/roads";
+import type { FoundTunnel } from "./city/hidden-tunnels";
 import { RACES, type RacePoint, type Races } from "./races";
 import type { MapJumpMarker, MapTrapMarker } from "./surprises";
 
@@ -88,6 +89,7 @@ export class CityMap {
     speed: number,
     races?: Races,
     dashTarget: RacePoint | null = null,
+    tunnels: readonly FoundTunnel[] = [],
   ): void {
     const ctx = this.mini;
     const size = this.miniSize;
@@ -109,6 +111,7 @@ export class CityMap {
     if (this.placeKind === "city" && this.base) {
       ctx.drawImage(this.base, BASE.x, BASE.z, BASE.size, BASE.size);
       drawCityCorridors(ctx, this.routes);
+      for (const t of tunnels) drawSecretTunnel(ctx, t.route);
     } else if (this.placeKind === "desert") {
       paintDesert(ctx, desertPlan.mesas ?? []);
       drawRouteLine(ctx, desertHighway, false);
@@ -165,6 +168,7 @@ export class CityMap {
     traps: readonly MapTrapMarker[] = [],
     jumps: readonly MapJumpMarker[] = [],
     dashTarget: RacePoint | null = null,
+    tunnels: readonly FoundTunnel[] = [],
   ): void {
     const ctx = this.full;
     const size = this.fullSize;
@@ -196,6 +200,7 @@ export class CityMap {
     if (this.placeKind === "city" && this.base) {
       ctx.drawImage(this.base, BASE.x, BASE.z, BASE.size, BASE.size);
       drawCityCorridors(ctx, this.routes);
+      for (const t of tunnels) drawSecretTunnel(ctx, t.route);
     } else if (this.placeKind === "desert") {
       paintDesert(ctx, desertPlan.mesas ?? []);
       drawRouteLine(ctx, desertHighway, false);
@@ -308,6 +313,11 @@ export class CityMap {
       label(ctx, trap.bestKmh ? `${trap.bestKmh} km/h` : trap.name, lx, ly, "#b9e0ff");
     }
     ctx.textAlign = "center";
+    for (const tunnel of tunnels) {
+      const mid = tunnel.route[Math.floor(tunnel.route.length / 2)];
+      const [mx, my] = to(mid);
+      label(ctx, tunnel.name, mx, my - 10, "#9df2e6");
+    }
     if (races?.phase === "roam") {
       for (const race of RACES) {
         const [mx, my] = to(race.start);
@@ -339,6 +349,19 @@ function drawRouteLine(ctx: CanvasRenderingContext2D, line: Route, dashed: boole
   ctx.lineJoin = "round";
   ctx.strokeStyle = dashed ? COLORS.gate : COLORS.ring;
   if (dashed) ctx.setLineDash([18, 8]);
+  ctx.beginPath();
+  for (const { x, z } of line) ctx.lineTo(x, z);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawSecretTunnel(ctx: CanvasRenderingContext2D, line: Route): void {
+  ctx.save();
+  ctx.lineWidth = 10;
+  ctx.lineJoin = "round";
+  ctx.lineCap = "round";
+  ctx.strokeStyle = COLORS.gate;
+  ctx.setLineDash([12, 8]);
   ctx.beginPath();
   for (const { x, z } of line) ctx.lineTo(x, z);
   ctx.stroke();

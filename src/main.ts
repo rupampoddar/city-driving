@@ -304,7 +304,15 @@ async function boot(): Promise<void> {
 
   /** Rights the car on the nearest street, in the lane that matches its heading. */
   function backOnTheRoad(): void {
-    const { x, z } = vehicle.position;
+    const { x, y, z } = vehicle.position;
+    const hidden = cityPlace?.city.hiddenTunnels.inside(x, y, z);
+    if (hidden) {
+      const yaw = headingYaw();
+      const way = Math.sin(yaw) * hidden.dx - Math.cos(yaw) * hidden.dz >= 0 ? 1 : -1;
+      const [dx, dz] = [hidden.dx * way, hidden.dz * way];
+      putCar(hidden.x, hidden.z, Math.atan2(dx, -dz), hidden.y + 0.5);
+      return;
+    }
     const road = roadNear(x, z, false);
     const yaw = headingYaw();
     const way = Math.sin(yaw) * road.dx - Math.cos(yaw) * road.dz >= 0 ? 1 : -1;
@@ -373,6 +381,10 @@ async function boot(): Promise<void> {
     events.onHorn = (distance, pitch = 1.15) => audio.horn(0.14 * Math.max(0, 1 - distance / 75), pitch, 0.25);
     events.onBargeHorn = (distance) => audio.foghorn(0.24 * Math.max(0, 1 - distance / 270), 0.96, 1.05);
     events.onClatter = () => audio.clatter();
+    city.city.hiddenTunnels.onDiscover = (tunnel, foundCount, total) => {
+      audio.chime([523, 659, 784, 1047], 0.09, 0.16);
+      ui.toast(tunnel.name, `Hidden tunnel found (${foundCount} of ${total}) — added to your map.`);
+    };
   }
 
   if (cityPlace) bindCity(cityPlace);
@@ -568,10 +580,12 @@ async function boot(): Promise<void> {
     }
 
     const { x, y, z } = vehicle.position;
+    const inHiddenTunnel = cityPlace?.city.hiddenTunnels.step(vehicle.position) ?? null;
     // Squeezed through the ground somehow: nothing down there to stop the fall.
-    const outside = place.outside(x, z);
-    if (outside || y < place.heightAt(x, z, y) - 14) backOnTheRoad();
-    else if (cityPlace && x < LAND_EAST && z > LAND_NORTH && cityPlace.city.isWater(x, y, z)) {
+    const outside = !inHiddenTunnel && place.outside(x, z);
+    const floor = inHiddenTunnel ? inHiddenTunnel.y : place.heightAt(x, z, y);
+    if (outside || y < floor - 14) backOnTheRoad();
+    else if (!inHiddenTunnel && cityPlace && x < LAND_EAST && z > LAND_NORTH && cityPlace.city.isWater(x, y, z)) {
       audio.splash();
       const area = areaAt(x, z);
       ui.toast(area && (x < 0 || Math.abs(z - 10) > 40) ? "In the sea" : "In the river", "Back on the road you go.");
@@ -672,7 +686,9 @@ async function boot(): Promise<void> {
       get races() { return cityPlace!.races; },
       get hiddenCars() { return cityPlace!.hiddenCars; },
       get surprises() { return cityPlace!.surprises; },
+      get hiddenTunnels() { return cityPlace?.city.hiddenTunnels; },
       get events() { return cityPlace!.events; },
+      backOnTheRoad,
       get world() { return world; },
       get scene() { return scene; },
       get place() { return place.kind; },
@@ -786,22 +802,26 @@ async function boot(): Promise<void> {
     const yaw = headingYaw();
     ui.drive(vehicle.telemetry.speed, vehicle.telemetry.gear);
     // The map redraws every other frame; nobody can tell, and it halves the cost.
-    if (drawTick++ % 2 === 0) map.drawMini(position.x, position.z, yaw, vehicle.telemetry.speed, cityPlace?.races, cityPlace?.events.dashTarget);
+    if (drawTick++ % 2 === 0) map.drawMini(position.x, position.z, yaw, vehicle.telemetry.speed, cityPlace?.races, cityPlace?.events.dashTarget, cityPlace?.city.hiddenTunnels.foundTunnels());
     if (ui.mapOpen) drawFullMap(position.x, position.z, yaw);
     if (drawTick % 15 === 0) {
+      const hidden = cityPlace?.city.hiddenTunnels.inside(position.x, position.y, position.z);
       const area = cityPlace && areaAt(position.x, position.z);
       const district = area ?? districtAt(position.x, position.z);
       const road = roadNear(position.x, position.z);
       // Hold the last name through junctions so the sign doesn't flicker.
-      if (road.distance < road.half + 2) streetName = road.name;
+      if (hidden) streetName = hidden.name;
+      else if (road.distance < road.half + 2) streetName = road.name;
       else if ((area || !cityPlace) && road.distance > road.half + 14) streetName = "Off the road";
       else if (district === "Hill Park") streetName = "Lookout Road";
       else if (district === "Harbour" && road.distance > 25) streetName = "Container Yard";
       const areaLabel = activeCorridor
         ? activeCorridor.name
-        : cityPlace
-          ? (position.x >= LAND_EAST || position.z <= LAND_NORTH ? road.name : districtName(district))
-          : placeLabel(place.kind);
+        : hidden
+          ? "Hidden tunnel"
+          : cityPlace
+            ? (position.x >= LAND_EAST || position.z <= LAND_NORTH ? road.name : districtName(district))
+            : placeLabel(place.kind);
       const saltStatus = place.kind === "desert" && onSalt(position.x, position.z)
         ? drift > 0.25 ? `Drift · ${drift.toFixed(1)} s` : saltRun > 18 ? `Top speed · ${Math.round(saltRun)} km/h` : "Top speed / Drift"
         : "";
@@ -828,7 +848,8 @@ async function boot(): Promise<void> {
 
   function drawFullMap(x: number, z: number, yaw: number): void {
     map.drawFull(x, z, yaw, cityPlace?.races, cityPlace?.surprises.foundTraps(vehicle.spec.id),
-      cityPlace?.surprises.foundJumps(vehicle.spec.id), cityPlace?.events.dashTarget);
+      cityPlace?.surprises.foundJumps(vehicle.spec.id), cityPlace?.events.dashTarget,
+      cityPlace?.city.hiddenTunnels.foundTunnels());
   }
 
   function cancelBuild(): void {

@@ -92,6 +92,10 @@ export const SPEED_TRAPS: readonly SpeedTrapDef[] = [
   { id: "east-ring", name: "East Ring", x: 520, z: 220, axis: "z", width: 24 },
   { id: "south-quay", name: "South Quay", x: -145, z: 70, axis: "x", width: 18 },
   { id: "market", name: "Market Street", x: -350, z: -150, axis: "x", width: 16 },
+  { id: "coast-south", name: "South Coast Highway", x: 416, z: 636, axis: "x", width: 24 },
+  { id: "west-coast", name: "West Coast Highway", x: -652, z: 143, axis: "z", width: 24 },
+  { id: "ridge-east", name: "Ridge Highway", x: 1011, z: -778, axis: "x", width: 24 },
+  { id: "port-straight", name: "Port Road", x: 1193, z: 116, axis: "x", width: 15 },
 ];
 
 export const NAMED_JUMPS: readonly NamedJumpDef[] = [
@@ -135,6 +139,27 @@ export const NAMED_JUMPS: readonly NamedJumpDef[] = [
     x: 368,
     z: 320,
     matches: (x0, z0) => x0 > PARK.x0 && x0 < PARK.x1 && z0 > PARK.z0 && z0 < PARK.z1,
+  },
+  {
+    id: "south-shore-leap",
+    name: "South Shore Leap",
+    x: -145,
+    z: 795,
+    matches: (x0, z0) => Math.hypot(x0 - -145, z0 - 795) < 28,
+  },
+  {
+    id: "meadows-kicker",
+    name: "Meadows Kicker",
+    x: 735,
+    z: 455,
+    matches: (x0, z0) => Math.hypot(x0 - 735, z0 - 455) < 28,
+  },
+  {
+    id: "port-headland",
+    name: "Port Headland",
+    x: 1185,
+    z: 845,
+    matches: (x0, z0) => Math.hypot(x0 - 1185, z0 - 845) < 28,
   },
 ];
 
@@ -296,13 +321,16 @@ export class Surprises {
   // Secret 9: river raft
   private raftCooldown = 0;
 
+  private readonly heightAt: (x: number, z: number) => number;
   private simTime = 0;
 
   constructor(
     scene: THREE.Scene,
     rapier: typeof RAPIER,
     world: RAPIER.World,
+    heightAt: (x: number, z: number) => number = () => 0,
   ) {
+    this.heightAt = heightAt;
     this.traps = loadRecords(TRAPS_KEY, SPEED_TRAPS.map((t) => t.id));
     this.jumps = loadRecords(JUMPS_KEY, NAMED_JUMPS.map((j) => j.id));
     this.secretsFound = loadSecrets();
@@ -595,18 +623,20 @@ export class Surprises {
     for (const trap of SPEED_TRAPS) {
       const half = trap.width / 2;
       const alongX = trap.axis === "x";
+      const baseY = this.heightAt(trap.x, trap.z);
       for (const side of [-1, 1]) {
         const px = alongX ? trap.x : trap.x + side * (half + 0.9);
         const pz = alongX ? trap.z + side * (half + 0.9) : trap.z;
-        posts.box(px - 0.12, 0, pz - 0.12, px + 0.12, 3.6, pz + 0.12, postColor);
-        posts.box(px - 0.28, 3.3, pz - 0.28, px + 0.28, 4.15, pz + 0.28, boxColor);
-        posts.box(px - 0.18, 3.55, pz - 0.3, px + 0.18, 3.9, pz + 0.3, lensColor);
+        const postY = this.heightAt(px, pz);
+        posts.box(px - 0.12, postY - 0.5, pz - 0.12, px + 0.12, postY + 3.6, pz + 0.12, postColor);
+        posts.box(px - 0.28, postY + 3.3, pz - 0.28, px + 0.28, postY + 4.15, pz + 0.28, boxColor);
+        posts.box(px - 0.18, postY + 3.55, pz - 0.3, px + 0.18, postY + 3.9, pz + 0.3, lensColor);
       }
       for (const offset of [-0.55, 0.55]) {
         if (alongX) {
-          stripes.flat(trap.x + offset - 0.12, trap.z - half + 0.6, trap.x + offset + 0.12, trap.z + half - 0.6, 0.018, stripeColor);
+          stripes.flat(trap.x + offset - 0.12, trap.z - half + 0.6, trap.x + offset + 0.12, trap.z + half - 0.6, baseY + 0.055, stripeColor);
         } else {
-          stripes.flat(trap.x - half + 0.6, trap.z + offset - 0.12, trap.x + half - 0.6, trap.z + offset + 0.12, 0.018, stripeColor);
+          stripes.flat(trap.x - half + 0.6, trap.z + offset - 0.12, trap.x + half - 0.6, trap.z + offset + 0.12, baseY + 0.055, stripeColor);
         }
       }
     }
@@ -648,12 +678,13 @@ export class Surprises {
       }
 
       const half = trap.width / 2 + 0.9;
+      const flashY = this.heightAt(trap.x, trap.z) + 3.75;
       if (trap.axis === "x") {
         const side = position.z >= trap.z ? 1 : -1;
-        this.flashMesh.position.set(trap.x, 3.75, trap.z + side * half);
+        this.flashMesh.position.set(trap.x, flashY, trap.z + side * half);
       } else {
         const side = position.x >= trap.x ? 1 : -1;
-        this.flashMesh.position.set(trap.x + side * half, 3.75, trap.z);
+        this.flashMesh.position.set(trap.x + side * half, flashY, trap.z);
       }
       this.flashTimer = 0.32;
       this.onTrapFlash();

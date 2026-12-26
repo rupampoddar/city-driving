@@ -373,16 +373,16 @@ export function* buildStrip(
   const roofColor = gallery ? 0x5b4a3d : 0x55595e;
   const lampOffset = Math.min(4.7, half * 0.58);
 
+  const batch = material ? new Batch() : null;
   for (let start = 0; start < route.length - 1; start += 12) {
     const end = Math.min(start + 12, route.length - 1);
-    const batch = new Batch();
     const positions: number[] = [];
     const indices: number[] = [];
     function panel(a: XYZ, b: XYZ, c: XYZ, d: XYZ, color: number, solid = true): void {
       const [ux, uy, uz] = b.map((v, i) => v - a[i]);
       const [vx, vy, vz] = c.map((v, i) => v - a[i]);
       const normal = new THREE.Vector3(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx).normalize();
-      if (material) batch.quad(a, b, c, d, normal.toArray(), color);
+      if (batch) batch.quad(a, b, c, d, normal.toArray(), color);
       if (!solid || !colliders) return;
       const base = positions.length / 3;
       positions.push(...a, ...b, ...c, ...d);
@@ -430,8 +430,6 @@ export function* buildStrip(
         panel(point(i, -half, -0.35), point(j, -half, -0.35), point(j, half, -0.35), point(i, half, -0.35), 0x7b7770, false);
       }
     }
-    const target = visuals ?? place?.scene;
-    if (material && target) target.add(new THREE.Mesh(batch.build(), material));
     if (colliders && place && rapier && positions.length) {
       place.world.createCollider(rapier.ColliderDesc.trimesh(
         new Float32Array(positions), new Uint32Array(indices), rapier.TriMeshFlags.FIX_INTERNAL_EDGES,
@@ -439,6 +437,8 @@ export function* buildStrip(
     }
     yield;
   }
+  const target = visuals ?? place?.scene;
+  if (batch && material && target) target.add(new THREE.Mesh(batch.build(), material));
 }
 
 /** Build the persistent visual mesh group for an inter-place tunnel or gallery once. */

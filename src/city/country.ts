@@ -19,6 +19,7 @@ import {
   type Road,
   type RoadSpot,
 } from "./roads";
+import { RIDGE_TUNNEL_DOOR } from "./hidden-tunnels";
 import { beside, type Land } from "./land";
 import type { PropSpawn } from "./props";
 
@@ -39,7 +40,7 @@ const LIFT = 0.035;
 // Flush city links sit between the paving (0.008) and wear marks (0.016).
 const roadLift = (road: Road) => road.inCity ? 0.012 : LIFT;
 /** Roads are drawn in squares this big, so the ones out of view are skipped. */
-const TILE = 320;
+const TILE = 440;
 
 const WALLS = [0xe0b27a, 0xe8d3a6, 0xd9e0dc, 0x9fb4bd, 0xe3c3b0, 0xc9b79c, 0xb9c4a3, 0xefe9dc, 0xc98f6b];
 const ROOFS = [0xc96a4c, 0xbd5c42, 0x94786a, 0x6f7a80, 0x8a5a48];
@@ -334,14 +335,25 @@ export class Country {
     const { x0, x1, floor, z } = TUNNEL;
     const ceiling = floor + 9;
     const top = ceiling + 3;
-    // A cut-and-cover tunnel. The earth banks overlap the roof on both sides.
+    const [door0, door1] = RIDGE_TUNNEL_DOOR;
+    // A cut-and-cover tunnel. The earth banks overlap the roof on both sides,
+    // with one hidden side doorway cut into the north wall.
     for (const side of [-1, 1]) {
       const a = z + side * 13;
       const b = z + side * 28;
-      this.solid.box(x0, floor - 1, Math.min(a, b), x1, ceiling, Math.max(a, b), 0x64656a);
-      this.slab(x0, floor - 1, Math.min(a, b), x1, ceiling, Math.max(a, b));
-      const stripe = a - side * 0.05;
-      this.solid.box(x0, floor + 1, stripe - 0.05, x1, floor + 1.4, stripe + 0.05, 0xf3b94e);
+      const zMin = Math.min(a, b), zMax = Math.max(a, b);
+      const spans: [number, number][] = side === -1 ? [[x0, door0], [door1, x1]] : [[x0, x1]];
+      for (const [sx0, sx1] of spans) {
+        this.solid.box(sx0, floor - 1, zMin, sx1, ceiling, zMax, 0x64656a);
+        this.slab(sx0, floor - 1, zMin, sx1, ceiling, zMax);
+        const stripe = a - side * 0.05;
+        this.solid.box(sx0, floor + 1, stripe - 0.05, sx1, floor + 1.4, stripe + 0.05, 0xf3b94e);
+      }
+      if (side === -1) {
+        // Lintel above the side doorway.
+        this.solid.box(door0, floor + 5.5, zMin, door1, ceiling, zMax, 0x64656a);
+        this.slab(door0, floor + 5.5, zMin, door1, ceiling, zMax);
+      }
       for (let x = x0 + 4; x < x1; x += 13) {
         const light = z + side * 7;
         this.solid.box(x, ceiling - 0.22, light - 0.36, x + 5, ceiling, light + 0.36, 0xffedbe);
@@ -620,7 +632,7 @@ export class Country {
       for (const batch of tiles.values()) {
         const mesh = new THREE.Mesh(batch.build(), material);
         mesh.geometry.computeBoundingSphere();
-        this.details.push({ mesh, range: tiles === this.paint ? 160 : 320 });
+        this.details.push({ mesh, range: tiles === this.paint ? 110 : 240 });
         scene.add(mesh);
         yield;
       }

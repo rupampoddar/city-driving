@@ -1,5 +1,6 @@
 import type RAPIER from "@dimforge/rapier3d-compat";
 import { City } from "../city/city";
+import { clearOfHiddenTunnels, hiddenTunnelLandCuts } from "../city/hidden-tunnels";
 import { Props } from "../city/props";
 import { Traffic } from "../city/traffic";
 import { Pedestrians } from "../city/pedestrians";
@@ -59,14 +60,14 @@ export class CityPlace extends Place {
       east: [this.highway.gate],
       north: [this.mountainFreeway.gate, this.mountainPass.gate],
     };
-    const cuts = this.approaches.map((a) => highwayCut(a));
+    const cuts = [...this.approaches.map((a) => highwayCut(a)), ...hiddenTunnelLandCuts()];
     const turnoffs = this.approaches.flatMap((a) => (a.junction ? [a.junction] : []));
     yield* city.build(gates, cuts, turnoffs);
 
     const heightAt = (x: number, z: number) => city.heightAt(x, z);
     this.props = new Props(world);
     const spawns = city.propSpawns
-      .filter((p) => clearOfHidingSpots(p) && clearOfSurpriseSpots(p) && !city.land.clearsScenery(p.x, p.z, p.kind === "lamp" ? 2 : 1))
+      .filter((p) => clearOfHidingSpots(p) && clearOfSurpriseSpots(p) && clearOfHiddenTunnels(p) && !city.land.clearsScenery(p.x, p.z, p.kind === "lamp" ? 2 : 1))
       .map((p) => {
         const shift = city.land.groundShift(p.x, p.z);
         return shift ? { ...p, y: p.y + shift } : p;
@@ -80,7 +81,7 @@ export class CityPlace extends Place {
     yield;
     this.hiddenCars = new HiddenCars(scene, rapier, world, heightAt, garage);
     yield;
-    this.surprises = new Surprises(scene, rapier, world);
+    this.surprises = new Surprises(scene, rapier, world, heightAt);
     yield;
     this.events = new WorldEvents(scene, rapier, world);
 
@@ -133,6 +134,8 @@ export class CityPlace extends Place {
   }
 
   heightAt(x: number, z: number, carY = Infinity): number {
+    const hidden = this.city.hiddenTunnels.inside(x, carY, z);
+    if (hidden) return hidden.y;
     const road = this.road(x, z);
     const { city } = this;
     let ground = city.heightAt(x, z);

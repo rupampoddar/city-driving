@@ -163,8 +163,8 @@ export function roadBump(x: number, z: number): number {
 // --- For the eyes ------------------------------------------------------------
 
 /** Drawn in squares this big, so what is out of view or too far to make out is skipped. */
-const TILE = 260;
-const WEAR_RANGE = 170;
+const TILE = 340;
+const WEAR_RANGE = 120;
 
 export function* buildWear(scene: THREE.Scene, land: Land, shaded: (material: THREE.Material) => void): Generator<void, THREE.Mesh[]> {
   const tiles = new Map<string, Batch>();
