@@ -112,7 +112,7 @@ export class City {
   private readonly casters: ShadowCaster[] = [];
   private readonly groves: THREE.InstancedMesh[] = [];
   private readonly wear: THREE.Mesh[];
-  private readonly trees: { x: number; z: number; scale: number; inPark: boolean; planted?: boolean }[] = [];
+  readonly trees: { x: number; z: number; scale: number; inPark: boolean; planted?: boolean }[] = [];
   private readonly paving = new Batch();
   private readonly solid = new Batch();
   private readonly paint = new Batch();

@@ -20,9 +20,10 @@ import {
 } from "./rules";
 import { TUNNEL, RIVER, type RoadKind } from "../city/plan";
 import {
-  BUILDING_LOOKS, EDIT_LIMITS, MAX_CHECKPOINTS, buildingCorners, insideBuilding,
+  BUILDING_LOOKS, EDIT_LIMITS, MAX_CHECKPOINTS, buildingCorners, cleared, insideBuilding,
   type PlacedBuilding, type PlantedTree, type Clearing, type Track,
 } from "../city/edits";
+import type { Scenery } from "./scenery";
 
 const ROAD_NAMES: Record<RoadKind, string> = { highway: "Highway", street: "Street", dirt: "Dirt track" };
 const ROAD_WIDTHS: Record<RoadKind, number> = { highway: 14, street: 7.5, dirt: 5 };
@@ -167,6 +168,94 @@ function paintArea(a: Clearing, active: boolean) {
   ctx.setLineDash([]);
 }
 
+// --- The game's own buildings and trees -------------------------------------
+
+let scenery: Scenery | undefined,
+  sceneryPaths: { standing: Path2D; gone: Path2D; trees: Path2D } | undefined,
+  sceneryWorker: Worker | undefined,
+  sceneryTimer = 0,
+  sceneryFor = "",
+  sceneryFailed = false;
+
+/** Only the roads, coast and landmarks move the game's scenery. */
+function sceneryKey() {
+  const { BUILDINGS, TREES, CLEARINGS, TRACKS, ...rest } = m;
+  return JSON.stringify(rest);
+}
+
+/** Works the scenery out again shortly after a change that could move it. */
+function updateScenery() {
+  if (blocked || drag) return;
+  const key = sceneryKey();
+  if (key === sceneryFor) return;
+  sceneryFor = key;
+  sceneryWorker?.terminate();
+  clearTimeout(sceneryTimer);
+  sceneryTimer = window.setTimeout(() => {
+    const worker = new Worker(new URL("./scenery.ts", import.meta.url), { type: "module" });
+    sceneryWorker = worker;
+    const done = (result?: Scenery) => {
+      worker.terminate();
+      if (worker !== sceneryWorker) return;
+      if (result) scenery = result;
+      sceneryFailed = !result;
+      sortScenery();
+      showHint();
+      paint();
+    };
+    worker.onmessage = (e: MessageEvent<Scenery>) => done(e.data);
+    worker.onerror = () => done();
+    worker.postMessage(JSON.parse(key));
+  }, scenery ? 500 : 0);
+}
+
+function trace(path: Path2D, corners: readonly (readonly [number, number])[]) {
+  corners.forEach(([x, z], i) => (i ? path.lineTo(x, z) : path.moveTo(x, z)));
+  path.closePath();
+}
+
+function sortScenery() {
+  if (!scenery) return;
+  const areas = m.CLEARINGS ?? [];
+  const standing = new Path2D(), gone = new Path2D(), trees = new Path2D();
+  for (const b of scenery.buildings)
+    trace(!b.kept && cleared(areas, b.x, b.z) ? gone : standing, b.corners);
+  for (const { x, z, r } of scenery.trees) {
+    if (cleared(areas, x, z)) continue;
+    trees.moveTo(x + r, z);
+    trees.arc(x, z, r, 0, Math.PI * 2);
+  }
+  sceneryPaths = { standing, gone, trees };
+}
+
+function paintScenery() {
+  if (!scenery || !sceneryPaths) return;
+  ctx.save();
+  ctx.translate(w / 2 - cx * zoom, h / 2 - cz * zoom);
+  ctx.scale(zoom, zoom);
+  ctx.fillStyle = "#3f6b55";
+  ctx.fill(sceneryPaths.trees);
+  ctx.fillStyle = "#4b627a";
+  ctx.fill(sceneryPaths.standing);
+  ctx.strokeStyle = "#7d8792";
+  ctx.lineWidth = 1 / zoom;
+  ctx.stroke(sceneryPaths.gone);
+  if (areaPreview) {
+    // What letting go would hide.
+    const going = new Path2D();
+    for (const b of scenery.buildings)
+      if (!b.kept && cleared([areaPreview], b.x, b.z)) trace(going, b.corners);
+    for (const { x, z, r } of scenery.trees) {
+      if (!cleared([areaPreview], x, z)) continue;
+      going.moveTo(x + r, z);
+      going.arc(x, z, r, 0, Math.PI * 2);
+    }
+    ctx.fillStyle = "#e4bd7a";
+    ctx.fill(going);
+  }
+  ctx.restore();
+}
+
 function paint() {
   ctx.fillStyle = "#10283e";
   ctx.fillRect(0, 0, w, h);
@@ -179,6 +268,7 @@ function paint() {
     4000 * zoom,
     (RIVER.z1 - RIVER.z0) * zoom,
   );
+  paintScenery();
   ctx.lineJoin = ctx.lineCap = "round";
   const colors: Record<string, string> = {
     street: "#bccddc",
@@ -217,26 +307,6 @@ function paint() {
   for (const t of m.TREES ?? []) dot(xy(t), t === sel?.tree ? mint : "#92c47c", Math.max(2.5, 2 * t.scale * zoom));
   for (const area of m.CLEARINGS ?? []) paintArea(area, area === sel?.clearing);
   if (areaPreview) paintArea(areaPreview, true);
-  for (const track of tracks()) {
-    const points = trackPoints(track);
-    const selected = sel?.track === track;
-    if (selected) {
-      ctx.setLineDash([4, 5]);
-      stroke(track.lap ? [...points, track.start] : points, "#ffd28a", 2);
-      ctx.setLineDash([]);
-    }
-    points.forEach((p, i) => {
-      if (i && !selected && tool !== "tracks") return;
-      dot(p, selected && sel?.marker === i ? mint : i ? "#ffe3ae" : "#ffb020", selected ? 8 : 5);
-      if (selected) {
-        ctx.font = "600 10px system-ui";
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.fillStyle = "#162331";
-        ctx.fillText(i ? String(i) : "S", ...screen(p));
-      }
-    });
-  }
   if (brushPoint && (tool === "brush" || tool === "erase")) {
     ctx.beginPath();
     ctx.arc(...screen(brushPoint), brushRadius * zoom, 0, 2 * Math.PI);
@@ -257,6 +327,26 @@ function paint() {
           p === sel?.point ? mint : r === sel?.road ? "white" : "#7e9bb5",
           r === sel?.road ? 5 : 3,
         );
+  for (const track of tracks()) {
+    const points = trackPoints(track);
+    const selected = sel?.track === track;
+    if (selected) {
+      ctx.setLineDash([4, 5]);
+      stroke(track.lap ? [...points, track.start] : points, "#ffd28a", 2);
+      ctx.setLineDash([]);
+    }
+    points.forEach((p, i) => {
+      if (i && !selected && tool !== "tracks") return;
+      dot(p, selected && sel?.marker === i ? mint : i ? "#ffe3ae" : "#ffb020", selected ? 8 : 5);
+      if (selected) {
+        ctx.font = "600 10px system-ui";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillStyle = "#162331";
+        ctx.fillText(i ? String(i) : "S", ...screen(p));
+      }
+    });
+  }
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   ctx.font = "600 12px system-ui";
@@ -295,8 +385,23 @@ function paint() {
   }
   $("scale").textContent = Math.round(zoom * 100) + "%";
 }
+function showHint() {
+  const hint =
+    tool === "draw"
+      ? "Click to draw · Enter to finish"
+      : tool === "from"
+        ? "Click to save and drive"
+        : tool === "checkpoint" || tool === "start-track"
+          ? "Click a road"
+          : "Scroll to zoom · Drag to pan";
+  const note = sceneryFailed
+    ? "Couldn't show the game's own buildings"
+    : scenery ? "" : "Adding the game's buildings…";
+  $("hint").textContent = [hint, note].filter(Boolean).join(" · ");
+}
 function refresh() {
   g = geometry(m);
+  sortScenery();
   paint();
   side.replaceChildren();
   const add = (tag: string, value: string) => {
@@ -343,7 +448,7 @@ function refresh() {
     tree: ["Plant a tree", "Click where you want a tree."],
     brush: ["Plant a group", "Click or drag to plant trees."],
     erase: ["Erase planted trees", "Click or drag across your trees to erase them."],
-    clear: ["Clear an area", "Drag a rectangle to hide scenery. Press Escape while dragging to cancel. To bring it back, switch to Select, click the dashed border or centre dot, and choose Restore scenery."],
+    clear: ["Clear an area", "Drag a rectangle over the buildings and trees you want gone. They light up as you drag. Press Escape while dragging to cancel. To bring it back, switch to Select, click the dashed border or centre dot, and choose Restore scenery."],
     tracks: ["Race tracks", "Choose a track to edit it or add a new one."],
     "start-track": ["Set the start", "Click a road to set the start of the race."],
   };
@@ -440,14 +545,7 @@ function refresh() {
       }, "delete");
     }
   }
-  $("hint").textContent =
-    tool === "draw"
-      ? "Click to draw · Enter to finish"
-      : tool === "from"
-        ? "Click to save and drive"
-        : tool === "checkpoint" || tool === "start-track"
-          ? "Click a road"
-          : "Scroll to zoom · Drag to pan";
+  showHint();
   for (const id of TOOLS)
     $(id).classList.toggle("active", tool === id || (id === "tracks" && (tool === "checkpoint" || tool === "start-track" || !!sel?.track)));
   for (const kind of Object.keys(ROAD_NAMES))
@@ -482,6 +580,7 @@ function refresh() {
     ($(id) as HTMLButtonElement).disabled = busy || blocked;
   ($("undo") as HTMLButtonElement).disabled = !undo.length;
   ($("redo") as HTMLButtonElement).disabled = !redo.length;
+  updateScenery();
 }
 function record(before: string) {
   if (before !== snapshot()) {
