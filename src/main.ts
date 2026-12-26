@@ -12,7 +12,6 @@ import {
 import { Vehicle } from "./vehicle";
 import { CarMesh } from "./car-mesh";
 import { CARS, FIRST_CAR, type CarId, type CarSpec } from "./cars";
-import { HiddenCars, clearOfHidingSpots } from "./hidden-cars";
 import { SkidMarks } from "./skidmarks";
 import { ChaseCamera } from "./chase-camera";
 import { CarAudio } from "./audio";
@@ -21,14 +20,11 @@ import { Input, type InputState } from "./input";
 import { buildTuningPanel, loadTuning, type Tuning } from "./tuning";
 import { GhostReplay } from "./ghost";
 import { GameUi } from "./game-ui";
-import { CityMap } from "./map";
-import { Races, type RaceDef } from "./races";
-import { Surprises, clearOfSurpriseSpots } from "./surprises";
-import { WorldEvents, type EventKind } from "./events";
-import { City, KERB_GROUP } from "./city/city";
-import { Props } from "./city/props";
-import { Traffic, type PlayerProbe } from "./city/traffic";
-import { Pedestrians } from "./city/pedestrians";
+import type { RaceDef } from "./races";
+import type { EventKind } from "./events";
+import { KERB_GROUP } from "./city/city";
+import { CityPlace } from "./places/city-place";
+import type { PlayerProbe } from "./city/traffic";
 import { districtAt } from "./city/layout";
 import { areaAt, nearestAnyRoad, nearestRoadIncludingClimb } from "./city/roads";
 
@@ -77,24 +73,8 @@ async function boot(): Promise<void> {
   let renderer = createRenderer();
 
   // --- World ---------------------------------------------------------------
-  const scene = new THREE.Scene();
-  const world = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
-  world.integrationParameters.dt = FIXED_DT;
-
-  const city = new City(scene, RAPIER, world);
-  const props = new Props(
-    scene,
-    RAPIER,
-    world,
-    city.propSpawns.filter((p) => clearOfHidingSpots(p) && clearOfSurpriseSpots(p)),
-  );
-  const traffic = new Traffic(scene, RAPIER, world, (x, z) => city.heightAt(x, z));
-  const pedestrians = new Pedestrians(scene, (x, z) => city.heightAt(x, z));
-  const races = new Races(scene, (x, z) => city.heightAt(x, z));
-
-  const hiddenCars = new HiddenCars(scene, RAPIER, world, (x, z) => city.heightAt(x, z));
-  const surprises = new Surprises(scene, RAPIER, world);
-  const events = new WorldEvents(scene, RAPIER, world);
+  const place = new CityPlace(RAPIER, FIXED_DT);
+  const { scene, world, city, props, traffic, pedestrians, races, hiddenCars, surprises, events } = place;
 
   // --- Your cars -----------------------------------------------------------
   const tunings = new Map<CarId, Tuning>();
@@ -132,7 +112,7 @@ async function boot(): Promise<void> {
   const input = new Input();
   const audio = new CarAudio();
   const ui = new GameUi();
-  const map = new CityMap(ui.mini, ui.full, city.footprints, city.lawns, city.country.outlines, city.country.placedOutlines);
+  const map = place.makeMap(ui.mini, ui.full);
 
   // The camera only cares about solid scenery, not traffic or loose props.
   const sight = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 1 });

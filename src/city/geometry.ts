@@ -144,6 +144,7 @@ function hull(points: number[][]): number[][] {
 
 /** Multiplies the baked shadows into a material by world XZ. */
 export function receiveBakedShadow(material: THREE.Material, texture: THREE.Texture, half = WORLD_HALF): void {
+  material.userData.bakedShadow = texture;
   material.customProgramCacheKey = () => `shade${half}`;
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uShade = { value: texture };
