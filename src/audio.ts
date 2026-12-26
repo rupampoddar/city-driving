@@ -41,6 +41,8 @@ export class CarAudio {
   private muted = false;
   /** Auto-pause ducking: independent of the user's mute toggle. */
   private ducked = false;
+  private suspendTimer = 0;
+  private lastRain = -1;
 
   private lastClatter = 0;
   private lastCrash = 0;
@@ -471,23 +473,40 @@ export class CarAudio {
   setRain(level: number): void {
     const ctx = this.context;
     if (!ctx || ctx.state !== "running" || !this.rainLayer) return;
-    this.set(this.rainLayer, Math.max(0, Math.min(1, level)) * 0.042, 950 + level * 420);
+    const clamped = Math.max(0, Math.min(1, level));
+    if (Math.abs(clamped - this.lastRain) < 0.01) return;
+    this.lastRain = clamped;
+    this.set(this.rainLayer, clamped * 0.042, 950 + clamped * 420);
   }
 
-  /** Auto-pause ducks the master to zero; resumes respect the mute toggle. */
+  /** Auto-pause ducks the master to zero and suspends AudioContext so audio uses 0% CPU. */
   setDucked(ducked: boolean): void {
     this.ducked = ducked;
-    if (this.master) {
-      this.master.gain.setTargetAtTime(this.muted || this.ducked ? 0 : MASTER_LEVEL, this.context!.currentTime, 0.05);
-    }
+    this.syncAudioPower(0.05);
   }
 
   toggleMute(): boolean {
     this.muted = !this.muted;
-    if (this.master) {
-      this.master.gain.setTargetAtTime(this.muted || this.ducked ? 0 : MASTER_LEVEL, this.context!.currentTime, 0.02);
-    }
+    this.syncAudioPower(0.02);
     return this.muted;
+  }
+
+  private syncAudioPower(fade: number): void {
+    const ctx = this.context;
+    if (!ctx || !this.master) return;
+    clearTimeout(this.suspendTimer);
+    const silent = this.muted || this.ducked;
+    if (silent) {
+      if (ctx.state === "running") {
+        this.master.gain.setTargetAtTime(0, ctx.currentTime, fade);
+        this.suspendTimer = window.setTimeout(() => {
+          if ((this.muted || this.ducked) && ctx.state === "running") void ctx.suspend();
+        }, Math.round(fade * 3500));
+      }
+    } else {
+      if (ctx.state === "suspended") void ctx.resume();
+      this.master.gain.setTargetAtTime(MASTER_LEVEL, ctx.currentTime, fade);
+    }
   }
 
   update(telemetry: VehicleTelemetry): void {

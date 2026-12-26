@@ -90,7 +90,7 @@ async function boot(): Promise<void> {
   const createRenderer = (): THREE.WebGLRenderer => {
     const r = new THREE.WebGLRenderer({
       antialias: preset.antialias,
-      powerPreference: "high-performance",
+      powerPreference: "default",
       stencil: false,
     });
     r.outputColorSpace = THREE.SRGBColorSpace;
@@ -474,11 +474,21 @@ async function boot(): Promise<void> {
     else if (races.phase === "roam" && hiddenCars.nearby) takeHiddenCar(hiddenCars.nearby);
   });
   input.onPress("Escape", () => {
-    if (ui.mapOpen) ui.toggleMap(false);
-    else if (cityPlace?.races.phase !== "roam") leaveRace();
+    if (ui.mapOpen) {
+      ui.toggleMap(false);
+      wake();
+    } else if (cityPlace?.races.phase !== "roam") leaveRace();
     else cityPlace.events.leaveDash();
   });
-  input.onPress("KeyM", () => ui.toggleMap());
+  input.onPress("KeyM", () => {
+    ui.toggleMap();
+    if (ui.mapOpen) {
+      mapDirty = true;
+      drawFullMap(vehicle.position.x, vehicle.position.z, headingYaw());
+    }
+    pauseOverlay.classList.toggle("hidden", !stopped || ui.mapOpen);
+    wake();
+  });
   function soundHorn(): void {
     audio.horn(0.18, vehicle.spec.voice.horn);
     hornUntil = simSeconds + 1;
@@ -522,7 +532,10 @@ async function boot(): Promise<void> {
   input.onPress("KeyU", toggleRain);
   input.onPress("KeyC", () => chase.cycleMode());
   input.onPress("KeyN", () => ui.toast(audio.toggleMute() ? "Sound off" : "Sound on"));
-  input.onPress("KeyP", () => (paused = !paused));
+  input.onPress("KeyP", () => {
+    paused = !paused;
+    wake();
+  });
   input.onPress("KeyG", () => {
     applyGfx(GFX_ORDER[(GFX_ORDER.indexOf(gfxName) + 1) % GFX_ORDER.length]);
     ui.toast(`${preset.label} graphics`);
@@ -550,17 +563,25 @@ async function boot(): Promise<void> {
 
   // --- Auto-pause ----------------------------------------------------------
   const IDLE_TIMEOUT_MS = 180_000;
-  const PAUSED_RENDER_MS = 500;
   const pauseOverlay = document.getElementById("paused")!;
   const pauseReason = document.getElementById("paused-reason")!;
   let blurred = false;
   let lastActivity = performance.now();
-  let lastPausedRender = 0;
   let stopped = false;
   let dropNextDt = false;
+  let rafId = 0;
+  let mapDirty = true;
+
+  const wake = () => {
+    if (!rafId) {
+      dropNextDt = true;
+      rafId = requestAnimationFrame(frame);
+    }
+  };
 
   const bumpActivity = () => {
     lastActivity = performance.now();
+    wake();
   };
   addEventListener("keydown", bumpActivity);
   addEventListener("pointerdown", bumpActivity);
@@ -583,6 +604,7 @@ async function boot(): Promise<void> {
     renderer.setPixelRatio(basePixelRatio * renderScale);
     renderer.setSize(innerWidth, innerHeight);
     chase.resize(innerWidth / innerHeight);
+    if (stopped && !ui.mapOpen) renderer.render(renderScene(), chase.camera);
   });
 
   // --- Simulation ----------------------------------------------------------
@@ -978,7 +1000,10 @@ async function boot(): Promise<void> {
       get renderer() {
         return renderer;
       },
-      setPaused: (value: boolean) => (paused = value),
+      setPaused: (value: boolean) => {
+        paused = value;
+        wake();
+      },
       /** Runs `steps` fixed steps; `control` may be a state or a per-step function. */
       drive: (control: Partial<InputState> | ((i: number) => Partial<InputState>), steps: number) => {
         for (let i = 0; i < steps; i++) {
@@ -1011,9 +1036,10 @@ async function boot(): Promise<void> {
   };
   let accumulator = 0;
   let last = performance.now();
+  let lastRender = 0;
+  let lastMiniDraw = 0;
   let slowFrames = 0;
   let fastFrames = 0;
-  let rafTick = 0;
   let drawTick = 0;
   let streetName = "";
   let introGone = false;
@@ -1030,7 +1056,7 @@ async function boot(): Promise<void> {
     return scene;
   }
 
-  function draw(alpha: number, dt: number): void {
+  function draw(alpha: number, dt: number, stepped = true): void {
     position.lerpVectors(vehicle.prevPosition, vehicle.position, alpha);
     quaternion.slerpQuaternions(vehicle.prevQuaternion, vehicle.quaternion, alpha);
     const seconds = simSeconds + alpha * FIXED_DT;
@@ -1044,7 +1070,7 @@ async function boot(): Promise<void> {
     if (cityPlace && view === scene) {
       const { props, traffic, events, surprises, city, races, rivals, police, hiddenCars, repairShops } = cityPlace;
       props.render(chase.camera);
-      traffic.render();
+      if (stepped) traffic.render();
       rivals.render(alpha);
       police.render(alpha);
       events.render(seconds);
@@ -1072,8 +1098,11 @@ async function boot(): Promise<void> {
 
     const yaw = headingYaw();
     ui.drive(vehicle.telemetry.speed, vehicle.telemetry.gear);
-    // The map redraws every other frame; nobody can tell, and it halves the cost.
-    if (drawTick++ % 2 === 0) {
+    // Redraw the minimap at ~20 Hz (smooth to the eye, low CPU).
+    const nowMs = performance.now();
+    drawTick++;
+    if (nowMs - lastMiniDraw >= 50) {
+      lastMiniDraw = nowMs;
       map.drawMini(
         position.x, position.z, yaw, vehicle.telemetry.speed,
         cityPlace?.races, cityPlace?.events.dashTarget,
@@ -1082,7 +1111,7 @@ async function boot(): Promise<void> {
         cityPlace?.police.mapMarkers(),
       );
     }
-    if (ui.mapOpen) drawFullMap(position.x, position.z, yaw);
+    if (ui.mapOpen && mapDirty) drawFullMap(position.x, position.z, yaw);
     if (drawTick % 15 === 0) {
       const hidden = cityPlace?.city.hiddenTunnels.inside(position.x, position.y, position.z);
       const area = cityPlace && areaAt(position.x, position.z);
@@ -1134,6 +1163,7 @@ async function boot(): Promise<void> {
   }
 
   function drawFullMap(x: number, z: number, yaw: number): void {
+    mapDirty = false;
     ui.record(
       damage.conditionOf(vehicle.spec.id), wallet.balance, wallet.sessionEarned,
       fines.sessionTotal, fines.lifetimeTotal, damage.repairs,
@@ -1296,19 +1326,10 @@ async function boot(): Promise<void> {
   bootEl.classList.add("hidden");
 
   function frame(now: number): void {
-    requestAnimationFrame(frame);
-    if (preset.frameInterval > 1 && rafTick++ % preset.frameInterval !== 0) return;
-
-    const frameStart = performance.now();
-    let realDt = Math.min((now - last) / 1000, 0.25);
-    last = now;
-    if (dropNextDt) {
-      realDt = 0;
-      dropNextDt = false;
-    }
+    rafId = 0;
 
     const sampled = input.sample();
-    if (sampled.throttle || sampled.brake || sampled.handbrake || sampled.steer) bumpActivity();
+    if (sampled.throttle || sampled.brake || sampled.handbrake || sampled.steer) lastActivity = now;
 
     const idle = now - lastActivity >= IDLE_TIMEOUT_MS;
     const shouldStop = document.hidden || blurred || idle || paused || ui.mapOpen;
@@ -1316,16 +1337,38 @@ async function boot(): Promise<void> {
       stopped = shouldStop;
       accumulator = 0;
       audio.setDucked(stopped);
-    }
-    pauseOverlay.classList.toggle("hidden", !stopped || ui.mapOpen);
-    if (stopped) {
-      pauseReason.textContent = paused ? "Press P to carry on." : "Click or press any key to carry on.";
-      if (ui.mapOpen || now - lastPausedRender >= PAUSED_RENDER_MS) {
-        lastPausedRender = now;
-        if (ui.mapOpen) drawFullMap(vehicle.position.x, vehicle.position.z, headingYaw());
-        else renderer.render(renderScene(), chase.camera);
+      if (stopped) {
+        pauseOverlay.classList.toggle("hidden", ui.mapOpen);
+        pauseReason.textContent = paused ? "Press P to carry on." : "Click or press any key to carry on.";
+        if (ui.mapOpen) {
+          if (mapDirty) drawFullMap(vehicle.position.x, vehicle.position.z, headingYaw());
+        } else {
+          renderer.render(renderScene(), chase.camera);
+        }
+      } else {
+        pauseOverlay.classList.add("hidden");
       }
+    }
+    if (stopped) {
+      if (ui.mapOpen && mapDirty) drawFullMap(vehicle.position.x, vehicle.position.z, headingYaw());
+      // Stop scheduling animation frames while paused/blurred/map-open (0% CPU/GPU).
       return;
+    }
+
+    rafId = requestAnimationFrame(frame);
+
+    // Cap render rate to preset.maxFps (60 fps on Balanced) so 120/144 Hz screens
+    // don't double CPU/GPU work when physics runs at 60 Hz.
+    const minFrameMs = 1000 / preset.maxFps;
+    if (lastRender > 0 && now - lastRender < minFrameMs - 1.5) return;
+    lastRender = now;
+
+    const frameStart = performance.now();
+    let realDt = Math.min((now - last) / 1000, 0.25);
+    last = now;
+    if (dropNextDt) {
+      realDt = 0;
+      dropNextDt = false;
     }
 
     accumulator += realDt;
@@ -1341,15 +1384,15 @@ async function boot(): Promise<void> {
     stats.steps = steps;
 
     preparePlace();
-    draw(accumulator / FIXED_DT, realDt);
+    draw(accumulator / FIXED_DT, realDt, steps > 0);
 
     stats.cpuMs = performance.now() - frameStart;
     stats.frameMs = realDt * 1000;
     stats.renderScale = renderScale;
     stats.preset = preset.label;
 
-    const slowMs = 20 * preset.frameInterval;
-    const fastMs = 18 * preset.frameInterval;
+    const slowMs = minFrameMs * 1.25;
+    const fastMs = minFrameMs * 1.1;
     if (stats.frameMs > slowMs) {
       slowFrames++;
       fastFrames = 0;
@@ -1368,7 +1411,7 @@ async function boot(): Promise<void> {
     }
   }
 
-  requestAnimationFrame(frame);
+  rafId = requestAnimationFrame(frame);
 }
 
 function readStorage(key: string): string | null {

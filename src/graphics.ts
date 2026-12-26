@@ -20,21 +20,21 @@ export interface GfxPreset {
   scale: number;
   /** Dynamic-resolution floor under load; the scale never drops below this. */
   minScale: number;
-  /** Render every Nth display refresh (2 ≈ 30 fps on a 60 Hz screen). */
-  frameInterval: number;
+  /** Target frame-rate ceiling (60 matches the 60 Hz physics step 1:1). */
+  maxFps: number;
 }
 
 export const GFX_ORDER: readonly GfxName[] = ["low", "balanced", "high"];
 
 export const GFX_PRESETS: Record<GfxName, GfxPreset> = {
-  // Half the pixels of Balanced, no MSAA, half the frames: Vega-class iGPUs
-  // and integrated office machines draw this without breaking a sweat.
-  low: { label: "Low", antialias: false, maxPixelRatio: 1, scale: 0.75, minScale: 0.5, frameInterval: 2 },
-  // Full refresh rate, capped density, no MSAA: the sane default for laptops.
-  balanced: { label: "Balanced", antialias: false, maxPixelRatio: 1.5, scale: 1, minScale: 0.6, frameInterval: 1 },
-  // Native density and MSAA; dynamic resolution keeps a tight floor so the
-  // image only softens under genuinely heavy load, and recovers fast.
-  high: { label: "High", antialias: true, maxPixelRatio: Infinity, scale: 1, minScale: 0.75, frameInterval: 1 },
+  // Half the pixels of Balanced, no MSAA, 30 fps cap: low-power laptops and
+  // integrated office machines draw this without breaking a sweat.
+  low: { label: "Low", antialias: false, maxPixelRatio: 1, scale: 0.75, minScale: 0.5, maxFps: 30 },
+  // Silky 60 fps matching physics 1:1, capped density, no MSAA: avoids burning
+  // 2x CPU/GPU on 120/144 Hz laptop displays while staying butter-smooth.
+  balanced: { label: "Balanced", antialias: false, maxPixelRatio: 1.5, scale: 1, minScale: 0.6, maxFps: 60 },
+  // Native density, MSAA and up to 120 fps for high-refresh displays.
+  high: { label: "High", antialias: true, maxPixelRatio: Infinity, scale: 1, minScale: 0.75, maxFps: 120 },
 };
 
 const STORAGE_KEY = "city-driving.graphics.v1";
