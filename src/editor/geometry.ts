@@ -1,10 +1,11 @@
 import { EDGES, NODES, AVENUES, CROSS_STREETS } from "../city/layout";
 import { trace, spline } from "../city/roads";
 import { CLIMB } from "../city/hill";
-import { RACES } from "../races";
+import { BUILT_IN_RACES } from "../races";
+import { insideBuilding, toBuildingSpace, type PlacedBuilding } from "../city/edits";
 import { carsCutOff } from "../hidden-cars";
 import { surprisesCutOff } from "../surprises";
-import { distance, validRoad, inMap, type Plan, type Route } from "./rules";
+import { distance, hasTrackLegs, validRoad, inMap, type Plan, type Route } from "./rules";
 
 export type P = number[];
 export type Line = {
@@ -97,6 +98,7 @@ export function geometry(m: Plan) {
     }
     roads.push({ points, route, width: route.half * 2 });
   }
+  const lines = [...grid, ...roads, { points: CLIMB.map(xy), width: 10 }];
   return {
     nodes,
     joined,
@@ -104,7 +106,7 @@ export function geometry(m: Plan) {
     grid,
     coast,
     roads,
-    lines: [...grid, ...roads, { points: CLIMB.map(xy), width: 10 }],
+    lines,
   };
 }
 
@@ -134,6 +136,51 @@ export function attach(
   }
   m.ROUTES = routes.filter((r) => !moving.has(r));
   m.ROUTES.splice(m.ROUTES.indexOf(host) + 1, 0, ...moving);
+}
+
+// Index short road segments for warnings on large groups of planted trees.
+function roadSegments(lines: Line[]) {
+  type Segment = { a: P; b: P; half: number };
+  const tiles = new Map<string, Segment[]>();
+  const tile = (m: number) => Math.floor(m / 64);
+  for (const { points, width } of lines) {
+    const half = width / 2;
+    for (let i = 1; i < points.length; i++) {
+      const a = points[i - 1], b = points[i];
+      const segment = { a, b, half };
+      for (let x = tile(Math.min(a[0], b[0]) - half); x <= tile(Math.max(a[0], b[0]) + half); x++) {
+        for (let z = tile(Math.min(a[1], b[1]) - half); z <= tile(Math.max(a[1], b[1]) + half); z++) {
+          const key = `${x},${z}`;
+          if (!tiles.has(key)) tiles.set(key, []);
+          tiles.get(key)!.push(segment);
+        }
+      }
+    }
+  }
+  return ([x, z]: P, radius: number) => {
+    const hits = new Set<Segment>();
+    for (let u = tile(x - radius); u <= tile(x + radius); u++)
+      for (let v = tile(z - radius); v <= tile(z + radius); v++)
+        for (const segment of tiles.get(`${u},${v}`) ?? []) hits.add(segment);
+    return hits;
+  };
+}
+
+function crossesBuilding(b: PlacedBuilding, a: P, c: P, margin = 0) {
+  const from = toBuildingSpace(b, a), to = toBuildingSpace(b, c);
+  let lo = 0, hi = 1;
+  for (const [i, half] of [b.w / 2 + margin, b.d / 2 + margin].entries()) {
+    const delta = to[i] - from[i];
+    if (!delta) {
+      if (Math.abs(from[i]) > half) return false;
+      continue;
+    }
+    const t0 = (-half - from[i]) / delta, t1 = (half - from[i]) / delta;
+    lo = Math.max(lo, Math.min(t0, t1));
+    hi = Math.min(hi, Math.max(t0, t1));
+    if (lo > hi) return false;
+  }
+  return true;
 }
 
 export type Problem = { message: string; p?: P; block?: boolean };
@@ -195,7 +242,7 @@ export function problems(
               : [0, s.at],
       });
   }
-  for (const race of RACES)
+  for (const race of BUILT_IN_RACES)
     for (const c of [race.start, ...race.checkpoints]) {
       const i = AVENUES.findIndex((a) => a.at === c.x),
         j = CROSS_STREETS.findIndex((a) => a.at === c.z);
@@ -207,12 +254,50 @@ export function problems(
       if (!hit || hit.d > hit.line.width / 2 + 1)
         list.push({ message: race.name + " has a checkpoint off the road", p });
     }
+  const buildings = m.BUILDINGS ?? [];
+  const trees = m.TREES ?? [];
+  if (buildings.length || trees.length) {
+    const nearby = roadSegments(g.lines);
+    for (const b of buildings) {
+      const p = xy(b);
+      if ([...nearby(p, Math.hypot(b.w, b.d) / 2)].some(({ a, b: end, half }) => crossesBuilding(b, a, end, half)))
+        list.push({ message: "A placed building stands on a road", p });
+      if (sea(p) || (p[0] > -552 && p[0] < 548 && p[1] > -20 && p[1] < 40))
+        list.push({ message: "A placed building stands in water", p });
+    }
+    let first: P | undefined;
+    let count = 0;
+    for (const t of trees) {
+      const p = xy(t);
+      if (sea(p) || (p[0] > -552 && p[0] < 548 && p[1] > -20 && p[1] < 40) ||
+          [...nearby(p, 2)].some(({ a, b, half }) => closest(p, [{ points: [a, b], width: 2 * half }], half + 2))) {
+        first ??= p;
+        count++;
+      }
+    }
+    if (first) list.push({ message: count === 1 ? "A planted tree is too close to a road or in water" : `${count} planted trees are too close to roads or in water`, p: first });
+  }
+  for (const track of m.TRACKS ?? []) {
+    if (!track.name.trim() || !hasTrackLegs(track)) {
+      list.push({ message: "Name the track and leave at least 24 m between successive markers.", p: track.start, block: true });
+      continue;
+    }
+    for (const p of [track.start, ...track.checkpoints]) {
+      const hit = closest(p, g.lines);
+      if (!hit || hit.d > hit.line.width / 2 + 1)
+        list.push({ message: track.name + " has a marker off the road", p });
+      if (buildings.some((b) => insideBuilding(b, p, 2)))
+        list.push({ message: track.name + " has a marker inside a building", p });
+    }
+  }
   const blocked = (spot: { x: number; z: number }) => {
     const p = xy(spot);
+    const road = closest(p, g.lines);
     return (
       sea(p) ||
+      buildings.some((b) => insideBuilding(b, p, 3) || (road && crossesBuilding(b, p, road.p, 2))) ||
       m.TOWER_SITES.some((t) => distance(xy(t), p) < 12) ||
-      (closest(p, g.lines)?.d ?? Infinity) >
+      (road?.d ?? Infinity) >
         (closest(p, base.lines)?.d ?? Infinity) + 20
     );
   };

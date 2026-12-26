@@ -68,7 +68,9 @@ export class Hill {
   private readonly stepX: number;
   private readonly stepZ: number;
 
-  constructor(scene: THREE.Scene, rapier: typeof RAPIER, world: RAPIER.World, shade: THREE.Texture) {
+  private readonly material = new THREE.MeshLambertMaterial({ vertexColors: true });
+
+  constructor(scene: THREE.Scene, rapier: typeof RAPIER, world: RAPIER.World) {
     this.cols = Math.round((PARK.x1 - PARK.x0) / CELL) + 1;
     this.rows = Math.round((PARK.z1 - PARK.z0) / CELL) + 1;
     this.stepX = (PARK.x1 - PARK.x0) / (this.cols - 1);
@@ -127,13 +129,15 @@ export class Hill {
     geometry.setAttribute("color", new THREE.BufferAttribute(colors, 3));
     geometry.setIndex(new THREE.BufferAttribute(indices, 1));
     geometry.computeVertexNormals();
-    const material = new THREE.MeshLambertMaterial({ vertexColors: true });
-    receiveBakedShadow(material, shade);
-    scene.add(new THREE.Mesh(geometry, material));
+    scene.add(new THREE.Mesh(geometry, this.material));
 
     world.createCollider(
       rapier.ColliderDesc.trimesh(positions, indices, rapier.TriMeshFlags.FIX_INTERNAL_EDGES).setFriction(1),
     );
+  }
+
+  shade(texture: THREE.Texture): void {
+    receiveBakedShadow(this.material, texture);
   }
 
   contains(x: number, z: number): boolean {

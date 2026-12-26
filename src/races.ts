@@ -1,5 +1,7 @@
 import * as THREE from "three";
 import { AVENUES, BRIDGES, CROSS_STREETS } from "./city/layout";
+import { TRACKS } from "./city/plan";
+import { type Track } from "./city/edits";
 import { CLIMB, LOOKOUT } from "./city/hill";
 import { FIRST_CAR, type CarSpec } from "./cars";
 
@@ -33,7 +35,7 @@ const climb = (t: number): RacePoint => {
 };
 const EAST = Math.PI / 2;
 
-export const RACES: readonly RaceDef[] = [
+export const BUILT_IN_RACES: readonly RaceDef[] = [
   {
     id: "scramble",
     name: "Downtown Scramble",
@@ -74,6 +76,37 @@ export const RACES: readonly RaceDef[] = [
     radius: 13,
     medals: [93, 110, 140],
   },
+];
+
+function customRace(track: Track): RaceDef {
+  const point = ([x, z]: readonly number[]): RacePoint => ({ x, z });
+  const start = point(track.start);
+  const checkpoints = track.checkpoints.map(point);
+  const first = checkpoints[0];
+  if (track.lap) checkpoints.push(start);
+  let length = 0;
+  let last = start;
+  for (const next of checkpoints) {
+    length += Math.hypot(next.x - last.x, next.z - last.z);
+    last = next;
+  }
+  const goal = Math.max(8, Math.ceil(5 + length / 16 + checkpoints.length * 1.5));
+  return {
+    // The ID also keys ghosts. Every edit gets fresh records for all cars.
+    id: `custom-${track.id}-${track.revision}`,
+    name: track.name,
+    blurb: track.lap ? "Pass the checkpoints in order, then return to the start." : "Pass the checkpoints in order to finish.",
+    start: { ...start, yaw: Math.atan2(first.x - start.x, start.z - first.z) },
+    anyOrder: false,
+    checkpoints,
+    radius: 11,
+    medals: [goal, Math.ceil(goal * 1.25), Math.ceil(goal * 1.6)],
+  };
+}
+
+export const RACES: readonly RaceDef[] = [
+  ...BUILT_IN_RACES,
+  ...TRACKS.filter((track) => track.checkpoints.length > 0).map(customRace),
 ];
 
 export type RacePhase = "roam" | "countdown" | "racing" | "finished";
@@ -180,8 +213,14 @@ export class Races {
 
   step(dt: number, position: THREE.Vector3, quaternion: THREE.Quaternion): void {
     if (this.phase === "roam") {
-      this.nearby =
-        RACES.find((r) => Math.hypot(r.start.x - position.x, r.start.z - position.z) < NOTICE_RADIUS) ?? null;
+      let closest = NOTICE_RADIUS;
+      this.nearby = null;
+      for (const race of RACES) {
+        const distance = Math.hypot(race.start.x - position.x, race.start.z - position.z);
+        if (distance >= closest) continue;
+        closest = distance;
+        this.nearby = race;
+      }
       return;
     }
     if (this.phase === "countdown") {

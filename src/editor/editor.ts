@@ -4,11 +4,13 @@ import {
   problems,
   xy,
   attach,
+  pair,
   type P,
   type Line,
 } from "./geometry";
 import {
   distance,
+  inMap,
   locked,
   limits,
   tunnelPoint,
@@ -16,7 +18,16 @@ import {
   type Plan,
   type Axis,
 } from "./rules";
-import { TUNNEL, RIVER } from "../city/plan";
+import { TUNNEL, RIVER, type RoadKind } from "../city/plan";
+import {
+  BUILDING_LOOKS, EDIT_LIMITS, MAX_CHECKPOINTS, buildingCorners, insideBuilding,
+  type PlacedBuilding, type PlantedTree, type Clearing, type Track,
+} from "../city/edits";
+
+const ROAD_NAMES: Record<RoadKind, string> = { highway: "Highway", street: "Street", dirt: "Dirt track" };
+const ROAD_WIDTHS: Record<RoadKind, number> = { highway: 14, street: 7.5, dirt: 5 };
+const TOOLS = ["select", "from", "building", "tree", "brush", "erase", "clear", "tracks"] as const;
+type Tool = typeof TOOLS[number] | "draw" | "start-track" | "checkpoint";
 
 const $ = (id: string) => document.getElementById(id)!;
 const canvas = document.querySelector("canvas")!,
@@ -39,16 +50,27 @@ type Selection = {
   road?: Route;
   point?: P;
   site?: Site;
+  building?: PlacedBuilding;
+  tree?: PlantedTree;
+  clearing?: Clearing;
+  track?: Track;
+  marker?: number;
   district?: Plan["GRID_DISTRICTS"][number];
   axis?: Axis;
   index?: number;
   reason?: string;
 };
 let sel: Selection | undefined,
-  tool = "select",
+  tool: Tool = "select",
   drawing: Route | undefined,
   blocked = false,
   busy = false;
+let roadKind: RoadKind = "street",
+  brushRadius = 18,
+  brushPoint: P | undefined,
+  brushLast: P | undefined,
+  areaStart: P | undefined,
+  areaPreview: Clearing | undefined;
 let zoom = 1,
   cx = 0,
   cz = 0,
@@ -57,6 +79,21 @@ let zoom = 1,
 let drag: ((p: P) => void) | undefined,
   preview: P | undefined,
   snap: P | undefined;
+const tracks = () => m.TRACKS ?? [];
+const trackPoints = (track: Track) => [track.start, ...track.checkpoints];
+const place = (p: P) => pair(p.map(Math.round));
+const trackRoad = (p: P) => {
+  const tolerance = Math.min(20, 10 / zoom);
+  const hit = closest(p, g.lines, 24 + tolerance);
+  if (hit && hit.d <= hit.line.width / 2 + tolerance && inMap(hit.p)) return place(hit.p);
+};
+const areaBetween = (a: P, b: P): Clearing => ({
+  x0: Math.round(Math.max(-1075, Math.min(a[0], b[0]))),
+  z0: Math.round(Math.max(-1507, Math.min(a[1], b[1]))),
+  x1: Math.round(Math.min(1480, Math.max(a[0], b[0]))),
+  z1: Math.round(Math.min(1280, Math.max(a[1], b[1]))),
+});
+const areaCentre = (a: Clearing) => [(a.x0 + a.x1) / 2, (a.z0 + a.z1) / 2];
 const districts = () => [...m.GRID_DISTRICTS, ...m.OUTER_DISTRICTS];
 const sites = (): Selection[] => [
   { title: "King's Circle", site: m.CIRCLE },
@@ -66,10 +103,13 @@ const sites = (): Selection[] => [
 ];
 const screen = ([x, z]: P) =>
   [(x - cx) * zoom + w / 2, (z - cz) * zoom + h / 2] as const;
-const world = (e: MouseEvent) => [
-  (e.offsetX - w / 2) / zoom + cx,
-  (e.offsetY - h / 2) / zoom + cz,
-];
+const world = (e: MouseEvent) => {
+  const rect = canvas.getBoundingClientRect();
+  return [
+    (e.clientX - rect.left - w / 2) / zoom + cx,
+    (e.clientY - rect.top - h / 2) / zoom + cz,
+  ];
+};
 const fit = () => {
   cx = 200;
   cz = -200;
@@ -106,6 +146,20 @@ function dot(p: P, color: string, size = 4) {
   ctx.lineWidth = 1.5;
   ctx.stroke();
 }
+function paintArea(a: Clearing, active: boolean) {
+  const [x, y] = screen([a.x0, a.z0]);
+  const width = (a.x1 - a.x0) * zoom;
+  const height = (a.z1 - a.z0) * zoom;
+  ctx.fillStyle = "#e4bd7a26";
+  ctx.fillRect(x, y, width, height);
+  ctx.setLineDash([5, 4]);
+  ctx.strokeStyle = active ? mint : "#e4bd7a";
+  ctx.lineWidth = active ? 2 : 1;
+  ctx.strokeRect(x, y, width, height);
+  ctx.setLineDash([]);
+  dot(areaCentre(a), active ? mint : "#e4bd7a");
+}
+
 function paint() {
   ctx.fillStyle = "#10283e";
   ctx.fillRect(0, 0, w, h);
@@ -142,6 +196,45 @@ function paint() {
     "#696177",
     Math.max(5, 26 * zoom),
   );
+  for (const area of m.CLEARINGS ?? []) paintArea(area, area === sel?.clearing);
+  if (areaPreview) paintArea(areaPreview, true);
+  for (const b of m.BUILDINGS ?? []) {
+    path(buildingCorners(b.x, b.z, b.w, b.d, b.turn * Math.PI / 180));
+    ctx.closePath();
+    ctx.fillStyle = "#bf9d83";
+    ctx.fill();
+    ctx.strokeStyle = b === sel?.building ? mint : "#e1c2a9";
+    ctx.lineWidth = b === sel?.building ? 2 : 1;
+    ctx.stroke();
+  }
+  for (const t of m.TREES ?? []) dot(xy(t), t === sel?.tree ? mint : "#92c47c", Math.max(2.5, 2 * t.scale * zoom));
+  for (const track of tracks()) {
+    const points = trackPoints(track);
+    const selected = sel?.track === track;
+    if (selected) {
+      ctx.setLineDash([4, 5]);
+      stroke(track.lap ? [...points, track.start] : points, "#ffd28a", 2);
+      ctx.setLineDash([]);
+    }
+    points.forEach((p, i) => {
+      if (i && !selected && tool !== "tracks") return;
+      dot(p, selected && sel?.marker === i ? mint : i ? "#ffe3ae" : "#ffb020", selected ? 8 : 5);
+      if (selected) {
+        ctx.font = "600 10px system-ui";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillStyle = "#162331";
+        ctx.fillText(i ? String(i) : "S", ...screen(p));
+      }
+    });
+  }
+  if (brushPoint && (tool === "brush" || tool === "erase")) {
+    ctx.beginPath();
+    ctx.arc(...screen(brushPoint), brushRadius * zoom, 0, 2 * Math.PI);
+    ctx.strokeStyle = tool === "erase" ? "#ffaba8" : mint;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+  }
   for (const p of m.COAST_POINTS)
     dot(p, p === sel?.point ? mint : "#66b8de", 3.5);
   for (const { site } of sites())
@@ -189,7 +282,7 @@ function paint() {
     ctx.fillStyle = "#06282b";
     ctx.fillRect(x - 30, y - 39, 60, 21);
     ctx.fillStyle = mint;
-    ctx.fillText("Join", x, y - 29);
+    ctx.fillText(tool === "draw" || tool === "select" ? "Join" : "Road", x, y - 29);
   }
   $("scale").textContent = Math.round(zoom * 100) + "%";
 }
@@ -203,22 +296,24 @@ function refresh() {
     side.append(e);
     return e;
   };
-  const action = (label: string, fn: () => void) =>
-    (add("button", label).onclick = fn);
+  const action = (label: string, fn: () => void, className = "") => {
+    const button = add("button", label) as HTMLButtonElement;
+    button.onclick = fn;
+    button.className = className;
+    return button;
+  };
   function field(
     label: string,
     value: string | number,
     set: (v: string) => void,
     min = 0,
     max = 60,
+    choices?: Record<string, string>,
   ) {
-    const el =
-      label === "Type"
-        ? document.createElement("select")
-        : document.createElement("input");
+    const el = choices ? document.createElement("select") : document.createElement("input");
     if (el instanceof HTMLSelectElement)
-      for (const kind of ["street", "highway", "dirt"])
-        el.add(new Option(kind, kind));
+      for (const [value, title] of Object.entries(choices!))
+        el.add(new Option(title, value));
     else if (typeof value === "number") {
       el.type = "number";
       el.min = String(min);
@@ -227,42 +322,44 @@ function refresh() {
     } else el.maxLength = 80;
     el.value = String(value);
     add("label", label).append(el);
-    el.onchange = () =>
-      change(() =>
-        set(
-          typeof value === "number"
-            ? String(Math.max(min, Math.min(max, +el.value)))
-            : el.value.trim(),
-        ),
-      );
+    el.onchange = () => change(() => {
+      if (typeof value !== "number") set(el.value.trim());
+      else if (el instanceof HTMLInputElement && Number.isFinite(el.valueAsNumber)) set(String(Math.max(min, Math.min(max, el.valueAsNumber))));
+    });
   }
+  const guides: Partial<Record<Tool, [string, string]>> = {
+    from: ["Pick a starting spot", "Click anywhere to save and start on the closest road."],
+    draw: [`Draw a ${ROAD_NAMES[roadKind].toLowerCase()}`, "Click to place points. A green ring marks a join. Press Enter to finish."],
+    building: ["Place a building", "Click to place a building. Drag it to move it, or change its size, angle and look here."],
+    tree: ["Plant a tree", "Click where you want a tree."],
+    brush: ["Plant a group", "Click or drag to plant trees."],
+    erase: ["Erase planted trees", "Click or drag across your trees to erase them."],
+    clear: ["Clear an area", "Drag a rectangle to hide the buildings and trees the game adds there. To restore them, select the area by its centre and delete it."],
+    tracks: ["Race tracks", "Choose a track to edit it or add a new one."],
+    "start-track": ["Set the start", "Click a road to set the start of the race."],
+  };
   add("h3", sel ? "Selection" : "Quick guide");
   const r = sel?.road;
   if (!sel) {
-    add(
-      "h2",
-      tool === "from"
-        ? "Pick a starting spot"
-        : tool === "draw"
-          ? "Draw a road"
-          : "Shape the city",
-    );
-    add(
-      "p",
-      tool === "from"
-        ? "Click anywhere to save and start on the closest road."
-        : tool === "draw"
-          ? "Click to place points. A green ring means the road will join there. Press Enter to finish."
-          : "Select a road to see its points. Drag a point to bend the road or click the selected line to add one.",
-    );
-    add(
-      "p",
-      "Drag a purple landmark, district name or blue coast point to move it.",
-    );
-    add(
-      "p",
-      "Scroll to zoom. Drag empty ground to pan. Escape clears the selection.",
-    );
+    const [title, help] = guides[tool] ?? ["Shape the city", "Select a road to see its points. Drag a point to bend the road or click the selected line to add one."];
+    add("h2", title);
+    add("p", help);
+    if (tool === "select") {
+      add("p", "Drag a purple landmark, district name or blue coast point to move it.");
+      add("p", "Scroll to zoom. Drag empty ground to pan. Escape clears the selection.");
+    }
+    if (tool === "brush" || tool === "erase")
+      field("Brush radius (m)", brushRadius, (v) => (brushRadius = +v), 8, 65);
+    if (tool === "tracks") {
+      action("New track", () => switchTo("start-track")).disabled = tracks().length >= EDIT_LIMITS.TRACKS;
+      for (const track of tracks()) {
+        action(track.name || "Unnamed track", () => {
+          openTrack(track);
+          focusAt(track.start);
+          refresh();
+        });
+      }
+    }
   } else {
     add("h2", sel.title);
     if (sel.reason) add("p", sel.reason);
@@ -271,7 +368,7 @@ function refresh() {
     if (named && !r?.fixed) field("Name", named.name, (v) => (named.name = v));
     if (r) {
       if (!r.fixed) {
-        field("Type", r.kind, (v) => (r.kind = v));
+        field("Type", r.kind, (v) => (r.kind = v), 0, 60, ROAD_NAMES);
         field("Width (m)", 2 * r.half, (v) => (r.half = +v / 2), 4, 48);
         field("Curve softness", r.softness, (v) => (r.softness = +v));
       }
@@ -286,7 +383,52 @@ function refresh() {
         action("Delete road", () => {
           sel!.point = undefined;
           remove();
-        });
+        }, "delete");
+    }
+    const b = sel.building;
+    if (b) {
+      field("Look", b.look, (v) => (b.look = v as PlacedBuilding["look"]), 0, 60, BUILDING_LOOKS);
+      field("Width (m)", b.w, (v) => (b.w = +v), 3, 150);
+      field("Depth (m)", b.d, (v) => (b.d = +v), 3, 150);
+      field("Height (m)", b.h, (v) => (b.h = +v), 2, 300);
+      field("Turn (degrees)", b.turn, (v) => (b.turn = +v), -180, 180);
+      action("Delete building", remove, "delete");
+    }
+    if (sel.tree) action("Delete tree", remove, "delete");
+    if (sel.clearing) {
+      add("p", "Delete this area to restore the scenery the game adds here. Landmarks stay in place.");
+      action("Restore scenery", remove, "delete");
+    }
+    if (sel.track) {
+      const t = sel.track;
+      const marker = sel.marker;
+      field("Name", t.name, (v) => (t.name = v));
+      field("Finish", t.lap ? "lap" : "open", (v) => (t.lap = v === "lap"), 0, 60, { open: "At last checkpoint", lap: "Back at the start (lap)" });
+      add("p", tool === "checkpoint" ? "Click a road to add a checkpoint." : "Drag a marker to move it along a road.");
+      action(tool === "checkpoint" ? "Finish adding checkpoints" : "Add checkpoints", () => {
+        tool = tool === "checkpoint" ? "select" : "checkpoint";
+        snap = undefined;
+        refresh();
+      }).disabled = tool !== "checkpoint" && t.checkpoints.length >= MAX_CHECKPOINTS;
+      const pins = add("div", "");
+      pins.className = "track-points";
+      trackPoints(t).forEach((p, i) => {
+        const button = action(i ? `Checkpoint ${i}` : "Start", () => {
+          openTrack(t, i);
+          focusAt(p);
+          refresh();
+        }, marker === i ? "selected" : "");
+        pins.append(button);
+      });
+      if (marker !== undefined && marker > 0) {
+        if (marker > 1) action("Move earlier", () => reorderCheckpoint(-1));
+        if (marker < t.checkpoints.length) action("Move later", () => reorderCheckpoint(1));
+        action("Delete checkpoint", remove, "delete");
+      }
+      action("Delete track", () => {
+        sel!.marker = undefined;
+        remove();
+      }, "delete");
     }
   }
   $("hint").textContent =
@@ -294,9 +436,13 @@ function refresh() {
       ? "Click to draw · Enter to finish"
       : tool === "from"
         ? "Click to save and drive"
-        : "Scroll to zoom · Drag to pan";
-  for (const id of ["select", "draw", "from"])
-    $(id).classList.toggle("active", tool === id);
+        : tool === "checkpoint" || tool === "start-track"
+          ? "Click a road"
+          : "Scroll to zoom · Drag to pan";
+  for (const id of TOOLS)
+    $(id).classList.toggle("active", tool === id || (id === "tracks" && (tool === "checkpoint" || tool === "start-track" || !!sel?.track)));
+  for (const kind of Object.keys(ROAD_NAMES))
+    $(kind).classList.toggle("active", tool === "draw" && roadKind === kind);
   const issues = problems(m, g, base);
   blocked = issues.some((i) => i.block);
   $("issues").replaceChildren();
@@ -330,6 +476,13 @@ function refresh() {
 }
 function record(before: string) {
   if (before !== snapshot()) {
+    if (tracks().length) {
+      const previous = new Map(((JSON.parse(before) as Plan).TRACKS ?? []).map((track) => [track.id, JSON.stringify(track)]));
+      for (const track of tracks()) {
+        const prior = previous.get(track.id);
+        if (prior && prior !== JSON.stringify(track)) track.revision = crypto.randomUUID();
+      }
+    }
     undo.push(before);
     if (undo.length > 100) undo.shift();
     redo.length = 0;
@@ -341,14 +494,14 @@ function change(fn: () => void) {
   fn();
   record(before);
 }
-function switchTo(next = "select") {
+function switchTo(next: Tool = "select") {
   if (drawing && drawing.points.length === 1 && m.ROUTES.includes(drawing)) {
     m.ROUTES.splice(m.ROUTES.indexOf(drawing), 1);
   }
   sel = undefined;
   drawing = undefined;
   tool = next;
-  snap = preview = undefined;
+  snap = preview = brushPoint = undefined;
   refresh();
 }
 function historyStep(from: string[], to: string[]) {
@@ -361,6 +514,7 @@ function historyStep(from: string[], to: string[]) {
     drawing = last;
     sel = { title: "New road", road: last };
     tool = "draw";
+    roadKind = last.kind as RoadKind;
     refresh();
   }
 }
@@ -376,7 +530,41 @@ function finish() {
   sel = road ? { title: "Road", road } : undefined;
   refresh();
 }
+function openTrack(track: Track, marker?: number) {
+  tool = "select";
+  snap = undefined;
+  sel = { title: "Race track", track, marker };
+}
+
+function reorderCheckpoint(by: number) {
+  const { track, marker } = sel!;
+  if (!track || !marker) return;
+  change(() => {
+    const index = marker - 1;
+    const [point] = track.checkpoints.splice(index, 1);
+    track.checkpoints.splice(index + by, 0, point);
+    sel!.marker = marker + by;
+  });
+}
+
 function remove() {
+  if (sel?.building || sel?.tree || sel?.clearing || sel?.track) {
+    change(() => {
+      if (sel?.building) m.BUILDINGS = m.BUILDINGS?.filter((b) => b !== sel!.building);
+      if (sel?.tree) m.TREES = m.TREES?.filter((t) => t !== sel!.tree);
+      if (sel?.clearing) m.CLEARINGS = m.CLEARINGS?.filter((a) => a !== sel!.clearing);
+      if (sel?.track && sel.marker) {
+        sel.track.checkpoints.splice(sel.marker - 1, 1);
+        sel.marker = undefined;
+        return;
+      }
+      if (sel?.track && sel.marker === 0) return;
+      if (sel?.track) m.TRACKS = tracks().filter((t) => t !== sel!.track);
+      tool = sel?.track ? "tracks" : "select";
+      sel = undefined;
+    });
+    return;
+  }
   const r = sel?.road,
     p = sel?.point;
   if (!r || sel?.reason) return;
@@ -475,6 +663,39 @@ function startPoint(r: Route, q: P, alt: boolean) {
 }
 function pick(p: P, alt: boolean) {
   const near = (q: P) => distance(q, p) * zoom < 8;
+  const allTracks = sel?.track ? [sel.track, ...tracks().filter((t) => t !== sel?.track)] : tracks();
+  for (const t of allTracks) {
+    const marker = trackPoints(t).findIndex((q, i) => (i === 0 || sel?.track === t || tool === "tracks") && near(q));
+    if (marker < 0) continue;
+    openTrack(t, marker);
+    drag = (next) => {
+      const q = trackRoad(next);
+      if (!q) return;
+      if (!marker) t.start = q;
+      else t.checkpoints[marker - 1] = q;
+    };
+    return;
+  }
+  const building = m.BUILDINGS?.slice().reverse().find((b) => insideBuilding(b, p, 4 / zoom));
+  if (building) {
+    sel = { title: "Building", building };
+    const dx = building.x - p[0], dz = building.z - p[1];
+    drag = (v) => {
+      const [x, z] = place([v[0] + dx, v[1] + dz]);
+      if (inMap([x, z])) Object.assign(building, { x, z });
+    };
+    return;
+  }
+  const tree = m.TREES?.slice().reverse().find((t) => near(xy(t)));
+  if (tree) {
+    sel = { title: "Planted tree", tree };
+    return;
+  }
+  const clearing = m.CLEARINGS?.slice().reverse().find((a) => near(areaCentre(a)));
+  if (clearing) {
+    sel = { title: "Cleared area", clearing };
+    return;
+  }
   const site = sites().find((s) => near(xy(s.site!)));
   const coast = m.COAST_POINTS.find(near);
   const label = districts().find(
@@ -572,23 +793,69 @@ function pick(p: P, alt: boolean) {
     cz += z - v[1];
   };
 }
+function placeTree(p: P) {
+  const [x, z] = place(p);
+  const trees = m.TREES ?? [];
+  if (!inMap([x, z]) || trees.length >= EDIT_LIMITS.TREES ||
+      trees.some((t) => Math.hypot(t.x - x, t.z - z) < 2)) return;
+  (m.TREES ??= []).push({ x, z, scale: 1 });
+}
+
+function dab(p: P) {
+  if (tool === "erase") {
+    if (m.TREES) m.TREES = m.TREES.filter((t) => distance(xy(t), p) > brushRadius);
+    return;
+  }
+  for (let i = 0; i < 5; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const r = Math.sqrt(Math.random()) * brushRadius;
+    placeTree([p[0] + Math.cos(a) * r, p[1] + Math.sin(a) * r]);
+  }
+}
+
+function brushTo(p: P) {
+  brushPoint = p;
+  if (!brushLast) {
+    dab(p);
+    brushLast = p;
+    return;
+  }
+  const step = brushRadius * 0.65;
+  const reach = distance(brushLast, p);
+  const [x, z] = brushLast;
+  for (let n = step; n <= reach; n += step) {
+    const t = n / reach;
+    brushLast = [x + (p[0] - x) * t, z + (p[1] - z) * t];
+    dab(brushLast);
+  }
+}
+
+function beginRoad(kind: RoadKind) {
+  roadKind = kind;
+  switchTo("draw");
+}
+
 let before = "",
-  down = false;
+  activePointer: number | undefined,
+  lastPointer: P = [];
 canvas.onpointerdown = (e) => {
+  if (activePointer !== undefined) return;
   const p = world(e);
-  if (tool === "from") {
+  if (e.button === 0 && tool === "from") {
     void save(p);
     return;
   }
-  if (tool === "draw" && e.button === 0) {
+  if (e.button === 0 && tool === "draw") {
+    if (!inMap(p)) return;
     change(() => {
       const q = join(p, drawing ? [drawing] : []);
+      if (drawing && distance(q, drawing.points.at(-1)!) < 2) return;
       if (!drawing) {
         drawing = {
-          name: "New road",
+          name: "New " + ROAD_NAMES[roadKind].toLowerCase(),
           points: [],
-          kind: "street",
-          half: 7.5,
+          kind: roadKind,
+          half: ROAD_WIDTHS[roadKind],
           softness: 7,
         };
         m.ROUTES.push(drawing);
@@ -598,11 +865,51 @@ canvas.onpointerdown = (e) => {
     });
     return;
   }
+  if (e.button === 0 && tool === "building") {
+    if (!inMap(p) || (m.BUILDINGS?.length ?? 0) >= EDIT_LIMITS.BUILDINGS) return;
+    change(() => {
+      const [x, z] = place(p);
+      const building: PlacedBuilding = { x, z, w: 16, d: 12, h: 8, turn: 0, look: "house" };
+      (m.BUILDINGS ??= []).push(building);
+      sel = { title: "Building", building };
+      tool = "select";
+    });
+    return;
+  }
+  if (e.button === 0 && tool === "tree") {
+    change(() => placeTree(p));
+    return;
+  }
+  if (e.button === 0 && (tool === "start-track" || tool === "checkpoint")) {
+    const q = trackRoad(p);
+    if (!q) return;
+    change(() => {
+      if (tool === "start-track" && tracks().length < EDIT_LIMITS.TRACKS) {
+        const track: Track = {
+          id: crypto.randomUUID(), revision: crypto.randomUUID(),
+          name: "New track", lap: false, start: q, checkpoints: [],
+        };
+        (m.TRACKS ??= []).push(track);
+        openTrack(track, 0);
+        tool = "checkpoint";
+      } else if (sel?.track && sel.track.checkpoints.length < MAX_CHECKPOINTS) {
+        const points = sel.track.checkpoints;
+        points.push(q);
+        sel.marker = points.length;
+      }
+    });
+    return;
+  }
   before = snapshot();
-  down = true;
+  activePointer = e.pointerId;
+  lastPointer = [e.clientX, e.clientY];
   host = undefined;
   canvas.setPointerCapture(e.pointerId);
-  if (e.button === 0) pick(p, e.altKey);
+  if (e.button === 0 && (tool === "brush" || tool === "erase")) {
+    brushTo(p);
+  } else if (e.button === 0 && tool === "clear") {
+    if (inMap(p) && (m.CLEARINGS?.length ?? 0) < EDIT_LIMITS.CLEARINGS) areaStart = p;
+  } else if (e.button === 0) pick(p, e.altKey);
   else
     drag = (v) => {
       cx += p[0] - v[0];
@@ -610,24 +917,60 @@ canvas.onpointerdown = (e) => {
     };
   paint();
 };
-canvas.onpointermove = (e) => {
+function movePointer(e: PointerEvent) {
+  if (activePointer !== undefined && activePointer !== e.pointerId) return;
+  lastPointer = [e.clientX, e.clientY];
+  const p = world(e);
   if (drag) {
-    drag(world(e));
-    g = geometry(m);
+    drag(p);
+    if (sel?.road || sel?.axis || sel?.site || sel?.point) g = geometry(m);
+    paint();
+  } else if (areaStart) {
+    areaPreview = areaBetween(areaStart, p);
+    paint();
+  } else if (tool === "brush" || tool === "erase") {
+    if (brushLast) brushTo(p);
+    else brushPoint = p;
     paint();
   } else if (tool === "draw") {
-    preview = join(world(e), drawing ? [drawing] : []);
+    preview = join(p, drawing ? [drawing] : []);
+    paint();
+  } else if (tool === "start-track" || tool === "checkpoint") {
+    snap = trackRoad(p);
+    paint();
+  }
+}
+canvas.onpointermove = movePointer;
+canvas.onpointerleave = () => {
+  if (activePointer === undefined && (brushPoint || snap || preview)) {
+    brushPoint = snap = preview = undefined;
     paint();
   }
 };
-canvas.onlostpointercapture = () => {
-  if (!down) return;
+function endGesture() {
+  if (activePointer === undefined) return;
   if (host && sel?.road && !sel.road.fixed)
     attach(m, sel.road, host, g.parents);
-  down = false;
-  drag = host = snap = undefined;
+  if (areaPreview && areaPreview.x1 - areaPreview.x0 >= 3 && areaPreview.z1 - areaPreview.z0 >= 3) {
+    (m.CLEARINGS ??= []).push(areaPreview);
+    sel = { title: "Cleared area", clearing: areaPreview };
+    tool = "select";
+  }
+  activePointer = undefined;
+  drag = host = snap = brushLast = areaStart = areaPreview = undefined;
   record(before);
-};
+}
+// A capture-loss event can arrive on the next press. Finish on release or
+// cancellation and listen on the window in case the drag ends off the canvas.
+window.addEventListener("pointerup", (e) => {
+  if (e.pointerId !== activePointer) return;
+  if (e.clientX !== lastPointer[0] || e.clientY !== lastPointer[1]) movePointer(e);
+  endGesture();
+});
+window.addEventListener("pointercancel", (e) => {
+  if (e.pointerId === activePointer) endGesture();
+});
+window.addEventListener("blur", endGesture);
 canvas.onwheel = (e) => {
   e.preventDefault();
   const a = world(e);
@@ -687,7 +1030,8 @@ $("drive").onclick = () => save([cx, cz]);
 $("fit").onclick = fit;
 $("undo").onclick = () => historyStep(undo, redo);
 $("redo").onclick = () => historyStep(redo, undo);
-for (const id of ["select", "draw", "from"]) $(id).onclick = () => switchTo(id);
+for (const id of TOOLS) $(id).onclick = () => switchTo(id);
+for (const kind of Object.keys(ROAD_NAMES) as RoadKind[]) $(kind).onclick = () => beginRoad(kind);
 window.onbeforeunload = (e) => {
   if (snapshot() !== saved) {
     e.preventDefault();
@@ -720,8 +1064,13 @@ window.onkeydown = (e) => {
   }
   if (key === "delete") remove();
   if (key === "enter" && drawing) finish();
-  if (key === "v" || key === "r" || key === "d")
-    switchTo(key === "v" ? "select" : key === "r" ? "draw" : "from");
+  if (key === "enter" && tool === "checkpoint" && sel?.track) {
+    openTrack(sel.track, sel.marker);
+    refresh();
+  }
+  if (key === "v") switchTo();
+  if (key === "r") beginRoad(roadKind);
+  if (key === "d") switchTo("from");
 };
 new ResizeObserver(() => {
   const first = !w;

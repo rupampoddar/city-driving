@@ -1,4 +1,8 @@
 import data from "./plan.json";
+import type { MapEdits } from "./edits";
+
+const edits: MapEdits = data as typeof data & MapEdits;
+export const { BUILDINGS = [], TREES = [], CLEARINGS = [], TRACKS = [] } = edits;
 /** Editable city plan. Coordinates in metres, east is +x and south is +z. */
 export type Point = readonly [number, number];
 export const LAND_EAST = 1480;

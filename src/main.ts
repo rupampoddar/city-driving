@@ -30,6 +30,7 @@ import { Props } from "./city/props";
 import { Traffic, type PlayerProbe } from "./city/traffic";
 import { Pedestrians } from "./city/pedestrians";
 import { districtAt } from "./city/layout";
+import { CLIMB } from "./city/hill";
 import { areaAt, nearestAnyRoad } from "./city/roads";
 
 /**
@@ -132,7 +133,7 @@ async function boot(): Promise<void> {
   const input = new Input();
   const audio = new CarAudio();
   const ui = new GameUi();
-  const map = new CityMap(ui.mini, ui.full, city.footprints, city.lawns, city.country.outlines);
+  const map = new CityMap(ui.mini, ui.full, city.footprints, city.lawns, city.country.outlines, city.country.placedOutlines);
 
   // The camera only cares about solid scenery, not traffic or loose props.
   const sight = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 1 });
@@ -406,7 +407,22 @@ async function boot(): Promise<void> {
       const [x, z] = drive.split(",").map(Number);
       if (Number.isFinite(x) && Number.isFinite(z)) {
         const road = nearestAnyRoad(x, z);
-        putCar(road.x, road.z, Math.atan2(road.dx, -road.dz));
+        let climb = -1;
+        let distance = road.distance;
+        CLIMB.forEach((point, i) => {
+          const d = Math.hypot(point.x - x, point.z - z);
+          if (d < distance) {
+            climb = i;
+            distance = d;
+          }
+        });
+        if (climb < 0) putCar(road.x, road.z, Math.atan2(road.dx, -road.dz));
+        else {
+          const point = CLIMB[climb];
+          const before = CLIMB[Math.max(0, climb - 1)];
+          const after = CLIMB[Math.min(CLIMB.length - 1, climb + 1)];
+          putCar(point.x, point.z, Math.atan2(after.x - before.x, before.z - after.z));
+        }
       }
     }
   }

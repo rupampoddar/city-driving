@@ -1,4 +1,7 @@
-export type Plan = typeof import("../city/plan.json");
+import { BUILDING_LOOKS, EDIT_LIMITS, MAX_CHECKPOINTS, type MapEdits, type Track } from "../city/edits";
+
+type BasePlan = Omit<typeof import("../city/plan.json"), keyof MapEdits>;
+export type Plan = BasePlan & MapEdits;
 export type Route = Plan["ROUTES"][number];
 export type Axis = "AVENUES" | "CROSS_STREETS";
 export const locked = (axis: Axis, i: number) =>
@@ -39,12 +42,48 @@ export const distance = ([x, z]: number[], [u, v]: number[]) =>
 export const tunnelPoint = ([x, z]: number[]) =>
   z <= -1050 && x >= -250 && x <= 340;
 
+const within = (value: number, min: number, max: number) =>
+  Number.isFinite(value) && value >= min && value <= max;
+const mapPoint = (p: number[]) => point(p) && inMap(p);
+const uuid = (id: string) =>
+  typeof id === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id);
+export const hasTrackLegs = (t: Track) =>
+  t.checkpoints.length > 0 &&
+  t.checkpoints.every((p, i) => distance(p, t.checkpoints[i - 1] ?? t.start) >= 24) &&
+  (!t.lap || distance(t.start, t.checkpoints.at(-1)!) >= 24);
+const fields = (item: object, keys: string[]) =>
+  item && typeof item === "object" && Object.keys(item).every((k) => keys.includes(k));
+function validEdits(plan: Plan) {
+  for (const key of Object.keys(EDIT_LIMITS) as (keyof MapEdits)[]) {
+    const list = plan[key];
+    if (list !== undefined && (!Array.isArray(list) || list.length > EDIT_LIMITS[key])) return false;
+  }
+  const tracks = plan.TRACKS ?? [];
+  return (plan.BUILDINGS ?? []).every((b) =>
+    fields(b, ["x", "z", "w", "d", "h", "turn", "look"]) && mapPoint([b.x, b.z]) &&
+    within(b.w, 3, 150) && within(b.d, 3, 150) && within(b.h, 2, 300) &&
+    within(b.turn, -180, 180) && typeof b.look === "string" && Object.hasOwn(BUILDING_LOOKS, b.look)
+  ) && (plan.TREES ?? []).every((t) =>
+    fields(t, ["x", "z", "scale"]) && mapPoint([t.x, t.z]) && within(t.scale, 0.5, 3)
+  ) && (plan.CLEARINGS ?? []).every((a) =>
+    fields(a, ["x0", "x1", "z0", "z1"]) && mapPoint([a.x0, a.z0]) && mapPoint([a.x1, a.z1]) &&
+    a.x1 - a.x0 >= 3 && a.z1 - a.z0 >= 3
+  ) && tracks.every((t) =>
+    fields(t, ["id", "revision", "name", "lap", "start", "checkpoints"]) &&
+    uuid(t.id) && uuid(t.revision) && named(t) && typeof t.lap === "boolean" &&
+    mapPoint(t.start) && Array.isArray(t.checkpoints) && t.checkpoints.length <= MAX_CHECKPOINTS &&
+    t.checkpoints.every(mapPoint) && hasTrackLegs(t)
+  ) && new Set(tracks.map((t) => t.id)).size === tracks.length;
+}
+
 export function validate(p: Plan, old: Plan) {
   // The lists other than roads have fixed slots. Compare immutable fields with disk.
   const same = (a: unknown, b: unknown) =>
     JSON.stringify(a) === JSON.stringify(b);
-  if (!same(Object.keys(p), Object.keys(old))) return false;
-  for (const key of Object.keys(old) as (keyof Plan)[]) {
+  const baseKeys = (plan: Plan) => Object.keys(plan)
+    .filter((key) => !Object.hasOwn(EDIT_LIMITS, key)).sort() as (keyof BasePlan)[];
+  if (!p || !same(baseKeys(p), baseKeys(old)) || !validEdits(p)) return false;
+  for (const key of baseKeys(old)) {
     if (Array.isArray(old[key]) !== Array.isArray(p[key])) return false;
   }
   for (const axis of ["AVENUES", "CROSS_STREETS"] as const) {
