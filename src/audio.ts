@@ -419,6 +419,29 @@ export class CarAudio {
     this.chime([392, 523], 0.09, 0.13);
   }
 
+  /** Drive-through garage fix: warm bell + quick pneumatic zip + clean chord. */
+  repair(): void {
+    this.shopBell();
+    this.noiseBurst("bandpass", 920, 0.16, 0.18);
+    this.chime([523, 659, 784], 0.075, 0.14);
+  }
+
+  /** Subtle muted two-tone ticket chirp for traffic fines. */
+  fine(): void {
+    const ctx = this.context;
+    if (!ctx || ctx.state !== "running") return;
+    this.ring(420, 390, 0.08, 0.09, 0);
+    this.ring(310, 290, 0.09, 0.12, 0.09);
+  }
+
+  /** Crisp light ascending two-note register tap when earning cash. */
+  earn(): void {
+    const ctx = this.context;
+    if (!ctx || ctx.state !== "running") return;
+    this.ring(660, 680, 0.06, 0.08, 0);
+    this.ring(990, 1010, 0.075, 0.14, 0.07);
+  }
+
   /** Warm low-mid fountain arpeggio. */
   fountainShow(): void {
     const ctx = this.context;

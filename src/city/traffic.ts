@@ -418,9 +418,10 @@ export class Traffic {
     player: PlayerProbe,
     extra: TrafficObstacle | null = null,
     rivals: readonly PlayerProbe[] = [],
-  ): void {
+  ): number {
     this.clock += dt;
     this.paintSignals();
+    let playerHits = 0;
 
     for (const car of this.cars) {
       const distance = Math.hypot(car.position.x - player.position.x, car.position.z - player.position.z);
@@ -436,6 +437,7 @@ export class Traffic {
       }
       if (distance < 22 && this.aboutToTouch(car, player)) {
         this.letGo(car);
+        playerHits++;
         continue;
       }
       if (rivals.length > 0 && rivals.some((r) => Math.hypot(car.position.x - r.position.x, car.position.z - r.position.z) < 22 && this.aboutToTouch(car, r))) {
@@ -444,6 +446,7 @@ export class Traffic {
       }
       this.drive(car, dt, player, distance, extra);
     }
+    return playerHits;
   }
 
   render(): void {

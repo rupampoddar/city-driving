@@ -65,6 +65,43 @@
         font-weight: 700; border-radius: 5px; background: var(--ink);
       }
 
+      #status-wrap {
+        position: absolute; top: 18px; right: max(20px, env(safe-area-inset-right));
+        display: flex; flex-direction: column; align-items: flex-end; gap: 7px;
+      }
+      #status {
+        display: flex; align-items: center; gap: 14px; padding: 8px 13px; border-radius: 10px;
+        background: var(--ink); border: 1px solid var(--line);
+        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3); font-size: 13px; font-weight: 650;
+      }
+      #cond-box { display: flex; align-items: center; gap: 8px; }
+      #cond-bar {
+        width: 68px; height: 7px; border-radius: 99px; background: rgba(255, 255, 255, 0.14);
+        overflow: hidden;
+      }
+      #cond-fill {
+        height: 100%; width: 100%; border-radius: 99px; background: var(--ok);
+        transition: width 0.2s, background-color 0.2s;
+      }
+      #cond-value { font-variant-numeric: tabular-nums; min-width: 34px; text-align: right; }
+      #status .sep { width: 1px; height: 15px; background: var(--line); }
+      #cash-box { display: flex; align-items: baseline; gap: 6px; color: var(--dim); }
+      #cash-value { color: var(--ok); font-variant-numeric: tabular-nums; font-size: 14px; font-weight: 720; }
+      #cash-value.low { color: #ffad66; }
+      #money-feed {
+        display: flex; flex-direction: column; align-items: flex-end; gap: 5px;
+      }
+      .money-chip {
+        padding: 5px 11px; border-radius: 8px; background: rgba(22, 27, 31, 0.9);
+        border: 1px solid rgba(255, 173, 102, 0.35); font-size: 13px; font-weight: 620;
+        color: var(--text); box-shadow: 0 3px 12px rgba(0, 0, 0, 0.3);
+        animation: chip-in 0.2s ease-out;
+      }
+      .money-chip b { color: #ffad66; margin-right: 6px; font-variant-numeric: tabular-nums; }
+      .money-chip.earn { border-color: rgba(126, 231, 135, 0.38); }
+      .money-chip.earn b { color: var(--ok); }
+      @keyframes chip-in { from { opacity: 0; transform: translateY(-6px); } }
+
       #intro {
         position: absolute; left: 50%; top: 18px; transform: translateX(-50%); width: max-content;
         padding: 11px 18px; border-radius: 10px; background: var(--ink);
@@ -140,20 +177,23 @@
         position: fixed; inset: 0; z-index: 4; display: grid; place-content: safe center;
         overflow-y: auto; background: rgba(18, 23, 27, 0.9);
       }
-      #map-panel .sheet { display: flex; gap: 28px; align-items: center; padding: 16px 20px; }
-      #fullmap { width: min(740px, 86vh, 56vw); height: auto; aspect-ratio: 1; border-radius: 12px; border: 3px solid rgba(243, 244, 241, 0.92); }
-      #map-panel h2 { margin: 0 0 6px; font-size: 18px; font-weight: 720; }
-      #map-panel .side { width: 372px; font-size: 13.5px; }
-      #map-panel ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 3px; }
+      #map-panel .sheet { display: flex; gap: 24px; align-items: center; padding: 12px 18px; }
+      #fullmap { width: min(720px, 88vh, 55vw); height: auto; aspect-ratio: 1; border-radius: 12px; border: 3px solid rgba(243, 244, 241, 0.92); }
+      #map-panel h2 { margin: 0 0 4px; font-size: 16px; font-weight: 720; }
+      #map-panel .side { width: 372px; font-size: 13px; line-height: 1.32; }
+      #map-panel ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
       #owned li { display: grid; grid-template-columns: 88px 1fr; gap: 12px; color: var(--dim); }
       #owned b { color: var(--text); font-weight: 650; white-space: nowrap; }
-      #map-panel #hints { margin: 6px 0 10px; font-weight: 600; color: #ffd488; }
-      #discoveries { margin: 0 0 4px; }
+      #map-panel #hints { margin: 4px 0 8px; font-weight: 600; color: #ffd488; }
+      #discoveries { margin: 0 0 3px; }
       #discoveries li { display: grid; grid-template-columns: 108px 1fr; gap: 12px; color: var(--dim); }
       #discoveries b { color: var(--text); font-weight: 650; white-space: nowrap; }
-      #secret-hint { margin: 0 0 10px; color: #9ad7c9; font-weight: 550; }
+      #record { margin: 0 0 8px; }
+      #record li { display: grid; grid-template-columns: 108px 1fr; gap: 12px; color: var(--dim); }
+      #record b { color: var(--text); font-weight: 650; white-space: nowrap; }
+      #secret-hint { margin: 0 0 8px; color: #9ad7c9; font-weight: 550; }
       #secret-hint.done { color: var(--dim); font-weight: 450; }
-      #map-panel dl { margin: 0; display: grid; grid-template-columns: auto auto; gap: 4px 16px; align-items: baseline; }
+      #map-panel dl { margin: 0; display: grid; grid-template-columns: auto auto; gap: 3px 16px; align-items: baseline; }
       #map-panel dt { color: var(--dim); white-space: nowrap; }
       #map-panel dd { margin: 0; white-space: nowrap; }
 
@@ -219,6 +259,17 @@
         <div id="speed-value">0</div>
         <span id="speed-unit">km/h</span><span id="gear">1</span>
       </div>
+      <div id="status-wrap">
+        <div id="status">
+          <div id="cond-box">
+            <div id="cond-bar"><div id="cond-fill"></div></div>
+            <span id="cond-value">100%</span>
+          </div>
+          <span class="sep" aria-hidden="true"></span>
+          <div id="cash-box"><span id="cash-value">$500</span></div>
+        </div>
+        <div id="money-feed" role="status" aria-live="polite"></div>
+      </div>
       <div id="intro">
         <span><kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> drive</span>
         <span><kbd>Space</kbd> handbrake</span>
@@ -262,6 +313,8 @@
           <h2>Around the city</h2>
           <ul id="discoveries"></ul>
           <p id="secret-hint"></p>
+          <h2>Driving record</h2>
+          <ul id="record"></ul>
           <h2>Controls</h2>
           <dl>
             <dt>Drive and steer</dt><dd><kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> or arrows</dd>

@@ -369,7 +369,7 @@ export class Vehicle {
   }
 
   /** One fixed physics step. Applies all forces; the caller steps the world. */
-  update(input: InputState, dt: number, surfaceGrip = 1): void {
+  update(input: InputState, dt: number, surfaceGrip = 1, engineScale = 1): void {
     const t = this.tuning;
     const shape = this.spec.shape;
     const radius = shape.wheelRadius;
@@ -412,7 +412,7 @@ export class Vehicle {
     if (input.analog || Math.abs(drive.throttle) < Math.abs(this.pedal)) this.pedal = drive.throttle;
     else this.pedal += clamp(drive.throttle - this.pedal, -dt / PEDAL_SECONDS, dt / PEDAL_SECONDS);
     drive.throttle = this.pedal;
-    const { driveForce: engineForce, rpm, gear } = this.updateDrivetrain(drive.throttle, forwardSpeed, dt);
+    const { driveForce: engineForce, rpm, gear } = this.updateDrivetrain(drive.throttle, forwardSpeed, dt, engineScale);
     let driveForce = engineForce;
     if (drive.throttle < 0) {
       // Reverse is too weak for the park hill, so it carries the car's weight up a
@@ -736,6 +736,7 @@ export class Vehicle {
     throttle: number,
     forwardSpeed: number,
     dt: number,
+    engineScale = 1,
   ): { driveForce: number; rpm: number; gear: number } {
     const t = this.tuning;
     const { wheelRadius: radius, gears, reverseRatio, finalDrive } = this.spec.shape;
@@ -775,7 +776,7 @@ export class Vehicle {
     // A rev limiter and a brief torque cut on shifts both read as "mechanical".
     const limiter = rawRpm > REDLINE_RPM ? 0 : 1;
     const shifting = this.shiftTimer > SHIFT_COOLDOWN * 0.55 ? 0.15 : 1;
-    const torque = t.peakTorque * torqueFactor(rpm) * Math.abs(throttle) * limiter * shifting;
+    const torque = t.peakTorque * engineScale * torqueFactor(rpm) * Math.abs(throttle) * limiter * shifting;
     // Engine braking: off-throttle, the drivetrain drags against motion in
     // proportion to engine speed, so the car settles after lifting off
     // instead of coasting to the horizon.

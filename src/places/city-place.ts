@@ -9,6 +9,7 @@ import { Rivals } from "../rivals";
 import { HiddenCars, type Garage, clearOfHidingSpots } from "../hidden-cars";
 import { Surprises, clearOfSurpriseSpots } from "../surprises";
 import { WorldEvents } from "../events";
+import { RepairShops } from "../repair-shops";
 import { LAND_EAST, LAND_NORTH } from "../city/roads";
 import { CityMap, drawCityBase } from "../map";
 import { Place } from "./place";
@@ -54,6 +55,7 @@ export class CityPlace extends Place {
   hiddenCars!: HiddenCars;
   surprises!: Surprises;
   events!: WorldEvents;
+  repairShops!: RepairShops;
 
   *build(rapier: typeof RAPIER, garage: Garage): Generator<void> {
     const { scene, world } = this;
@@ -87,6 +89,7 @@ export class CityPlace extends Place {
     this.surprises = new Surprises(scene, rapier, world, heightAt);
     yield;
     this.events = new WorldEvents(scene, rapier, world);
+    this.repairShops = new RepairShops(scene, rapier, world, heightAt);
 
     // Build all three city-side approaches and their tunnel/gallery colliders + portals.
     for (const approach of this.approaches) {

@@ -24,6 +24,7 @@ import { CLIMB } from "./city/hill";
 import { COAST, ROADS } from "./city/roads";
 import type { FoundTunnel } from "./city/hidden-tunnels";
 import { RACES, type RacePoint, type Races } from "./races";
+import type { MapRepairMarker } from "./repair-shops";
 import type { MapRivalMarker } from "./rivals";
 import type { MapJumpMarker, MapTrapMarker } from "./surprises";
 
@@ -60,6 +61,7 @@ const COLORS = {
   race: "#ffb020",
   gate: "#28d7c4",
   trap: "#60b8ff",
+  repair: "#28c77f",
 };
 
 export class CityMap {
@@ -92,6 +94,8 @@ export class CityMap {
     dashTarget: RacePoint | null = null,
     tunnels: readonly FoundTunnel[] = [],
     rivals: readonly MapRivalMarker[] = [],
+    repairShops: readonly MapRepairMarker[] = [],
+    damaged = false,
   ): void {
     const ctx = this.mini;
     const size = this.miniSize;
@@ -150,6 +154,19 @@ export class CityMap {
       for (const rival of rivals) mark(rival, rival.hex, true);
     }
 
+    for (const shop of repairShops) {
+      const dx = (shop.x - x) * scale;
+      const dz = (shop.z - z) * scale;
+      let mx = half + dx * cos - dz * sin;
+      let my = half * 1.24 + dx * sin + dz * cos;
+      const inset = 11;
+      const off = mx < inset || my < inset || mx > size - inset || my > size - inset;
+      if (off && !damaged) continue;
+      mx = Math.min(size - inset, Math.max(inset, mx));
+      my = Math.min(size - inset, Math.max(inset, my));
+      repairBadge(ctx, mx, my, off ? 5 : 6.5);
+    }
+
     if (this.placeKind === "desert") {
       for (const point of desertMarkers) mark(point, "#ffe1ad", false);
       mark(tunnel[tunnel.length - 1], COLORS.gate, false);
@@ -173,6 +190,7 @@ export class CityMap {
     dashTarget: RacePoint | null = null,
     tunnels: readonly FoundTunnel[] = [],
     rivals: readonly MapRivalMarker[] = [],
+    repairShops: readonly MapRepairMarker[] = [],
   ): void {
     const ctx = this.full;
     const size = this.fullSize;
@@ -322,6 +340,16 @@ export class CityMap {
       const [mx, my] = to(mid);
       label(ctx, tunnel.name, mx, my - 10, "#9df2e6");
     }
+    for (const shop of repairShops) {
+      const [mx, my] = to(shop);
+      repairBadge(ctx, mx, my, 7);
+      const side = mx > size - 90 ? "right" : mx < 90 ? "left" : "center";
+      ctx.textAlign = side;
+      const lx = side === "right" ? mx - 12 : side === "left" ? mx + 12 : mx;
+      const ly = side === "center" ? my - 14 : my;
+      label(ctx, "Repair", lx, ly, "#8ef0bf");
+    }
+    ctx.textAlign = "center";
     if (races?.phase === "roam") {
       for (const race of RACES) {
         const [mx, my] = to(race.start);
@@ -477,6 +505,21 @@ function dot(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, col
   ctx.lineWidth = 2;
   ctx.strokeStyle = "rgba(16, 20, 24, 0.85)";
   ctx.stroke();
+}
+
+function repairBadge(ctx: CanvasRenderingContext2D, x: number, y: number, r: number): void {
+  ctx.beginPath();
+  ctx.roundRect(x - r, y - r, r * 2, r * 2, 3);
+  ctx.fillStyle = COLORS.repair;
+  ctx.fill();
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = "rgba(16, 20, 24, 0.88)";
+  ctx.stroke();
+  const arm = r * 0.56;
+  const thick = Math.max(1.8, r * 0.3);
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(x - arm, y - thick / 2, arm * 2, thick);
+  ctx.fillRect(x - thick / 2, y - arm, thick, arm * 2);
 }
 
 function diamond(ctx: CanvasRenderingContext2D, x: number, y: number, r: number): void {

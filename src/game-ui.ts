@@ -3,6 +3,7 @@ import type { CarSpec } from "./cars";
 import type { District } from "./city/layout";
 import type { HiddenCars } from "./hidden-cars";
 import { formatTime, medalFor, type RaceDef, type Races } from "./races";
+import type { MoneyEvent } from "./wallet";
 import { ordinal, type RaceStanding } from "./rivals";
 import type { DiscoverySummary } from "./surprises";
 
@@ -36,6 +37,10 @@ export class GameUi {
   private readonly toastEl = $("toast");
   private readonly mapPanel = $("map-panel");
   private readonly intro = $("intro");
+  private readonly condFill = $("cond-fill");
+  private readonly condValue = $("cond-value");
+  private readonly cashValue = $("cash-value");
+  private readonly moneyFeed = $("money-feed");
   private promptId = "";
   private toastTimer = 0;
   private countTimer = 0;
@@ -170,6 +175,56 @@ export class GameUi {
     text($("toast-detail"), detail);
     this.toastEl.classList.add("show");
     this.toastTimer = window.setTimeout(() => this.toastEl.classList.remove("show"), 2600);
+  }
+
+  /** Top-right condition bar & live cash balance pill. */
+  status(condition: number, cash: number): void {
+    const c = Math.max(0, Math.min(100, Math.round(condition)));
+    this.condFill.style.width = `${c}%`;
+    this.condFill.style.backgroundColor = c > 55 ? "var(--ok)" : c > 30 ? "var(--warn)" : "var(--bad)";
+    text(this.condValue, `${c}%`);
+    text(this.cashValue, `$${Math.max(0, Math.round(cash))}`);
+    this.cashValue.classList.toggle("low", cash < 100);
+  }
+
+  /** Compact transient cash / fine chip below the top-right status pill. */
+  money(event: MoneyEvent): void {
+    const chip = document.createElement("div");
+    chip.className = event.kind === "earn" ? "money-chip earn" : "money-chip";
+    const amt = document.createElement("b");
+    amt.textContent = event.delta >= 0 ? `+$${event.delta}` : `-$${Math.abs(event.delta)}`;
+    chip.append(amt, event.label);
+    this.moneyFeed.prepend(chip);
+    while (this.moneyFeed.children.length > 3) this.moneyFeed.lastElementChild?.remove();
+    window.setTimeout(() => chip.remove(), 2900);
+  }
+
+  clearFeed(): void {
+    this.moneyFeed.replaceChildren();
+  }
+
+  /** Driving record section on the M map panel. */
+  record(
+    condition: number,
+    cash: number,
+    sessionEarned: number,
+    sessionFines: number,
+    lifetimeFines: number,
+    repairs: number,
+  ): void {
+    const items: HTMLLIElement[] = [];
+    const add = (label: string, value: string) => {
+      const row = document.createElement("li");
+      const b = document.createElement("b");
+      b.textContent = label;
+      row.append(b, value);
+      items.push(row);
+    };
+    add("Cash", `$${Math.round(cash)}${sessionEarned > 0 ? ` · +$${sessionEarned} earned` : ""}`);
+    add("Car condition", `${Math.max(0, Math.min(100, Math.round(condition)))}%${condition < 100 ? " · visit green Repair bay" : ""}`);
+    add("Fines", `${sessionFines > 0 ? `$${sessionFines} now` : "Clean drive"} · $${lifetimeFines} total`);
+    add("Repairs", String(repairs));
+    $("record").replaceChildren(...items);
   }
 
   /** The car list beside the map: what you have, and which districts to search. */

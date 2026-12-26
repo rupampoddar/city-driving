@@ -95,7 +95,7 @@ export class Pedestrians {
     scene.add(this.mesh);
   }
 
-  /** `horn` sends anyone in front of you running early. */
+  /** `horn` sends anyone in front of you running early. Returns reckless close dodges from the player. */
   update(
     dt: number,
     player: THREE.Vector3,
@@ -103,7 +103,7 @@ export class Pedestrians {
     horn: boolean,
     extra: PedestrianHazard | null = null,
     rivals: readonly PedestrianHazard[] = [],
-  ): void {
+  ): number {
     this.clock += dt;
     this.lookAround(player);
     const speed = Math.hypot(velocity.x, velocity.z);
@@ -114,6 +114,7 @@ export class Pedestrians {
     const exSpeed = extra ? Math.hypot(extra.velocity.x, extra.velocity.z) : 0;
     const evx = exSpeed > 0.1 ? extra!.velocity.x / exSpeed : 0;
     const evz = exSpeed > 0.1 ? extra!.velocity.z / exSpeed : 0;
+    let playerDodges = 0;
 
     const checkDodge = (
       w: Walker,
@@ -125,18 +126,21 @@ export class Pedestrians {
       hw: number,
       hl: number,
       early: boolean,
+      countReckless = false,
     ): void => {
       if (w.dive >= 0 || spd <= 3.5) return;
       const dx = w.x - cx;
       const dz = w.z - cz;
       const ahead = dx * dirX + dz * dirZ;
       const side = dx * -dirZ + dz * dirX;
-      const reach = spd * (early ? 1.4 : 0.75) + 0.9 + hl;
+      const closeReach = spd * 0.75 + 0.9 + hl;
+      const reach = early ? spd * 1.4 + 0.9 + hl : closeReach;
       if (ahead > 1.1 - hl && ahead < reach && Math.abs(side) < 1.4 + hw) {
         const away = side >= 0 ? 1 : -1;
         w.dive = 0;
         w.diveX = -dirZ * away;
         w.diveZ = dirX * away;
+        if (countReckless && spd > 9.5 && ahead < closeReach + 1.2) playerDodges++;
       }
     };
 
@@ -153,7 +157,7 @@ export class Pedestrians {
       w.x = _position.x + w.offsetX;
       w.z = _position.z + w.offsetZ;
 
-      checkDodge(w, player.x, player.z, vx, vz, speed, halfWidth, halfLength, horn);
+      checkDodge(w, player.x, player.z, vx, vz, speed, halfWidth, halfLength, horn, true);
       if (extra) {
         checkDodge(
           w,
@@ -193,6 +197,7 @@ export class Pedestrians {
       this.mesh.setMatrixAt(i, _matrix.compose(_position.set(w.x, y, w.z), _quaternion, _one));
     });
     this.mesh.instanceMatrix.needsUpdate = true;
+    return playerDodges;
   }
 
   /** Writes the walking-line position to `_position`; returns the facing yaw. */
