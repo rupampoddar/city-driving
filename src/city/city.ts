@@ -31,6 +31,8 @@ import {
   receiveBakedShadow,
   type ShadowCaster,
 } from "./geometry";
+import { BUILDINGS, CLEARINGS, TREES } from "./plan";
+import { cleared } from "./edits";
 import { Hill, distanceToClimb } from "./hill";
 import { Drawbridge } from "./drawbridge";
 import { buildLoop } from "./loop";
@@ -87,7 +89,7 @@ interface Building {
   h: number;
   color: number;
   style: number;
-  /** Its plot belongs to a giant tower, so it is neither drawn nor casts a shadow. */
+  /** This part is still generated to preserve the surrounding buildings. */
   replaced?: boolean;
 }
 
@@ -110,7 +112,7 @@ export class City {
   private readonly casters: ShadowCaster[] = [];
   private readonly groves: THREE.InstancedMesh[] = [];
   private readonly wear: THREE.Mesh[];
-  private readonly trees: { x: number; z: number; scale: number; inPark: boolean }[] = [];
+  private readonly trees: { x: number; z: number; scale: number; inPark: boolean; planted?: boolean }[] = [];
   private readonly paving = new Batch();
   private readonly solid = new Batch();
   private readonly paint = new Batch();
@@ -159,27 +161,39 @@ export class City {
         height: b.h,
       });
     }
-    for (const t of this.trees) {
-      if (t.inPark) continue;
-      const r = 2.1 * t.scale;
-      this.casters.push({ x0: t.x - r, x1: t.x + r, z0: t.z - r, z1: t.z + r, y0: 3 * t.scale, height: 2.5 * t.scale, round: true });
-    }
+    for (const t of this.trees)
+      if (!t.inPark && !cleared(CLEARINGS, t.x, t.z)) this.addTreeShadow(t);
     this.casters.push(...towerShadows());
-    const shade = bakeShadows(this.casters, 2048);
 
     this.country = new Country(rapier, world, this.land);
+    this.hill = new Hill(scene, rapier, world);
     this.propSpawns.push(...this.country.propSpawns);
+    for (const b of BUILDINGS) {
+      this.casters.push(this.country.addPlacedBuilding(b, (x, z) => this.heightAt(x, z)));
+    }
+    const planted: typeof this.trees = [];
+    for (const t of TREES) {
+      if (clearOfRoads(t.x, t.z, 3) < 2 || distanceToClimb(t.x, t.z) < 7 ||
+          EDGES.some(({ a, b, axis, width }) => {
+            const across = axis === "x" ? Math.abs(t.z - a.z) : Math.abs(t.x - a.x);
+            const along = axis === "x" ? t.x : t.z;
+            return across < width / 2 + 2 && along >= (axis === "x" ? a.x : a.z) && along <= (axis === "x" ? b.x : b.z);
+          }) || this.isWater(t.x, this.heightAt(t.x, t.z), t.z)) continue;
+      planted.push({ ...t, inPark: false, planted: true });
+      this.addTreeShadow(t);
+    }
+    const shade = bakeShadows(this.casters, 2048);
+    this.hill.shade(shade);
     for (const t of this.country.trees) {
       this.addTree(t.x, t.z, t.scale);
-      const r = 2.1 * t.scale;
-      this.casters.push({ x0: t.x - r, x1: t.x + r, z0: t.z - r, z1: t.z + r, y0: 3 * t.scale, height: 2.5 * t.scale, round: true });
+      if (!cleared(CLEARINGS, t.x, t.z)) this.addTreeShadow(t);
     }
+    this.trees.push(...planted);
     const landShade = bakeShadows([...this.casters, ...this.country.casters], 2048, SHADE_HALF);
     this.land.build(scene, rapier, world, landShade, SHADE_HALF);
 
     this.wear = buildWear(scene, this.land, (material) => receiveBakedShadow(material, landShade, SHADE_HALF));
 
-    this.hill = new Hill(scene, rapier, world, shade);
     this.finishBatches(shade);
     this.finishBuildings((material) => receiveBakedShadow(material, landShade, SHADE_HALF));
     this.finishTrees();
@@ -503,12 +517,13 @@ export class City {
     const removed = crossed && ROADS.some((road) => road.inCity && road.x.some((px, i) =>
       Math.hypot(Math.max(0, Math.abs(px - x) - w / 2), Math.max(0, Math.abs(road.z[i] - z) - d / 2)) < road.half + 3,
     ));
-    if (!removed) this.footprints.push(rect);
+    const hidden = cleared(CLEARINGS, x, z);
+    const tower = towerAt(x, z);
+    if (!removed && (!hidden || tower)) this.footprints.push(rect);
     // A giant takes the plot over, but the building it replaces is still worked out
     // below: skipping it would shift the random numbers for the rest of the city.
-    const tower = towerAt(x, z);
-    const replaced = removed || tower !== undefined;
-    if (!removed) this.slab({ x0: x - w / 2, x1: x + w / 2, z0: z - d / 2, z1: z + d / 2 }, 0, tower ? towerHeight(tower) : h);
+    const replaced = removed || hidden || tower !== undefined;
+    if (!removed && (!hidden || tower)) this.slab({ x0: x - w / 2, x1: x + w / 2, z0: z - d / 2, z1: z + d / 2 }, 0, tower ? towerHeight(tower) : h);
 
     if (h > 48) {
       // Podium, tower, crown.
@@ -559,9 +574,11 @@ export class City {
         const x = y.x0 + 80 + (col % 7) * 17;
         const z = y.z0 + 34 + row * 27;
         const stack = 1 + Math.floor(this.random() * 3);
+        const replaced = cleared(CLEARINGS, x, z);
         for (let level = 0; level < stack; level++) {
-          this.buildings.push({ x, z, y: level * 2.6, w: 2.5, d: length, h: 2.58, color: this.pick(palette), style: STYLE.corrugated });
+          this.buildings.push({ x, z, y: level * 2.6, w: 2.5, d: length, h: 2.58, color: this.pick(palette), style: STYLE.corrugated, replaced });
         }
+        if (replaced) continue;
         this.slab({ x0: x - 1.25, x1: x + 1.25, z0: z - length / 2, z1: z + length / 2 }, 0, stack * 2.6);
         this.footprints.push({ x0: x - 1.25, x1: x + 1.25, z0: z - length / 2, z1: z + length / 2 });
       }
@@ -830,6 +847,11 @@ export class City {
     );
   }
 
+  private addTreeShadow({ x, z, scale }: { x: number; z: number; scale: number }): void {
+    const r = 2.1 * scale;
+    this.casters.push({ x0: x - r, x1: x + r, z0: z - r, z1: z + r, y0: 3 * scale, height: 2.5 * scale, round: true });
+  }
+
   private finishTrees(): void {
     const canopy = makeTree();
     const material = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
@@ -848,18 +870,24 @@ export class City {
     const color = new THREE.Color();
     for (const trees of areas.values()) {
       const mesh = new THREE.InstancedMesh(canopy, material, trees.length);
-      trees.forEach((t, i) => {
+      let count = 0;
+      for (const t of trees) {
+        quaternion.setFromAxisAngle(up, (t.planted ? (t.x + t.z) * 0.13 : this.random()) * Math.PI * 2);
+        if (t.planted) color.setHSL(0.25, 0.47, 0.47);
+        else color.setHSL(0.21 + this.random() * 0.09, 0.4 + this.random() * 0.14, 0.42 + this.random() * 0.1);
+        if (!t.planted && cleared(CLEARINGS, t.x, t.z)) continue;
         const y = this.heightAt(t.x, t.z);
-        quaternion.setFromAxisAngle(up, this.random() * Math.PI * 2);
         matrix.compose(position.set(t.x, y, t.z), quaternion, scale.setScalar(t.scale));
-        mesh.setMatrixAt(i, matrix);
-        mesh.setColorAt(i, color.setHSL(0.21 + this.random() * 0.09, 0.4 + this.random() * 0.14, 0.42 + this.random() * 0.1));
+        mesh.setMatrixAt(count, matrix);
+        mesh.setColorAt(count++, color);
         if ((Math.abs(t.x) < CITY_HALF && Math.abs(t.z) < CITY_HALF) || this.land.contains(t.x, t.z)) {
           this.world.createCollider(
             this.rapier.ColliderDesc.cylinder(1.6, 0.24 * t.scale).setTranslation(t.x, y + 1.6, t.z),
           );
         }
-      });
+      }
+      if (!count) continue;
+      mesh.count = count;
       mesh.computeBoundingSphere();
       this.groves.push(mesh);
       this.scene.add(mesh);

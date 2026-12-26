@@ -30,7 +30,7 @@ import { Props } from "./city/props";
 import { Traffic, type PlayerProbe } from "./city/traffic";
 import { Pedestrians } from "./city/pedestrians";
 import { districtAt } from "./city/layout";
-import { areaAt, nearestAnyRoad } from "./city/roads";
+import { areaAt, nearestAnyRoad, nearestRoadIncludingClimb } from "./city/roads";
 
 /**
  * City Driving.
@@ -132,7 +132,7 @@ async function boot(): Promise<void> {
   const input = new Input();
   const audio = new CarAudio();
   const ui = new GameUi();
-  const map = new CityMap(ui.mini, ui.full, city.footprints, city.lawns, city.country.outlines);
+  const map = new CityMap(ui.mini, ui.full, city.footprints, city.lawns, city.country.outlines, city.country.placedOutlines);
 
   // The camera only cares about solid scenery, not traffic or loose props.
   const sight = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 1 });
@@ -405,7 +405,7 @@ async function boot(): Promise<void> {
     if (drive) {
       const [x, z] = drive.split(",").map(Number);
       if (Number.isFinite(x) && Number.isFinite(z)) {
-        const road = nearestAnyRoad(x, z);
+        const road = nearestRoadIncludingClimb(x, z);
         putCar(road.x, road.z, Math.atan2(road.dx, -road.dz));
       }
     }

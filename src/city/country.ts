@@ -1,4 +1,5 @@
-import { CIRCLE, LIGHTHOUSE, TOWER_PLAZA, TUNNEL } from "./plan";
+import { CIRCLE, CLEARINGS, LIGHTHOUSE, TOWER_PLAZA, TUNNEL } from "./plan";
+import { buildingCorners, cleared, type BuildingLook, type PlacedBuilding } from "./edits";
 import { NORTH_TOWERS, towerHeight } from "./towers";
 import * as THREE from "three";
 import type RAPIER from "@dimforge/rapier3d-compat";
@@ -43,6 +44,13 @@ const TILE = 320;
 const WALLS = [0xe0b27a, 0xe8d3a6, 0xd9e0dc, 0x9fb4bd, 0xe3c3b0, 0xc9b79c, 0xb9c4a3, 0xefe9dc, 0xc98f6b];
 const ROOFS = [0xc96a4c, 0xbd5c42, 0x94786a, 0x6f7a80, 0x8a5a48];
 
+const LOOKS: Record<BuildingLook, { color: number; roof: number; style: number }> = {
+  house: { color: 0xe8d3a6, roof: 0xc96a4c, style: STYLE.punched },
+  brick: { color: 0xa65b45, roof: 0x94786a, style: STYLE.plain },
+  glass: { color: 0x5b7f9d, roof: 0x6f7a80, style: STYLE.curtain },
+  metal: { color: 0x969592, roof: 0x6f7a80, style: STYLE.corrugated },
+};
+
 interface House {
   x: number;
   z: number;
@@ -54,6 +62,9 @@ interface House {
   color: number;
   roof: number;
   style: number;
+  hidden: boolean;
+  shadowHeight: number;
+  placed?: boolean;
 }
 
 export interface CountryTree {
@@ -77,6 +88,7 @@ export class Country {
   readonly propSpawns: PropSpawn[] = [];
   /** Outlines of the houses, for the map. */
   readonly outlines: (readonly [number, number])[][] = [];
+  readonly placedOutlines: (readonly [number, number])[][] = [];
   private readonly houses: House[] = [];
   private readonly random = makeRandom(9127);
   private readonly surface = new Map<string, Batch>();
@@ -102,6 +114,10 @@ export class Country {
     this.placeLamps();
     this.buildLighthouse();
     this.furnishBeaches();
+    // Houses and woods must see the full original set during generation.
+    for (const house of this.houses) {
+      if (!house.hidden) this.installHouse(house);
+    }
   }
 
   // --- Roads ----------------------------------------------------------------
@@ -338,8 +354,10 @@ export class Country {
           const yaw = Math.atan2(-spot.dz, spot.dx) + (side > 0 ? Math.PI : 0);
           const h = works ? 9 + r() * 6 : urban ? 14 + r() * 38 : shop ? 5 + r() * 4 : 3.8 + (r() < 0.55 ? 3 : 0);
           const style = works ? STYLE.corrugated : urban || shop ? STYLE.curtain : STYLE.punched;
-          this.addHouse(p.x, p.z, w, d, h, yaw, works ? 0x878c91 : undefined, undefined, style);
+          const house = this.addHouse(p.x, p.z, w, d, h, yaw, works ? 0x878c91 : undefined, undefined, style);
           if (shop) {
+            const color = this.pickAwning();
+            if (house.hidden) continue;
             const base = this.land.heightAt(p.x, p.z);
             const awning = tile(this.surface, p.x, p.z);
             const point = (u: number, v: number) => [
@@ -351,7 +369,6 @@ export class Country {
             const b = point(w / 2, d / 2 + 2);
             const c = point(w / 2, d / 2);
             const e = point(-w / 2, d / 2);
-            const color = this.pickAwning();
             awning.quad(a, b, c, e, [0, 1, 0], color);
             awning.quad(e, c, b, a, [0, -1, 0], color);
           }
@@ -369,23 +386,45 @@ export class Country {
     color = WALLS[Math.floor(this.random() * WALLS.length)],
     roof = ROOFS[Math.floor(this.random() * ROOFS.length)],
     style: number = STYLE.punched,
-  ): void {
-    const cos = Math.cos(yaw);
-    const sin = Math.sin(yaw);
-    const corner = (u: number, v: number): [number, number] => [x + u * cos + v * sin, z - u * sin + v * cos];
-    const corners = [corner(-w / 2, -d / 2), corner(w / 2, -d / 2), corner(w / 2, d / 2), corner(-w / 2, d / 2)];
-    const heights = corners.map(([cx, cz]) => this.land.heightAt(cx, cz));
+  ): House {
+    return this.storeHouse(x, z, w, d, h, yaw, color, roof, style, (x, z) => this.land.heightAt(x, z), false);
+  }
+
+  addPlacedBuilding(b: PlacedBuilding, ground: (x: number, z: number) => number): ShadowCaster {
+    const { color, roof, style } = LOOKS[b.look];
+    const house = this.storeHouse(b.x, b.z, b.w, b.d, b.h, b.turn * Math.PI / 180, color, roof, style, ground, true);
+    return this.installHouse(house);
+  }
+
+  private storeHouse(
+    x: number, z: number, w: number, d: number, h: number, yaw: number,
+    color: number, roof: number, style: number, ground: (x: number, z: number) => number,
+    placed: boolean,
+  ): House {
+    const heights = buildingCorners(x, z, w, d, yaw).map(([x, z]) => ground(x, z));
     const low = Math.min(...heights) - 0.3;
     const top = Math.max(...heights) + h;
-    this.houses.push({ x, z, y: low, w, d, h: top - low, yaw, color, roof, style });
-    this.outlines.push(corners);
-    this.casters.push({ x0: 0, z0: 0, x1: 0, z1: 0, height: h + 2, corners });
+    const house = {
+      x, z, y: low, w, d, h: top - low, yaw, color, roof, style, placed,
+      shadowHeight: (placed ? top - low : h) + 2,
+      hidden: !placed && cleared(CLEARINGS, x, z),
+    };
+    this.houses.push(house);
+    return house;
+  }
+
+  private installHouse({ x, z, y, w, d, h, yaw, placed, shadowHeight }: House): ShadowCaster {
+    const corners = buildingCorners(x, z, w, d, yaw);
+    (placed ? this.placedOutlines : this.outlines).push(corners);
+    const caster = { x0: 0, z0: 0, x1: 0, z1: 0, height: shadowHeight, corners };
+    if (!placed) this.casters.push(caster);
     this.world.createCollider(
-      this.rapier.ColliderDesc.cuboid(w / 2, (top - low) / 2, d / 2)
-        .setTranslation(x, (top + low) / 2, z)
+      this.rapier.ColliderDesc.cuboid(w / 2, h / 2, d / 2)
+        .setTranslation(x, y + h / 2, z)
         .setRotation({ x: 0, y: Math.sin(yaw / 2), z: 0, w: Math.cos(yaw / 2) })
         .setFriction(1),
     );
+    return caster;
   }
 
   // --- Woods and furniture ----------------------------------------------------
@@ -535,17 +574,20 @@ export class Country {
     // Roofs are a small subset of the boxes, so one shared batch is enough.
     const roofs = new THREE.InstancedMesh(roof, tiles, this.houses.length);
     let n = 0;
-    for (const houses of neighbourhoods.values()) {
+    for (const group of neighbourhoods.values()) {
+      // Consume each generated facade's seed before filtering the visible houses.
+      const visible = group.map((h) => ({ h, seed: h.placed ? 0.4 : this.random() })).filter(({ h }) => !h.hidden);
+      if (!visible.length) continue;
       const walls = box.clone();
-      const look = new Float32Array(houses.length * 3);
-      houses.forEach((h, i) => look.set([h.style, this.random(), h.style === STYLE.curtain ? 0 : 1], i * 3));
+      const look = new Float32Array(visible.length * 3);
+      visible.forEach(({ h, seed }, i) => look.set([h.style, seed, h.style === STYLE.curtain ? 0 : 1], i * 3));
       walls.setAttribute("aFacade", new THREE.InstancedBufferAttribute(look, 3));
-      const bodies = new THREE.InstancedMesh(walls, facade, houses.length);
+      const bodies = new THREE.InstancedMesh(walls, facade, visible.length);
       const matrix = new THREE.Matrix4();
       const turn = new THREE.Quaternion();
       const up = new THREE.Vector3(0, 1, 0);
       const color = new THREE.Color();
-      houses.forEach((h, i) => {
+      visible.forEach(({ h }, i) => {
         turn.setFromAxisAngle(up, h.yaw);
         bodies.setMatrixAt(i, matrix.compose(new THREE.Vector3(h.x, h.y, h.z), turn, new THREE.Vector3(h.w, h.h, h.d)));
         bodies.setColorAt(i, color.setHex(h.color));

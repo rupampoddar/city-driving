@@ -52,8 +52,9 @@ export class CityMap {
     footprints: Rect[],
     lawns: Rect[],
     houses: readonly Outline[],
+    placed: readonly Outline[],
   ) {
-    this.base = drawBase(footprints, lawns, houses);
+    this.base = drawBase(footprints, lawns, houses, placed);
     this.miniSize = mini.clientWidth || 196;
     this.fullSize = 740;
     this.mini = fit(mini, this.miniSize);
@@ -190,7 +191,7 @@ export class CityMap {
   }
 }
 
-function drawBase(footprints: Rect[], lawns: Rect[], houses: readonly Outline[]): HTMLCanvasElement {
+function drawBase(footprints: Rect[], lawns: Rect[], houses: readonly Outline[], placed: readonly Outline[]): HTMLCanvasElement {
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = Math.round(BASE.size * BASE_SCALE);
   const ctx = canvas.getContext("2d")!;
@@ -252,6 +253,11 @@ function drawBase(footprints: Rect[], lawns: Rect[], houses: readonly Outline[])
   ctx.beginPath();
   CLIMB.forEach((p, i) => (i ? ctx.lineTo(p.x, p.z) : ctx.moveTo(p.x, p.z)));
   ctx.stroke();
+  ctx.fillStyle = COLORS.building;
+  for (const house of placed) {
+    trace(house);
+    ctx.fill();
+  }
   return canvas;
 }
 

@@ -109,8 +109,23 @@ h3 {
   text-transform: uppercase;
   margin: 4px 0 14px;
 }
-nav h3:nth-of-type(2) {
-  margin-top: 34px;
+nav h3:not(:first-child) {
+  margin-top: 16px;
+}
+nav button {
+  margin-bottom: 2px;
+  padding-block: 5px;
+}
+aside .delete {
+  color: #ffaba8;
+}
+aside .selected {
+  border-color: #60e6d4;
+}
+.track-points {
+  max-height: 185px;
+  overflow: auto;
+  margin-bottom: 8px;
 }
 nav p:before {
   content: "";
@@ -176,9 +191,6 @@ aside input,
 aside select {
   color: white;
   margin-top: 5px;
-}
-aside button:last-child {
-  color: #ffaba8;
 }
 footer {
   border-top: 1px solid #304050;
