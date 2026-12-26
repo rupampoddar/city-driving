@@ -319,7 +319,7 @@ export function buildSky(scene: THREE.Scene, horizon: THREE.Color, zenith: THREE
   sky.frustumCulled = false;
   scene.add(sky);
 
-  // Hazy hills past the city wall, so streets end in a view rather than a void.
+  // The horizon is a backdrop, even when a road extends past the rings.
   const positions: number[] = [];
   const colors: number[] = [];
   const low = horizon.clone().lerp(new THREE.Color(0x8fa9b5), 0.25);
@@ -352,8 +352,9 @@ export function buildSky(scene: THREE.Scene, horizon: THREE.Color, zenith: THREE
   geometry.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
   const hills = new THREE.Mesh(
     geometry,
-    new THREE.MeshBasicMaterial({ vertexColors: true, fog: false, side: THREE.DoubleSide }),
+    new THREE.MeshBasicMaterial({ vertexColors: true, fog: false, side: THREE.DoubleSide, depthWrite: false }),
   );
+  hills.renderOrder = sky.renderOrder + 1;
   scene.add(hills);
   return sky;
 }

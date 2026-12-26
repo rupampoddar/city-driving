@@ -100,6 +100,9 @@ export function buildApron(place: Place, land: Land, apron: Route): void {
 
 type XYZ = [number, number, number];
 const across = (route: Route, i: number): readonly [number, number] => {
+  const { x } = route[i];
+  // Both strips share the same cross-section at each east-west tunnel mouth.
+  if ((i === 0 || i === route.length - 1) && (x === MOUTH_CITY || x === MOUTH_DESERT)) return [0, 1];
   const a = route[Math.max(0, i - 1)], b = route[Math.min(route.length - 1, i + 1)];
   const dx = b.x - a.x, dz = b.z - a.z;
   const length = Math.hypot(dx, dz);
