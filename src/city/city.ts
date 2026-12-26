@@ -41,6 +41,13 @@ import { Country, type BoundaryGates, type RoadTurnoff } from "./country";
 import { ROADS, clearOfRoads, deckAt, outsideCity } from "./roads";
 import { buildWear, showWearNear } from "./wear";
 import { buildTowers, towerAt, towerHeight, towerShadows } from "./towers";
+import {
+  clearOfHiddenTunnels,
+  hiddenTunnelCityHoles,
+  hiddenTunnelHillHoles,
+  hiddenTunnelLandHoles,
+  HiddenTunnels,
+} from "./hidden-tunnels";
 import type { PropKind, PropSpawn } from "./props";
 
 /**
@@ -58,7 +65,7 @@ const SEA_HALF = 3300;
 /** Half the width of the land's own shadow picture. */
 const SHADE_HALF = 1580;
 /** Tree clumps farther off than this aren't drawn. */
-const TREE_RANGE = 310;
+const TREE_RANGE = 245;
 const PAINT = 0xe4e2da;
 const PAINT_YELLOW = 0xe0ac3a;
 
@@ -100,6 +107,7 @@ export class City {
   drawbridge!: Drawbridge;
   land!: Land;
   country!: Country;
+  hiddenTunnels!: HiddenTunnels;
   readonly propSpawns: PropSpawn[] = [];
   /** Ground-floor footprints, for the map. */
   readonly footprints: Rect[] = [];
@@ -116,6 +124,7 @@ export class City {
   private readonly paving = new Batch();
   private readonly solid = new Batch();
   private readonly paint = new Batch();
+  private readonly ramps = new Batch();
   private water!: THREE.Mesh;
 
   constructor(
@@ -139,6 +148,7 @@ export class City {
 
     this.land = new Land();
     yield* this.land.prepare();
+    this.land.setPortalHoles(hiddenTunnelLandHoles());
     if (cuts.length) yield* this.land.cutGround(cuts);
     this.buildGround();
     yield;
@@ -185,7 +195,9 @@ export class City {
     this.country = new Country(rapier, world, this.land);
     yield* this.country.build(gates, turnoffs);
     this.hill = new Hill();
-    yield* this.hill.build(scene, rapier, world);
+    yield* this.hill.build(scene, rapier, world, hiddenTunnelHillHoles());
+    this.hiddenTunnels = new HiddenTunnels(scene, rapier, world);
+    this.buildOuterRamps();
     this.propSpawns.push(...this.country.propSpawns);
     for (const b of BUILDINGS) {
       const caster = this.country.addPlacedBuilding(b, (x, z) => this.heightAt(x, z));
@@ -283,11 +295,14 @@ export class City {
 
   private buildGround(): void {
     const c = CITY_HALF;
+    const holes = hiddenTunnelCityHoles();
     const north: Rect = { x0: -c, x1: c, z0: -c, z1: RIVER.z0 };
     const south: Rect = { x0: -c, x1: c, z0: RIVER.z1, z1: c };
-    for (const rect of [north, south]) {
-      this.slab(rect, -4, 0);
-      this.paving.flat(rect.x0, rect.z0, rect.x1, rect.z1, 0, ASPHALT);
+    for (const base of [north, south]) {
+      for (const rect of subtractHoles(base, holes)) {
+        this.slab(rect, -4, 0);
+        this.paving.flat(rect.x0, rect.z0, rect.x1, rect.z1, 0, ASPHALT);
+      }
     }
     // Quay ends, where the river runs out to sea in the west and on inland in the east.
     const stone = 0x9d968a;
@@ -298,8 +313,11 @@ export class City {
   }
 
   private raise(rect: Rect, color: number): void {
-    this.paving.box(rect.x0, 0, rect.z0, rect.x1, KERB_HEIGHT, rect.z1, color, 0x8c8b88);
-    this.slab(rect, -1, KERB_HEIGHT, KERB_COLLISION);
+    const pieces = subtractHoles(rect, hiddenTunnelCityHoles());
+    for (const piece of pieces) {
+      this.paving.box(piece.x0, 0, piece.z0, piece.x1, KERB_HEIGHT, piece.z1, color, 0x8c8b88);
+      this.slab(piece, -1, KERB_HEIGHT, KERB_COLLISION);
+    }
   }
 
   private buildQuays(): void {
@@ -586,7 +604,9 @@ export class City {
 
   private buildHarbour(): void {
     const y = HARBOUR;
-    this.paving.flat(y.x0, y.z0, y.x1, y.z1, 0.012, YARD);
+    for (const piece of subtractHoles(y, hiddenTunnelCityHoles())) {
+      this.paving.flat(piece.x0, piece.z0, piece.x1, piece.z1, 0.012, YARD);
+    }
     const palette = [0xb5432f, 0x2f6c8f, 0xd79a2b, 0x3e7d5a, 0x8a8f94, 0x7a3f5d];
 
     // Container rows, with lanes between them wide enough to thread at speed.
@@ -754,10 +774,10 @@ export class City {
   // --- Ramps ----------------------------------------------------------------
 
   /** Curved kicker built from convex slices; `yaw` 0 launches north (-Z). */
-  private ramp(x: number, z: number, yaw: number, width: number, length: number, height: number): void {
+  private ramp(x: number, z: number, yaw: number, width: number, length: number, height: number, baseY = 0): void {
     const slices = 9;
-    const surface = new Batch();
-    const profile = (t: number) => height * t ** 1.8;
+    const surface = this.ramps;
+    const profile = (t: number) => baseY + height * t ** 1.8;
     const toWorld = (across: number, y: number, along: number): number[] => {
       const cos = Math.cos(yaw);
       const sin = Math.sin(yaw);
@@ -765,6 +785,7 @@ export class City {
       return [x + across * cos - along * sin, y, z - across * sin - along * cos];
     };
     const half = width / 2;
+    const skirtY = Math.min(RIVER.waterY - 1, baseY - 5);
     for (let i = 0; i < slices; i++) {
       const t0 = i / slices;
       const t1 = (i + 1) / slices;
@@ -776,8 +797,8 @@ export class City {
       const c = toWorld(half, y1, a1);
       const d = toWorld(-half, y1, a1);
       surface.quad(a, b, c, d, up, i % 2 ? 0xd8a63a : 0x3d4046);
-      // Down past the riverbed, so a ramp over water stands on a pier.
-      const floor = (v: number[]) => [v[0], RIVER.waterY - 1, v[2]];
+      // Down past the riverbed or terrain slope, so a ramp stands solid.
+      const floor = (v: number[]) => [v[0], skirtY, v[2]];
       const sideNormal = toWorld(1, 0, 0).map((v, k) => v - [x, 0, z][k]);
       surface.quad(b, floor(b), floor(c), c, sideNormal, 0x6b6257);
       surface.quad(a, d, floor(d), floor(a), sideNormal.map((v) => -v), 0x6b6257);
@@ -790,11 +811,6 @@ export class City {
       );
       if (hull) this.world.createCollider(hull.setFriction(1));
     }
-    const mesh = new THREE.Mesh(
-      surface.build(),
-      new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }),
-    );
-    this.scene.add(mesh);
   }
 
   private buildRamps(): void {
@@ -809,6 +825,22 @@ export class City {
     this.ramp(HARBOUR.x0 + 60, HARBOUR.z0 + 190, 0, 8, 12, 1.8);
     // Off the crown of the hill.
     // (The hill's own crest is the ramp; nothing to build.)
+  }
+
+  /** Outer-land stunt ramps placed after the terrain heightfield is ready. */
+  private buildOuterRamps(): void {
+    const spots: readonly [number, number, number, number, number, number][] = [
+      // South Shore sand beach kicker
+      [-145, 795, Math.PI / 2, 10, 18, 3.4],
+      // The Meadows open field kicker
+      [735, 455, 0, 10, 18, 3.6],
+      // Port Headland coastal kicker
+      [1185, 845, -0.45, 10, 18, 3.6],
+    ];
+    for (const [x, z, yaw, w, len, h] of spots) {
+      const y = this.land.heightAt(x, z, true);
+      this.ramp(x, z, yaw, w, len, h, y - 0.12);
+    }
   }
 
   // --- Meshes ---------------------------------------------------------------
@@ -829,7 +861,10 @@ export class City {
     this.scene.add(new THREE.Mesh(this.paint.build(), paint));
     yield;
 
-    this.scene.add(new THREE.Mesh(this.solid.build(), new THREE.MeshLambertMaterial({ vertexColors: true })));
+    this.scene.add(
+      new THREE.Mesh(this.solid.build(), new THREE.MeshLambertMaterial({ vertexColors: true })),
+      new THREE.Mesh(this.ramps.build(), new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide })),
+    );
   }
 
   private *finishBuildings(shaded: (material: THREE.Material) => void): Generator<void> {
@@ -884,7 +919,7 @@ export class City {
     // Split by area so trees behind the camera are culled.
     const areas = new Map<string, typeof this.trees>();
     for (const tree of this.trees) {
-      const key = `${Math.floor(tree.x / 260)},${Math.floor(tree.z / 260)}`;
+      const key = `${Math.floor(tree.x / 360)},${Math.floor(tree.z / 360)}`;
       if (!areas.has(key)) areas.set(key, []);
       areas.get(key)!.push(tree);
     }
@@ -903,6 +938,7 @@ export class City {
         else color.setHSL(0.21 + this.random() * 0.09, 0.4 + this.random() * 0.14, 0.42 + this.random() * 0.1);
         if (!t.planted && cleared(CLEARINGS, t.x, t.z)) continue;
         if (this.land.clearsScenery(t.x, t.z, 2.1 * t.scale)) continue;
+        if (!clearOfHiddenTunnels(t)) continue;
         const y = this.heightAt(t.x, t.z) + this.land.groundShift(t.x, t.z);
         matrix.compose(position.set(t.x, y, t.z), quaternion, scale.setScalar(t.scale));
         mesh.setMatrixAt(count, matrix);
@@ -921,6 +957,28 @@ export class City {
       this.scene.add(mesh);
     }
   }
+}
+
+/** Splits a rectangle into non-overlapping pieces around any cutout holes. */
+function subtractHoles(rect: Rect, holes: readonly Rect[]): Rect[] {
+  let pieces: Rect[] = [rect];
+  for (const h of holes) {
+    const next: Rect[] = [];
+    for (const r of pieces) {
+      const ix0 = Math.max(r.x0, h.x0), ix1 = Math.min(r.x1, h.x1);
+      const iz0 = Math.max(r.z0, h.z0), iz1 = Math.min(r.z1, h.z1);
+      if (ix0 >= ix1 || iz0 >= iz1) {
+        next.push(r);
+        continue;
+      }
+      if (r.z0 < iz0) next.push({ x0: r.x0, x1: r.x1, z0: r.z0, z1: iz0 });
+      if (iz1 < r.z1) next.push({ x0: r.x0, x1: r.x1, z0: iz1, z1: r.z1 });
+      if (r.x0 < ix0) next.push({ x0: r.x0, x1: ix0, z0: iz0, z1: iz1 });
+      if (ix1 < r.x1) next.push({ x0: ix1, x1: r.x1, z0: iz0, z1: iz1 });
+    }
+    pieces = next;
+  }
+  return pieces;
 }
 
 /** A trunk under three overlapping low-poly blobs. */

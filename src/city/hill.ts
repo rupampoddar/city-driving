@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import type RAPIER from "@dimforge/rapier3d-compat";
-import { KERB_HEIGHT, PARK, clamp } from "./layout";
+import { KERB_HEIGHT, PARK, clamp, type Rect } from "./layout";
 import { receiveBakedShadow } from "./geometry";
 
 /**
@@ -69,7 +69,7 @@ export class Hill {
   private readonly heights = new Float32Array(this.cols * this.rows);
   private readonly material = new THREE.MeshLambertMaterial({ vertexColors: true });
 
-  *build(scene: THREE.Scene, rapier: typeof RAPIER, world: RAPIER.World): Generator<void> {
+  *build(scene: THREE.Scene, rapier: typeof RAPIER, world: RAPIER.World, holes: readonly Rect[] = []): Generator<void> {
     const positions = new Float32Array(this.cols * this.rows * 3);
     const colors = new Float32Array(this.cols * this.rows * 3);
     const grassLow = new THREE.Color(0x6f9a45);
@@ -107,18 +107,20 @@ export class Hill {
       }
     }
 
-    const indices = new Uint32Array((this.cols - 1) * (this.rows - 1) * 6);
-    let n = 0;
+    const indicesList: number[] = [];
     for (let r = 0; r < this.rows - 1; r++) {
       for (let c = 0; c < this.cols - 1; c++) {
+        const cx = PARK.x0 + (c + 0.5) * this.stepX;
+        const cz = PARK.z0 + (r + 0.5) * this.stepZ;
+        if (holes.some((h) => cx > h.x0 && cx < h.x1 && cz > h.z0 && cz < h.z1)) continue;
         const a = r * this.cols + c;
         const b = a + 1;
         const d = a + this.cols;
         const e = d + 1;
-        indices.set([a, d, b, b, d, e], n);
-        n += 6;
+        indicesList.push(a, d, b, b, d, e);
       }
     }
+    const indices = new Uint32Array(indicesList);
 
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
