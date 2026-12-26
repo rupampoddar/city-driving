@@ -60,6 +60,7 @@ export class Batch {
     geometry.setAttribute("position", new THREE.Float32BufferAttribute(this.positions, 3));
     geometry.setAttribute("normal", new THREE.Float32BufferAttribute(this.normals, 3));
     geometry.setAttribute("color", new THREE.Float32BufferAttribute(this.colors, 3));
+    this.positions.length = this.normals.length = this.colors.length = 0;
     return geometry;
   }
 }
@@ -78,7 +79,7 @@ export interface ShadowCaster {
 }
 
 /** Draws every caster's ground shadow as one opaque union, so overlaps never double up. */
-export function bakeShadows(casters: ShadowCaster[], size: number, half = WORLD_HALF): THREE.CanvasTexture {
+export function* bakeShadows(casters: ShadowCaster[], size: number, half = WORLD_HALF): Generator<void, THREE.CanvasTexture> {
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = size;
   const ctx = canvas.getContext("2d")!;
@@ -88,6 +89,7 @@ export function bakeShadows(casters: ShadowCaster[], size: number, half = WORLD_
   ctx.setTransform(scale, 0, 0, scale, size / 2, size / 2);
   ctx.fillStyle = "#a0a8c6";
 
+  let drawn = 0;
   for (const c of casters) {
     const base = c.y0 ?? 0;
     const ax = SHADOW_X * base;
@@ -116,6 +118,7 @@ export function bakeShadows(casters: ShadowCaster[], size: number, half = WORLD_
       ctx.closePath();
     }
     ctx.fill();
+    if (++drawn % 64 === 0) yield;
   }
 
   const texture = new THREE.CanvasTexture(canvas);
@@ -144,6 +147,7 @@ function hull(points: number[][]): number[][] {
 
 /** Multiplies the baked shadows into a material by world XZ. */
 export function receiveBakedShadow(material: THREE.Material, texture: THREE.Texture, half = WORLD_HALF): void {
+  material.userData.bakedShadow = texture;
   material.customProgramCacheKey = () => `shade${half}`;
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uShade = { value: texture };
@@ -315,7 +319,7 @@ export function buildSky(scene: THREE.Scene, horizon: THREE.Color, zenith: THREE
   sky.frustumCulled = false;
   scene.add(sky);
 
-  // Hazy hills past the city wall, so streets end in a view rather than a void.
+  // The horizon is a backdrop, even when a road extends past the rings.
   const positions: number[] = [];
   const colors: number[] = [];
   const low = horizon.clone().lerp(new THREE.Color(0x8fa9b5), 0.25);
@@ -348,8 +352,9 @@ export function buildSky(scene: THREE.Scene, horizon: THREE.Color, zenith: THREE
   geometry.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
   const hills = new THREE.Mesh(
     geometry,
-    new THREE.MeshBasicMaterial({ vertexColors: true, fog: false, side: THREE.DoubleSide }),
+    new THREE.MeshBasicMaterial({ vertexColors: true, fog: false, side: THREE.DoubleSide, depthWrite: false }),
   );
+  hills.renderOrder = sky.renderOrder + 1;
   scene.add(hills);
   return sky;
 }

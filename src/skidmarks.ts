@@ -123,6 +123,24 @@ export class SkidMarks {
     this.geometry.getAttribute("color").needsUpdate = true;
   }
 
+  keepTunnel(minX: number, maxX: number): void {
+    for (let i = 0; i < MAX_MARKS; i++) {
+      const x = this.positions[i * VERTS_PER_MARK * 3];
+      if (x < minX || x > maxX) this.colors.fill(0, i * VERTS_PER_MARK * 4, (i + 1) * VERTS_PER_MARK * 4);
+    }
+    this.geometry.getAttribute("color").needsUpdate = true;
+  }
+
+  shiftTunnel(dx: number, minX: number, maxX: number): void {
+    for (let base = 0; base < this.positions.length; base += VERTS_PER_MARK * 3) {
+      const x = this.positions[base];
+      if (x <= minX || x >= maxX) continue;
+      for (let i = 0; i < VERTS_PER_MARK; i++) this.positions[base + i * 3] += dx;
+    }
+    for (const p of this.lastPoint) if (p) p.x += dx;
+    this.geometry.getAttribute("position").needsUpdate = true;
+  }
+
   private pushQuad(
     a: THREE.Vector3,
     b: THREE.Vector3,

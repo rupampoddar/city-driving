@@ -36,8 +36,8 @@ import { cleared } from "./edits";
 import { Hill, distanceToClimb } from "./hill";
 import { Drawbridge } from "./drawbridge";
 import { buildLoop } from "./loop";
-import { Land, buildFarLand } from "./land";
-import { Country } from "./country";
+import { Land, buildFarLand, type GroundCut } from "./land";
+import { Country, type RoadTurnoff } from "./country";
 import { ROADS, clearOfRoads, deckAt, outsideCity } from "./roads";
 import { buildWear, showWearNear } from "./wear";
 import { buildTowers, towerAt, towerHeight, towerShadows } from "./towers";
@@ -96,33 +96,39 @@ interface Building {
 const FACADE_GEOMETRY = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0);
 
 export class City {
-  readonly hill: Hill;
-  readonly drawbridge: Drawbridge;
-  readonly land: Land;
-  readonly country: Country;
+  hill!: Hill;
+  drawbridge!: Drawbridge;
+  land!: Land;
+  country!: Country;
   readonly propSpawns: PropSpawn[] = [];
   /** Ground-floor footprints, for the map. */
   readonly footprints: Rect[] = [];
   readonly lawns: Rect[] = [];
-  readonly sky: THREE.Mesh;
+  sky!: THREE.Mesh;
 
   private readonly random = makeRandom(7341);
   private readonly buildings: Building[] = [];
   private readonly gables: Building[] = [];
   private readonly casters: ShadowCaster[] = [];
   private readonly groves: THREE.InstancedMesh[] = [];
-  private readonly wear: THREE.Mesh[];
+  private wear!: THREE.Mesh[];
   readonly trees: { x: number; z: number; scale: number; inPark: boolean; planted?: boolean }[] = [];
   private readonly paving = new Batch();
   private readonly solid = new Batch();
   private readonly paint = new Batch();
-  private readonly water: THREE.Mesh;
+  private water!: THREE.Mesh;
 
   constructor(
     private readonly scene: THREE.Scene,
     private readonly rapier: typeof RAPIER,
     private readonly world: RAPIER.World,
+    deferred = false,
   ) {
+    if (!deferred) for (const _ of this.build()) { /* normal boot */ }
+  }
+
+  *build(eastGate?: readonly [number, number], cut?: GroundCut, turnoff?: RoadTurnoff): Generator<void> {
+    const { scene, rapier, world } = this;
     const horizon = new THREE.Color(0xdfe6e4);
     scene.background = horizon;
     scene.fog = new THREE.Fog(horizon, HAZE_NEAR, HAZE_FAR);
@@ -132,17 +138,28 @@ export class City {
     scene.add(sun, new THREE.HemisphereLight(0xcfe2f5, 0x9a917f, 2.1));
 
     this.land = new Land();
+    yield* this.land.prepare();
+    if (cut) yield* this.land.cutGround(cut);
     this.buildGround();
-    buildFarLand(scene);
+    yield;
+    yield* buildFarLand(scene, cut);
     this.buildQuays();
+    yield;
     this.buildBridges();
-    for (const block of BLOCKS) this.buildBlock(block);
+    yield;
+    for (const block of BLOCKS) {
+      this.buildBlock(block);
+      yield;
+    }
     this.buildHarbour();
+    yield;
     this.buildEdge();
     this.paintStreets();
+    yield;
     this.buildSignCables();
     this.scatterParkTrees();
     this.placeStreetFurniture();
+    yield;
     this.buildRamps();
     // Furniture is generated before the roads are cleared to keep its random stream stable.
     for (let i = this.propSpawns.length - 1; i >= 0; i--) {
@@ -166,10 +183,13 @@ export class City {
     this.casters.push(...towerShadows());
 
     this.country = new Country(rapier, world, this.land);
-    this.hill = new Hill(scene, rapier, world);
+    yield* this.country.build(eastGate, turnoff);
+    this.hill = new Hill();
+    yield* this.hill.build(scene, rapier, world);
     this.propSpawns.push(...this.country.propSpawns);
     for (const b of BUILDINGS) {
-      this.casters.push(this.country.addPlacedBuilding(b, (x, z) => this.heightAt(x, z)));
+      const caster = this.country.addPlacedBuilding(b, (x, z) => this.heightAt(x, z));
+      if (caster) this.casters.push(caster);
     }
     const planted: typeof this.trees = [];
     for (const t of TREES) {
@@ -182,21 +202,24 @@ export class City {
       planted.push({ ...t, inPark: false, planted: true });
       this.addTreeShadow(t);
     }
-    const shade = bakeShadows(this.casters, 2048);
+    const shade = yield* bakeShadows(this.casters, 2048);
     this.hill.shade(shade);
     for (const t of this.country.trees) {
       this.addTree(t.x, t.z, t.scale);
       if (!cleared(CLEARINGS, t.x, t.z)) this.addTreeShadow(t);
     }
     this.trees.push(...planted);
-    const landShade = bakeShadows([...this.casters, ...this.country.casters], 2048, SHADE_HALF);
-    this.land.build(scene, rapier, world, landShade, SHADE_HALF);
+    const landShade = yield* bakeShadows([...this.casters, ...this.country.casters], 2048, SHADE_HALF);
+    yield* this.land.build(scene, rapier, world, landShade, SHADE_HALF);
 
-    this.wear = buildWear(scene, this.land, (material) => receiveBakedShadow(material, landShade, SHADE_HALF));
+    this.wear = yield* buildWear(scene, this.land, (material) => receiveBakedShadow(material, landShade, SHADE_HALF));
 
-    this.finishBatches(shade);
-    this.finishBuildings((material) => receiveBakedShadow(material, landShade, SHADE_HALF));
-    this.finishTrees();
+    yield* this.finishBatches(shade);
+    yield;
+    yield* this.finishBuildings((material) => receiveBakedShadow(material, landShade, SHADE_HALF));
+    yield;
+    yield* this.finishTrees();
+    yield;
     this.drawbridge = new Drawbridge(scene, rapier, world, AVENUES[DRAWBRIDGE]);
     buildLoop(scene, rapier, world, HARBOUR.x0 + 26, HARBOUR.z1 - 34);
 
@@ -790,11 +813,12 @@ export class City {
 
   // --- Meshes ---------------------------------------------------------------
 
-  private finishBatches(shade: THREE.Texture): void {
+  private *finishBatches(shade: THREE.Texture): Generator<void> {
     const paving = new THREE.MeshLambertMaterial({ vertexColors: true });
     receiveBakedShadow(paving, shade);
     this.scene.add(new THREE.Mesh(this.paving.build(), paving));
 
+    yield;
     const paint = new THREE.MeshLambertMaterial({
       vertexColors: true,
       polygonOffset: true,
@@ -803,11 +827,12 @@ export class City {
     });
     receiveBakedShadow(paint, shade);
     this.scene.add(new THREE.Mesh(this.paint.build(), paint));
+    yield;
 
     this.scene.add(new THREE.Mesh(this.solid.build(), new THREE.MeshLambertMaterial({ vertexColors: true })));
   }
 
-  private finishBuildings(shaded: (material: THREE.Material) => void): void {
+  private *finishBuildings(shaded: (material: THREE.Material) => void): Generator<void> {
     const matrix = new THREE.Matrix4();
     const color = new THREE.Color();
     const fill = (mesh: THREE.InstancedMesh, items: Building[]) => {
@@ -839,7 +864,7 @@ export class City {
     roof.quad([0.5, 0, 0.5], [0.5, 0, -0.5], [0.5, 1, 0], [0.5, 1, 0], [1, 0, 0], 0xd8cbb8);
     roof.quad([-0.5, 0, -0.5], [-0.5, 0, 0.5], [-0.5, 1, 0], [-0.5, 1, 0], [-1, 0, 0], 0xd8cbb8);
     const prism = roof.build();
-    this.country.finish(this.scene, shaded, material, FACADE_GEOMETRY, prism);
+    yield* this.country.finish(this.scene, shaded, material, FACADE_GEOMETRY, prism);
     const gables = this.gables.filter((g) => !g.replaced);
     fill(
       new THREE.InstancedMesh(prism, new THREE.MeshLambertMaterial({ vertexColors: true }), gables.length),
@@ -848,11 +873,12 @@ export class City {
   }
 
   private addTreeShadow({ x, z, scale }: { x: number; z: number; scale: number }): void {
+    if (this.land.clearsScenery(x, z, 2.1 * scale)) return;
     const r = 2.1 * scale;
     this.casters.push({ x0: x - r, x1: x + r, z0: z - r, z1: z + r, y0: 3 * scale, height: 2.5 * scale, round: true });
   }
 
-  private finishTrees(): void {
+  private *finishTrees(): Generator<void> {
     const canopy = makeTree();
     const material = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
     // Split by area so trees behind the camera are culled.
@@ -876,7 +902,8 @@ export class City {
         if (t.planted) color.setHSL(0.25, 0.47, 0.47);
         else color.setHSL(0.21 + this.random() * 0.09, 0.4 + this.random() * 0.14, 0.42 + this.random() * 0.1);
         if (!t.planted && cleared(CLEARINGS, t.x, t.z)) continue;
-        const y = this.heightAt(t.x, t.z);
+        if (this.land.clearsScenery(t.x, t.z, 2.1 * t.scale)) continue;
+        const y = this.heightAt(t.x, t.z) + this.land.groundShift(t.x, t.z);
         matrix.compose(position.set(t.x, y, t.z), quaternion, scale.setScalar(t.scale));
         mesh.setMatrixAt(count, matrix);
         mesh.setColorAt(count++, color);
@@ -889,6 +916,7 @@ export class City {
       if (!count) continue;
       mesh.count = count;
       mesh.computeBoundingSphere();
+      yield;
       this.groves.push(mesh);
       this.scene.add(mesh);
     }

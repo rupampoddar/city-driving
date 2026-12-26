@@ -47,6 +47,12 @@ export class ChaseCamera {
     this.camera = new THREE.PerspectiveCamera(BASE_FOV, aspect, 0.35, VIEW_DISTANCE);
   }
 
+  shiftX(dx: number): void {
+    this.camera.position.x += dx;
+    this.eased.x += dx;
+    this.smoothedTarget.x += dx;
+  }
+
   /** Kick from an impact, 0..1. */
   jolt(amount: number): void {
     this.shake = Math.max(this.shake, amount);

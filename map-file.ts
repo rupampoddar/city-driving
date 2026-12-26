@@ -2,9 +2,10 @@ import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import type { Plugin } from "vite";
-import { validate, type Plan } from "./src/editor/rules.ts";
+import { validate } from "./src/editor/rules.ts";
+import { validateDesert } from "./src/editor/desert-rules.ts";
 
-export function format(plan: Plan) {
+export function format(plan: unknown) {
   return (
     JSON.stringify(plan, null, 2).replace(
       /\[\n\s*(-?[\d.]+),\n\s*(-?[\d.]+)\s*\]/g,
@@ -14,17 +15,17 @@ export function format(plan: Plan) {
 }
 
 export function mapFile(): Plugin {
-  let file: string;
+  let files: { city: string; desert: string };
   const version = (raw: string) =>
     createHash("sha256").update(raw).digest("hex");
   return {
     name: "local-map",
     apply: "serve",
     configResolved({ root }) {
-      file = resolve(root, "src/city/plan.json");
+      files = { city: resolve(root, "src/city/plan.json"), desert: resolve(root, "src/places/desert.json") };
     },
     handleHotUpdate({ file: changed, server }) {
-      if (changed !== file) return;
+      if (changed !== files.city && changed !== files.desert) return;
       server.moduleGraph.invalidateAll();
       server.ws.send({ type: "custom", event: "map-saved" });
       return [];
@@ -45,6 +46,9 @@ export function mapFile(): Plugin {
         )
           return error(403, "Open the editor on localhost.");
         try {
+          const place = new URL(req.url ?? "", "http://" + host).searchParams.get("place") ?? "city";
+          if (place !== "city" && place !== "desert") return error(400, "Unknown place.");
+          const file = files[place];
           if (req.method === "GET") {
             const raw = readFileSync(file, "utf8");
             return res.end(
@@ -71,7 +75,7 @@ export function mapFile(): Plugin {
               409,
               "Map changed on disk. Reload before editing again.",
             );
-          if (!validate(data.plan, JSON.parse(raw)))
+          if (!(place === "city" ? validate(data.plan, JSON.parse(raw)) : validateDesert(data.plan)))
             return error(
               400,
               "Invalid map. Check names, points and locked streets.",

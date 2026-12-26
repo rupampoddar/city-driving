@@ -8,6 +8,10 @@
   <body>
     <header>
       <strong><b>◆</b> City Driving</strong><span>Map editor</span>
+      <select id="place" aria-label="Place" disabled>
+        <option value="city">The city</option>
+        <option value="desert">Redrock Flats</option>
+      </select>
       <button id="undo">↶ Undo</button><button id="redo">↷ Redo</button>
       <input
         type="search"
@@ -20,7 +24,7 @@
       ><button id="save">Save</button
       ><button class="accent" id="drive">Save and drive ↗</button>
     </header>
-    <nav>
+    <nav id="city-tools">
       <h3>Tools</h3>
       <button id="select">Select <kbd>V</kbd></button>
       <button id="from">Drive from here <kbd>D</kbd></button>
@@ -45,6 +49,13 @@
       <p>Your building</p>
       <button id="fit">⛶　Fit map</button>
     </nav>
+    <nav id="desert-tools">
+      <h3>Tools</h3>
+      <button id="desert-select">Select</button>
+      <button id="rock">Place rock</button>
+      <button id="desert-from">Drive from here</button>
+      <button id="desert-fit">Fit map</button>
+    </nav>
     <main>
       <canvas></canvas>
       <div id="hint"></div>
@@ -55,6 +66,6 @@
       <strong id="count"></strong>
       <div id="issues"></div>
     </footer>
-    <script type="module" src="/src/editor/editor.ts"></script>
+    <script type="module" src="/src/editor/start.ts"></script>
   </body>
 </html>

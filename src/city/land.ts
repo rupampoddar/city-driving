@@ -69,6 +69,14 @@ function clip(shape: number[][], inside: (p: number[]) => number): number[][] {
   return out;
 }
 
+export interface GroundCut {
+  x0: number;
+  z0: number;
+  z1: number;
+  height(x: number, z: number, ground: number): number;
+  clears(x: number, z: number, radius: number): boolean;
+}
+
 export class Land {
   private readonly heights = new Float32Array(COLS * ROWS);
   private readonly shore = new Float32Array(COLS * ROWS);
@@ -76,7 +84,7 @@ export class Land {
   private readonly past = new Float32Array(COLS * ROWS).fill(1e6);
   private readonly dirt = new Uint8Array(COLS * ROWS);
 
-  constructor() {
+  *prepare(): Generator<void> {
     for (let r = 0; r < ROWS; r++) {
       for (let c = 0; c < COLS; c++) {
         const i = r * COLS + c;
@@ -90,13 +98,20 @@ export class Land {
         this.shore[i] = shoreDistance(x, z);
         this.heights[i] = bareHeight(x, z, this.shore[i]);
       }
+      yield;
     }
-    for (const plot of [...PLOTS, TOWER_PLAZA]) this.level(plot);
+    for (const plot of [...PLOTS, TOWER_PLAZA]) {
+      yield* this.level(plot);
+      yield;
+    }
     // Blend the two profiles at a junction. A branch must not flatten the full
     // width of the parent road as it climbs past the turning.
     const weights = new Float32Array(COLS * ROWS);
     const levels = new Float32Array(COLS * ROWS);
-    for (const road of ROADS) this.press(road, weights, levels);
+    for (const road of ROADS) {
+      yield* this.press(road, weights, levels);
+      yield;
+    }
     for (let i = 0; i < weights.length; i++) {
       if (!weights[i]) continue;
       this.heights[i] += (levels[i] / weights[i] - this.heights[i]) * Math.min(1, weights[i]);
@@ -109,11 +124,18 @@ export class Land {
     return i > 0 && i < CELLS_ACROSS && j > 0 && j < CELLS_ACROSS;
   }
 
-  private level(plot: (typeof PLOTS)[number]): void {
-    for (let r = 0; r < ROWS; r++) {
-      for (let c = 0; c < COLS; c++) {
+  private *level(plot: (typeof PLOTS)[number]): Generator<void> {
+    const reach = FLAT + EASE;
+    const c0 = Math.max(0, Math.floor((plot.x - plot.hw - reach - xAt(0)) / CELL));
+    const c1 = Math.min(COLS - 1, Math.ceil((plot.x + plot.hw + reach - xAt(0)) / CELL));
+    const r0 = Math.max(0, Math.floor((plot.z - plot.hd - reach - zAt(0)) / CELL));
+    const r1 = Math.min(ROWS - 1, Math.ceil((plot.z + plot.hd + reach - zAt(0)) / CELL));
+    for (let r = r0; r <= r1; r++) {
+      if (r % 32 === 0) yield;
+      const dz = Math.max(0, Math.abs(zAt(r) - plot.z) - plot.hd);
+      for (let c = c0; c <= c1; c++) {
         if (this.insideSquare(c, r)) continue;
-        const d = Math.hypot(Math.max(0, Math.abs(xAt(c) - plot.x) - plot.hw), Math.max(0, Math.abs(zAt(r) - plot.z) - plot.hd));
+        const d = Math.hypot(Math.max(0, Math.abs(xAt(c) - plot.x) - plot.hw), dz);
         if (d > FLAT + EASE) continue;
         const i = r * COLS + c;
         this.heights[i] += (plot.y - this.heights[i]) * (1 - smooth((d - FLAT) / EASE));
@@ -122,12 +144,13 @@ export class Land {
   }
 
   /** Fits the ground to a road. */
-  private press(road: Road, weights: Float32Array, levels: Float32Array): void {
+  private *press(road: Road, weights: Float32Array, levels: Float32Array): Generator<void> {
     if (road.inCity) return;
     const near = new Map<number, { d: number; y: number; w: number }>();
     const reach = road.half + FLAT + EASE;
     const span = Math.ceil(reach / CELL);
     for (let k = 0; k < road.count; k++) {
+      if (k % 40 === 0) yield;
       const s = k * road.step;
       // Let go of the ground where a bridge takes over.
       let hold = 1;
@@ -164,8 +187,36 @@ export class Land {
     return outsideCity(x, z) > 0 && x > xAt(0) && x < LAND_EAST && z > LAND_NORTH && z < zAt(ROWS - 1);
   }
 
-  /** Exactly the surface that is drawn and driven on. */
-  heightAt(x: number, z: number): number {
+  private surface?: Float32Array;
+  private cut?: GroundCut;
+
+  *cutGround(cut: GroundCut): Generator<void> {
+    this.cut = cut;
+    const heights = this.surface = this.heights.slice();
+    const c0 = Math.max(0, Math.floor((cut.x0 - xAt(0)) / CELL));
+    const r0 = Math.max(0, Math.floor((cut.z0 - zAt(0)) / CELL));
+    const r1 = Math.min(ROWS - 1, Math.ceil((cut.z1 - zAt(0)) / CELL));
+    for (let r = r0; r <= r1; r++) {
+      for (let c = c0; c < COLS; c++) {
+        const i = r * COLS + c;
+        heights[i] = cut.height(xAt(c), zAt(r), heights[i]);
+      }
+      if (r % 8 === 0) yield;
+    }
+  }
+
+  groundShift(x: number, z: number): number {
+    const cut = this.cut;
+    if (!cut || x < cut.x0 - CELL || z < cut.z0 - CELL || z > cut.z1 + CELL) return 0;
+    return this.heightAt(x, z, true) - this.heightAt(x, z);
+  }
+
+  clearsScenery(x: number, z: number, radius: number): boolean {
+    return this.cut?.clears(x, z, radius) ?? false;
+  }
+
+  /** Interpolate the original ground or the exact triangles used for driving. */
+  heightAt(x: number, z: number, drivenOn = false): number {
     const u = clamp((x + CITY_HALF) / CELL - I0, 0, COLS - 1.001);
     const v = clamp((z + CITY_HALF) / CELL - J0, 0, ROWS - 1.001);
     const c = Math.floor(u);
@@ -173,7 +224,8 @@ export class Land {
     const fu = u - c;
     const fv = v - r;
     const i = r * COLS + c;
-    const [a, b, d, e] = [this.heights[i], this.heights[i + 1], this.heights[i + COLS], this.heights[i + COLS + 1]];
+    const heights = (drivenOn && this.surface) || this.heights;
+    const [a, b, d, e] = [heights[i], heights[i + 1], heights[i + COLS], heights[i + COLS + 1]];
     // Two triangles, split from the north-east corner to the south-west one.
     if (fu + fv < 1) return a + (b - a) * fu + (d - a) * fv;
     return e + (d - e) * (1 - fu) + (b - e) * (1 - fv);
@@ -183,12 +235,16 @@ export class Land {
    * Cuts a flat shape along the ground's own triangles and hands back the pieces
    * lying on it, so what is laid on the ground never dips below it.
    */
-  drape(shape: readonly (readonly [number, number])[], put: (piece: number[][]) => void): void {
+  drape(shape: readonly (readonly [number, number])[], put: (piece: number[][]) => void, drivenOn = false): void {
     const us = shape.map(([x]) => (x + CITY_HALF) / CELL - I0);
     const vs = shape.map(([, z]) => (z + CITY_HALF) / CELL - J0);
     const flat = us.map((u, i) => [u, vs[i]]);
-    for (let r = Math.max(0, Math.floor(Math.min(...vs))); r < Math.min(ROWS - 1, Math.max(...vs)); r++) {
-      for (let c = Math.max(0, Math.floor(Math.min(...us))); c < Math.min(COLS - 1, Math.max(...us)); c++) {
+    const c0 = Math.max(0, Math.floor(Math.min(...us)));
+    const c1 = Math.min(COLS - 1, Math.max(...us));
+    const r0 = Math.max(0, Math.floor(Math.min(...vs)));
+    const r1 = Math.min(ROWS - 1, Math.max(...vs));
+    for (let r = r0; r < r1; r++) {
+      for (let c = c0; c < c1; c++) {
         for (const upper of [true, false]) {
           let piece = flat;
           if (upper) {
@@ -204,7 +260,7 @@ export class Land {
           put(piece.map(([u, v]) => {
             const x = xAt(u);
             const z = zAt(v);
-            return [x, this.heightAt(x, z), z];
+            return [x, this.heightAt(x, z, drivenOn), z];
           }));
         }
       }
@@ -230,10 +286,11 @@ export class Land {
   }
 
   /** Draws the ground, and lays the same triangles down for the physics. */
-  build(scene: THREE.Scene, rapier: typeof RAPIER, world: RAPIER.World, shade: THREE.Texture, shadeHalf: number): void {
+  *build(scene: THREE.Scene, rapier: typeof RAPIER, world: RAPIER.World, shade: THREE.Texture, shadeHalf: number): Generator<void> {
     const material = new THREE.MeshLambertMaterial({ vertexColors: true });
     receiveBakedShadow(material, shade, shadeHalf);
     const color = new THREE.Color();
+    const heights = this.surface ?? this.heights;
     for (let r0 = 0; r0 < ROWS - 1; r0 += PIECE) {
       for (let c0 = 0; c0 < COLS - 1; c0 += PIECE) {
         const r1 = Math.min(ROWS - 1, r0 + PIECE);
@@ -250,11 +307,11 @@ export class Land {
           used.set(i, (n = used.size));
           const x = xAt(c);
           const z = zAt(r);
-          const y = this.heights[i];
+          const y = heights[i];
           positions.push(x, y, z);
           const h = (cc: number, rr: number) => {
             const [k, m] = [clamp(cc, 0, COLS - 1), clamp(rr, 0, ROWS - 1)];
-            return this.insideSquare(k, m) ? KERB_HEIGHT : this.heights[m * COLS + k];
+            return this.insideSquare(k, m) ? KERB_HEIGHT : heights[m * COLS + k];
           };
           const nx = (h(c - 1, r) - h(c + 1, r)) / (2 * CELL);
           const nz = (h(c, r - 1) - h(c, r + 1)) / (2 * CELL);
@@ -270,6 +327,7 @@ export class Land {
             const [a, b, d, e] = [vertex(c, r), vertex(c + 1, r), vertex(c, r + 1), vertex(c + 1, r + 1)];
             indices.push(a, d, b, b, d, e);
           }
+          if (r % 8 === 0) yield;
         }
         if (indices.length === 0) continue;
         const geometry = new THREE.BufferGeometry();
@@ -311,6 +369,7 @@ export class Land {
             rapier.TriMeshFlags.FIX_INTERNAL_EDGES,
           ).setFriction(1),
         );
+        yield;
       }
     }
   }
@@ -326,14 +385,23 @@ export class Land {
 }
 
 /** Land you can see but never reach: hills behind the walls, in big coarse pieces. */
-export function buildFarLand(scene: THREE.Scene): void {
+export function* buildFarLand(scene: THREE.Scene, cut?: GroundCut): Generator<void> {
   const material = new THREE.MeshLambertMaterial({ vertexColors: true });
   const cell = 65;
   const color = new THREE.Color();
   const wood = new THREE.Color(0x4f7a42);
   for (const [x0, z0, x1, z1] of [[-1180, -2300, 2300, LAND_NORTH], [LAND_EAST, LAND_NORTH, 2300, 1550]]) {
     const cols = Math.ceil((x1 - x0) / cell) + 1;
-    const rows = Math.ceil((z1 - z0) / cell) + 1;
+    const rowCount = Math.ceil((z1 - z0) / cell) + 1;
+    const zs = Array.from({ length: rowCount }, (_, r) => z0 + ((z1 - z0) * r) / (rowCount - 1));
+    // The standard far-land mesh is too coarse to follow the cutting.
+    if (cut && x0 === LAND_EAST) {
+      for (let z = Math.max(z0, cut.z0); z <= Math.min(z1, cut.z1); z += 5) {
+        if (!zs.includes(z)) zs.push(z);
+      }
+      zs.sort((a, b) => a - b);
+    }
+    const rows = zs.length;
     const positions: number[] = [];
     const colors: number[] = [];
     const indices: number[] = [];
@@ -341,16 +409,17 @@ export function buildFarLand(scene: THREE.Scene): void {
     for (let r = 0; r < rows; r++) {
       for (let c = 0; c < cols; c++) {
         const x = x0 + ((x1 - x0) * c) / (cols - 1);
-        const z = z0 + ((z1 - z0) * r) / (rows - 1);
+        const z = zs[r];
         const shore = shoreDistance(x, z);
         const y = bareHeight(x, z, shore);
         // A touch lower, so it never shows through the ground it runs up to.
-        positions.push(x, y - 0.25, z);
+        positions.push(x, (cut?.height(x, z, y) ?? y) - 0.25, z);
         wet.push(shore < -90);
         color.copy(GRASS).lerp(GRASS_DRY, 0.35 + 0.3 * rolls(x, z)).lerp(wood, smooth((y - 9 + 6 * rolls(z, x)) / 16) * 0.85);
         color.lerp(SAND, 1 - smooth((shore - 20) / 30));
         colors.push(color.r, color.g, color.b);
       }
+      if (r % 6 === 0) yield;
     }
     for (let r = 0; r < rows - 1; r++) {
       for (let c = 0; c < cols - 1; c++) {

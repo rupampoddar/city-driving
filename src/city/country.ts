@@ -64,6 +64,7 @@ interface House {
   style: number;
   hidden: boolean;
   shadowHeight: number;
+  radius: number;
   placed?: boolean;
 }
 
@@ -80,6 +81,11 @@ function tile(tiles: Map<string, Batch>, x: number, z: number): Batch {
   let batch = tiles.get(key);
   if (!batch) tiles.set(key, (batch = new Batch()));
   return batch;
+}
+
+export interface RoadTurnoff {
+  road: Road;
+  at: number;
 }
 
 export class Country {
@@ -100,23 +106,35 @@ export class Country {
     private readonly rapier: typeof RAPIER,
     private readonly world: RAPIER.World,
     private readonly land: Land,
-  ) {
-    for (const road of ROADS) this.pave(road);
-    for (const road of ROADS) this.mark(road);
-    this.paveCorners();
+  ) {}
+
+  *build(eastGate?: readonly [number, number], turnoff?: RoadTurnoff): Generator<void> {
+    for (const road of ROADS) {
+      yield* this.pave(road);
+      yield;
+    }
+    for (const road of ROADS) {
+      yield* this.mark(road, turnoff?.road === road ? turnoff.at : undefined);
+      yield;
+    }
+    yield* this.paveCorners();
     this.pavePlots();
     this.buildBridge();
     this.buildTunnel();
     this.buildPlaza();
-    this.buildWalls();
-    this.placeHouses();
-    this.plantTrees();
-    this.placeLamps();
+    this.buildWalls(eastGate);
+    yield;
+    yield* this.placeHouses();
+    yield;
+    yield* this.plantTrees();
+    yield;
+    yield* this.placeLamps();
     this.buildLighthouse();
     this.furnishBeaches();
     // Houses and woods must see the full original set during generation.
     for (const house of this.houses) {
       if (!house.hidden) this.installHouse(house);
+      yield;
     }
   }
 
@@ -154,36 +172,43 @@ export class Country {
     return ends;
   }
 
-  private pave(road: Road): void {
+  private *pave(road: Road): Generator<void> {
     const [from, to] = this.span(road);
     const color = road.kind === "dirt" ? DIRT : ASPHALT;
     const n = Math.ceil((to - from) / 8);
     for (let i = 0; i < n; i++) {
+      if (i % 32 === 0) yield;
       const s0 = from + ((to - from) * i) / n;
       const s1 = from + ((to - from) * (i + 1)) / n;
       this.strip(this.surface, road, s0, s1, -road.half, road.half, color, roadLift(road));
     }
   }
 
-  private mark(road: Road): void {
+  private *mark(road: Road, turnoff?: number): Generator<void> {
     if (road.kind === "dirt") return;
     const [from, to] = this.span(road);
     const gaps: number[] = road.inCity ? [0, road.length] : [];
+    if (turnoff !== undefined) gaps.push(turnoff);
     for (const { x, z, city } of JUNCTIONS) {
       if (city) continue;
       let near = 30;
       let at = -1;
       for (let i = 0; i < road.count; i++) {
-        const d = Math.hypot(road.x[i] - x, road.z[i] - z);
+        const dx = road.x[i] - x, dz = road.z[i] - z;
+        if (Math.abs(dx) >= near || Math.abs(dz) >= near) continue;
+        const d = Math.hypot(dx, dz);
         if (d < near) [near, at] = [d, i * road.step];
       }
       if (near < 6) gaps.push(at);
+      yield;
     }
     const open = (s: number) => gaps.every((g) => Math.abs(s - g) > 17);
     const lift = roadLift(road) + 0.012;
     const wide = road.kind === "highway";
     const gap = 9;
+    let marked = 0;
     for (let s = from + 1; s < to - gap; s += gap) {
+      if (++marked % 16 === 0) yield;
       if (!open(s) || !open(s + gap)) continue;
       // One dash to every gap's length; unbroken lines take it in two halves, to follow the curve.
       for (const c of wide ? [-6.08, 5.92] : [-0.08]) this.strip(this.paint, road, s, s + 3, c, c + 0.16, PAINT, lift);
@@ -196,16 +221,20 @@ export class Country {
   }
 
   /** Rounds off the corners where roads meet at an angle. */
-  private paveCorners(): void {
+  private *paveCorners(): Generator<void> {
     for (const j of JUNCTIONS) {
       if (j.city) continue;
       const wide = ROADS.some((r) => r.kind === "highway" && this.touches(r, j.x, j.z));
       this.disc(j.x, j.z, wide ? 15 : 12.5);
+      yield;
     }
   }
 
   private touches(road: Road, x: number, z: number): boolean {
-    for (let i = 0; i < road.count; i++) if (Math.hypot(road.x[i] - x, road.z[i] - z) < 5) return true;
+    for (let i = 0; i < road.count; i++) {
+      const dx = road.x[i] - x, dz = road.z[i] - z;
+      if (Math.abs(dx) < 5 && Math.abs(dz) < 5 && Math.hypot(dx, dz) < 5) return true;
+    }
     return false;
   }
 
@@ -275,9 +304,10 @@ export class Country {
   }
 
   /** The slopes at the far edge back onto a final invisible stop. */
-  private buildWalls(): void {
+  private buildWalls(eastGate?: readonly [number, number]): void {
     this.slab(-1100, -12, LAND_NORTH, LAND_EAST, 260, LAND_NORTH + 1);
-    this.slab(LAND_EAST - 1, -12, LAND_NORTH, LAND_EAST, 260, 1300);
+    if (eastGate) this.slab(LAND_EAST - 1, -12, eastGate[1], LAND_EAST, 260, 1300);
+    this.slab(LAND_EAST - 1, -12, LAND_NORTH, LAND_EAST, 260, eastGate?.[0] ?? 1300);
   }
 
   private buildTunnel(): void {
@@ -330,11 +360,12 @@ export class Country {
 
   // --- Houses ---------------------------------------------------------------
 
-  private placeHouses(): void {
+  private *placeHouses(): Generator<void> {
     const r = this.random;
     for (const road of ROADS) {
       if (road.kind !== "street" || road.inCity) continue;
       for (const side of [-1, 1]) {
+        yield;
         let s = 24 + r() * 8;
         while (s < road.length - 18) {
           roadAt(road, s, spot);
@@ -350,7 +381,7 @@ export class Country {
           const radius = Math.hypot(w, d) / 2;
           if (outsideCity(p.x, p.z) < radius || shoreDistance(p.x, p.z) < 38 || this.reserved(p.x, p.z, radius)) continue;
           if (clearOfRoads(p.x, p.z, radius + 2) < radius + 1) continue;
-          if (this.houses.some((h) => Math.hypot(h.x - p.x, h.z - p.z) < Math.hypot(h.w, h.d) / 2 + radius)) continue;
+          if (this.nearHouse(p.x, p.z, radius)) continue;
           const yaw = Math.atan2(-spot.dz, spot.dx) + (side > 0 ? Math.PI : 0);
           const h = works ? 9 + r() * 6 : urban ? 14 + r() * 38 : shop ? 5 + r() * 4 : 3.8 + (r() < 0.55 ? 3 : 0);
           const style = works ? STYLE.corrugated : urban || shop ? STYLE.curtain : STYLE.punched;
@@ -390,10 +421,10 @@ export class Country {
     return this.storeHouse(x, z, w, d, h, yaw, color, roof, style, (x, z) => this.land.heightAt(x, z), false);
   }
 
-  addPlacedBuilding(b: PlacedBuilding, ground: (x: number, z: number) => number): ShadowCaster {
+  addPlacedBuilding(b: PlacedBuilding, ground: (x: number, z: number) => number): ShadowCaster | undefined {
     const { color, roof, style } = LOOKS[b.look];
     const house = this.storeHouse(b.x, b.z, b.w, b.d, b.h, b.turn * Math.PI / 180, color, roof, style, ground, true);
-    return this.installHouse(house);
+    return house.hidden ? undefined : this.installHouse(house);
   }
 
   private storeHouse(
@@ -401,13 +432,17 @@ export class Country {
     color: number, roof: number, style: number, ground: (x: number, z: number) => number,
     placed: boolean,
   ): House {
-    const heights = buildingCorners(x, z, w, d, yaw).map(([x, z]) => ground(x, z));
+    const corners = buildingCorners(x, z, w, d, yaw);
+    const heights = corners.map(([x, z]) => ground(x, z));
+    const radius = Math.hypot(w, d) / 2;
+    const inCutting = this.land.clearsScenery(x, z, radius) || corners.some(([x, z]) => Math.abs(this.land.groundShift(x, z)) > 0.5);
     const low = Math.min(...heights) - 0.3;
     const top = Math.max(...heights) + h;
     const house = {
       x, z, y: low, w, d, h: top - low, yaw, color, roof, style, placed,
       shadowHeight: (placed ? top - low : h) + 2,
-      hidden: !placed && cleared(CLEARINGS, x, z),
+      radius,
+      hidden: inCutting || (!placed && cleared(CLEARINGS, x, z)),
     };
     this.houses.push(house);
     return house;
@@ -429,17 +464,27 @@ export class Country {
 
   // --- Woods and furniture ----------------------------------------------------
 
+  private nearHouse(x: number, z: number, padding: number): boolean {
+    for (const house of this.houses) {
+      const dx = house.x - x, dz = house.z - z;
+      const reach = house.radius + padding;
+      if (Math.abs(dx) < reach && Math.abs(dz) < reach && Math.hypot(dx, dz) < reach) return true;
+    }
+    return false;
+  }
+
   private free(x: number, z: number, room: number): boolean {
     return (
       clearOfRoads(x, z, room + 1) > room &&
-      !this.houses.some((h) => Math.hypot(h.x - x, h.z - z) < Math.hypot(h.w, h.d) / 2 + 2) &&
+      !this.nearHouse(x, z, 2) &&
       !this.reserved(x, z, 4)
     );
   }
 
-  private plantTrees(): void {
+  private *plantTrees(): Generator<void> {
     const r = this.random;
     for (let k = 0; k < 14500 && this.trees.length < 2450; k++) {
+      if (k % 80 === 0) yield;
       const x = -960 + r() * (LAND_EAST + 950);
       const z = LAND_NORTH + 6 + r() * (1110 - LAND_NORTH);
       if (outsideCity(x, z) < 5 || !this.land.contains(x, z)) continue;
@@ -451,9 +496,10 @@ export class Country {
     }
   }
 
-  private placeLamps(): void {
+  private *placeLamps(): Generator<void> {
     for (const road of ROADS) {
       if (road.kind === "dirt") continue;
+      yield;
       const gap = road.kind === "highway" ? 58 : 44;
       let side = 1;
       for (let s = 42; s < road.length - 24; s += gap) {
@@ -545,8 +591,8 @@ export class Country {
     }
   }
 
-  finish(scene: THREE.Scene, shaded: (m: THREE.Material) => void, facade: THREE.Material, box: THREE.BufferGeometry, roof: THREE.BufferGeometry): void {
-    const flat = (tiles: Map<string, Batch>, offset: number) => {
+  *finish(scene: THREE.Scene, shaded: (m: THREE.Material) => void, facade: THREE.Material, box: THREE.BufferGeometry, roof: THREE.BufferGeometry): Generator<void> {
+    const flat = function* (this: Country, tiles: Map<string, Batch>, offset: number) {
       const material = new THREE.MeshLambertMaterial({
         vertexColors: true, polygonOffset: true, polygonOffsetFactor: offset, polygonOffsetUnits: offset * 2,
       });
@@ -556,11 +602,12 @@ export class Country {
         mesh.geometry.computeBoundingSphere();
         this.details.push({ mesh, range: tiles === this.paint ? 160 : 320 });
         scene.add(mesh);
+        yield;
       }
       tiles.clear();
     };
-    flat(this.surface, -2);
-    flat(this.paint, -4);
+    yield* flat.call(this, this.surface, -2);
+    yield* flat.call(this, this.paint, -4);
     scene.add(new THREE.Mesh(this.solid.build(), new THREE.MeshLambertMaterial({ vertexColors: true })));
 
     // Group the houses by neighbourhood so whole streets can be culled together.
@@ -597,6 +644,7 @@ export class Country {
         roofs.setColorAt(n++, color.setHex(h.roof));
       });
       scene.add(bodies);
+      yield;
     }
     roofs.count = n;
     if (n) scene.add(roofs);
