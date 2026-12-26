@@ -6,6 +6,7 @@ import { Traffic } from "../city/traffic";
 import { Pedestrians } from "../city/pedestrians";
 import { Races } from "../races";
 import { Rivals } from "../rivals";
+import { Police } from "../police";
 import { HiddenCars, type Garage, clearOfHidingSpots } from "../hidden-cars";
 import { Surprises, clearOfSurpriseSpots } from "../surprises";
 import { WorldEvents } from "../events";
@@ -52,6 +53,7 @@ export class CityPlace extends Place {
   pedestrians!: Pedestrians;
   races!: Races;
   rivals!: Rivals;
+  police!: Police;
   hiddenCars!: HiddenCars;
   surprises!: Surprises;
   events!: WorldEvents;
@@ -83,6 +85,7 @@ export class CityPlace extends Place {
     this.pedestrians = new Pedestrians(scene, heightAt);
     this.races = new Races(scene, heightAt);
     this.rivals = new Rivals(scene, rapier, world, heightAt, (x, y, z) => city.isWater(x, y, z), KERB_GROUP);
+    this.police = new Police(scene, rapier, world, heightAt, (x, y, z) => city.isWater(x, y, z), KERB_GROUP);
     yield;
     this.hiddenCars = new HiddenCars(scene, rapier, world, heightAt, garage);
     yield;

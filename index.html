@@ -102,6 +102,34 @@
       .money-chip.earn b { color: var(--ok); }
       @keyframes chip-in { from { opacity: 0; transform: translateY(-6px); } }
 
+      #police-bar {
+        position: absolute; top: 18px; left: 50%; transform: translateX(-50%);
+        display: flex; align-items: center; gap: 11px; padding: 8px 16px; border-radius: 10px;
+        background: var(--ink); border: 1px solid rgba(255, 255, 255, 0.16);
+        box-shadow: 0 6px 24px rgba(0, 0, 0, 0.4); font-size: 14px; font-weight: 700;
+      }
+      #police-beacons { display: flex; gap: 5px; }
+      .beacon { width: 9px; height: 9px; border-radius: 50%; }
+      .beacon.red { background: #ff3b47; animation: siren-r 0.45s infinite alternate; }
+      .beacon.blue { background: #3b9eff; animation: siren-b 0.45s infinite alternate; }
+      @keyframes siren-r { from { opacity: 1; } to { opacity: 0.25; } }
+      @keyframes siren-b { from { opacity: 0.25; } to { opacity: 1; } }
+      #police-meter {
+        width: 82px; height: 6px; border-radius: 99px; background: rgba(255, 255, 255, 0.16);
+        overflow: hidden;
+      }
+      #police-fill { height: 100%; width: 0%; border-radius: 99px; background: #3b9eff; transition: width 0.12s; }
+      #police-bar.bust #police-fill { background: #ff5555; }
+      #police-bar.escape #police-fill { background: var(--ok); }
+      #police-hint { font-size: 12px; font-weight: 550; color: var(--dim); }
+      #map-panel .toggle-btn {
+        font: inherit; font-weight: 650; color: var(--text); cursor: pointer;
+        padding: 2px 10px; border-radius: 6px; background: rgba(255, 255, 255, 0.1);
+        border: 1px solid var(--line); pointer-events: auto;
+      }
+      #map-panel .toggle-btn:hover { background: rgba(255, 255, 255, 0.18); }
+      #map-panel .toggle-btn.on { border-color: rgba(126, 231, 135, 0.45); color: var(--ok); }
+
       #intro {
         position: absolute; left: 50%; top: 18px; transform: translateX(-50%); width: max-content;
         padding: 11px 18px; border-radius: 10px; background: var(--ink);
@@ -270,6 +298,12 @@
         </div>
         <div id="money-feed" role="status" aria-live="polite"></div>
       </div>
+      <div id="police-bar" hidden>
+        <span id="police-beacons" aria-hidden="true"><span class="beacon red"></span><span class="beacon blue"></span></span>
+        <span id="police-label">Police chase</span>
+        <div id="police-meter" hidden><div id="police-fill"></div></div>
+        <span id="police-hint">Lose them in alleys, tunnels or jumps</span>
+      </div>
       <div id="intro">
         <span><kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> drive</span>
         <span><kbd>Space</kbd> handbrake</span>
@@ -324,6 +358,7 @@
             <dt>Start a race</dt><dd><kbd>E</kbd> at a start point</dd>
             <dt>Take a hidden car</dt><dd><kbd>E</kbd> beside it</dd>
             <dt>Switch cars</dt><dd><kbd>V</kbd></dd>
+            <dt>Police on or off</dt><dd><kbd>L</kbd></dd>
             <dt>Leave a race</dt><dd><kbd>Esc</kbd></dd>
             <dt>Camera</dt><dd><kbd>C</kbd></dd>
             <dt>Graphics quality</dt><dd><kbd>G</kbd></dd>

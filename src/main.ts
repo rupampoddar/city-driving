@@ -354,8 +354,10 @@ async function boot(): Promise<void> {
 
   function startRace(race: RaceDef, seedOffset?: number): void {
     if (!cityPlace) return;
-    const { events, traffic, races, rivals } = cityPlace;
+    const { events, traffic, races, rivals, police } = cityPlace;
     events.clear();
+    police.clear();
+    ui.police(police.status);
     audio.setSiren(null);
     ui.dismissIntro();
     ui.hideRace();
@@ -375,7 +377,27 @@ async function boot(): Promise<void> {
   }
 
   function bindCity(city: CityPlace): void {
-    const { races, rivals, traffic, surprises, events } = city;
+    const { races, rivals, police, traffic, surprises, events } = city;
+    police.onStart = () => {
+      ui.toast("Police chase!", "Lose them through alleys, tunnels or jumps. Press L for calm driving.");
+      audio.chime([587, 440], 0.08, 0.14);
+    };
+    police.onEscape = () => {
+      fines.heat = 0;
+      wallet.earn(200, "Escaped police");
+      audio.chime([523, 659, 784, 1047], 0.09, 0.16);
+      ui.toast("Escaped!", "You shook the police · +$200.");
+    };
+    police.onBust = () => {
+      fines.heat = 0;
+      wallet.breakCleanStreak();
+      const { paid } = wallet.spend(200, "Pulled over", "fine");
+      audio.fine();
+      ui.toast("Pulled over", paid > 0 ? `-$${paid} fine · free to go.` : "Warning issued · free to go.");
+    };
+    police.onJumpShake = () => {
+      ui.toast("Jump shook them!", "Keep out of sight to escape.");
+    };
     races.onCount = (n) => {
       ui.counting(n);
       audio.chime([n > 0 ? 440 : 880], 0.09, 0.2);
@@ -463,6 +485,18 @@ async function boot(): Promise<void> {
   }
   input.onPress("KeyH", soundHorn);
   input.onPress("KeyV", switchCar);
+  function togglePolice(): void {
+    if (!cityPlace) return;
+    const on = cityPlace.police.toggle();
+    if (!on) {
+      fines.heat = 0;
+      ui.police(cityPlace.police.status);
+    }
+    if (ui.mapOpen) drawFullMap(vehicle.position.x, vehicle.position.z, headingYaw());
+    ui.toast(on ? "Police on" : "Police off", on ? "Watch your driving — chases are active." : "Calm free driving — no chases.");
+  }
+  ui.onTogglePolice = togglePolice;
+  input.onPress("KeyL", togglePolice);
   input.onPress("KeyC", () => chase.cycleMode());
   input.onPress("KeyN", () => ui.toast(audio.toggleMute() ? "Sound off" : "Sound on"));
   input.onPress("KeyP", () => (paused = !paused));
@@ -572,20 +606,24 @@ async function boot(): Promise<void> {
     vehicle.update(held ? HOLD : state, FIXED_DT, salty ? 0.78 : 1, damage.engineScale(vehicle.spec.id));
     probe.heading.set(0, 0, -1).applyQuaternion(vehicle.quaternion).setY(0).normalize();
     let carHits = 0;
+    const inTunnelPre = cityPlace?.city.hiddenTunnels.inside(vehicle.position.x, vehicle.position.y, vehicle.position.z) !== null;
     if (cityPlace) {
-      const { events, traffic, city, races, rivals } = cityPlace;
+      const { events, traffic, city, races, rivals, police } = cityPlace;
       if (races.phase !== "roam") {
         rivals.preStep(FIXED_DT, races.phase, vehicle.position, races.collected.filter(Boolean).length, traffic, city.drawbridge);
       }
+      police.preStep(FIXED_DT, roaming, fines.heat, vehicle.position, velocity, inTunnelPre, traffic, city.drawbridge);
       events.step(FIXED_DT, roaming, probe, traffic, city.drawbridge);
-      carHits = traffic.step(FIXED_DT, probe, events.hazard(), rivals.probes());
+      const otherCars = police.active ? [...rivals.probes(), ...police.probes()] : rivals.probes();
+      carHits = traffic.step(FIXED_DT, probe, events.hazard(), otherCars);
     }
 
     const before = vehicle.body.linvel();
     world.step();
     vehicle.syncTransform();
-    if (cityPlace && cityPlace.races.phase !== "roam") {
-      cityPlace.rivals.postStep(FIXED_DT, cityPlace.races.phase);
+    if (cityPlace) {
+      if (cityPlace.races.phase !== "roam") cityPlace.rivals.postStep(FIXED_DT, cityPlace.races.phase);
+      cityPlace.police.postStep(FIXED_DT, vehicle.position, cityPlace.traffic);
     }
     const after = vehicle.body.linvel();
     velocity.set(after.x, after.y, after.z);
@@ -610,11 +648,12 @@ async function boot(): Promise<void> {
     let propHits = 0;
     let pedDodges = 0;
     if (cityPlace) {
-      const { props, events, hiddenCars, surprises, races, repairShops, pedestrians, rivals } = cityPlace;
+      const { props, events, hiddenCars, surprises, races, repairShops, pedestrians, rivals, police } = cityPlace;
       const toppled = props.step(vehicle.position);
       if (toppled.fresh > 0) audio.clatter();
       propHits = toppled.nearPlayer;
-      pedDodges = pedestrians.update(FIXED_DT, vehicle.position, velocity, simSeconds < hornUntil, events.hazard(), rivals.pedestrianHazards());
+      const pedCars = police.active ? [...rivals.pedestrianHazards(), ...police.pedestrianHazards()] : rivals.pedestrianHazards();
+      pedDodges = pedestrians.update(FIXED_DT, vehicle.position, velocity, simSeconds < hornUntil, events.hazard(), pedCars);
       if (vehicle.telemetry.speed < 1.5 && vehicle.telemetry.wheelsOnGround < 4) {
         props.slipOutFromUnder(vehicle.body.collider(0));
         events.slipOutFromUnder(vehicle.body.collider(0));
@@ -732,6 +771,7 @@ async function boot(): Promise<void> {
     const toast = city.surprises.recordJump(x0, z0, z, metres, vehicle.spec, record);
     if (toast.fanfare) audio.chime([587, 880], 0.08, 0.15);
     if (toast.reward) wallet.earn(toast.reward.amount, toast.reward.label);
+    city.police.onPlayerJump(metres);
     ui.toast(toast.title, toast.detail);
   }
 
@@ -792,6 +832,8 @@ async function boot(): Promise<void> {
       get traffic() { return cityPlace!.traffic; },
       get races() { return cityPlace!.races; },
       get rivals() { return cityPlace?.rivals; },
+      get police() { return cityPlace?.police; },
+      togglePolice,
       get hiddenCars() { return cityPlace!.hiddenCars; },
       get surprises() { return cityPlace!.surprises; },
       get hiddenTunnels() { return cityPlace?.city.hiddenTunnels; },
@@ -963,10 +1005,11 @@ async function boot(): Promise<void> {
     chase.update(position, quaternion, velocity, vehicle.telemetry, dt);
     const view = renderScene();
     if (cityPlace && view === scene) {
-      const { props, traffic, events, surprises, city, races, rivals, hiddenCars, repairShops } = cityPlace;
+      const { props, traffic, events, surprises, city, races, rivals, police, hiddenCars, repairShops } = cityPlace;
       props.render(chase.camera);
       traffic.render();
       rivals.render(alpha);
+      police.render(alpha);
       events.render(seconds);
       surprises.render(chase.camera.position, seconds);
       city.render(chase.camera.position, seconds);
@@ -978,7 +1021,10 @@ async function boot(): Promise<void> {
     if (place.kind === "desert" && view === scene) place.render(chase.camera);
     if (place.kind === "mountain" && view === scene) place.render(chase.camera, seconds);
     audio.update(vehicle.telemetry);
-    audio.setSiren(cityPlace?.events.sirenDistance ?? null, dt);
+    const eventSiren = cityPlace?.events.sirenDistance ?? null;
+    const copSiren = cityPlace?.police.nearestDistance ?? null;
+    const sirenDist = eventSiren !== null && copSiren !== null ? Math.min(eventSiren, copSiren) : (copSiren ?? eventSiren);
+    audio.setSiren(sirenDist, dt);
     renderer.render(view, chase.camera);
 
     if (devMode) {
@@ -995,6 +1041,7 @@ async function boot(): Promise<void> {
         cityPlace?.races, cityPlace?.events.dashTarget,
         cityPlace?.city.hiddenTunnels.foundTunnels(), cityPlace?.rivals.mapMarkers(),
         cityPlace?.repairShops.markers, damage.damageOf(vehicle.spec.id) >= 40,
+        cityPlace?.police.mapMarkers(),
       );
     }
     if (ui.mapOpen) drawFullMap(position.x, position.z, yaw);
@@ -1038,6 +1085,9 @@ async function boot(): Promise<void> {
         ? []
         : cityPlace.rivals.standings(vehicle.position, cityPlace.races.collected, cityPlace.races.result?.seconds ?? null);
       ui.race(cityPlace.races, aim, cityPlace.hiddenCars, cityPlace.events.dashOffer, standings);
+      ui.police(cityPlace.police.status);
+    } else {
+      ui.police({ enabled: false, phase: "idle", escapeProgress: 0, bustProgress: 0, spotted: false, nearestDistance: null });
     }
     if (!introGone && simSeconds > 14) {
       introGone = true;
@@ -1046,11 +1096,15 @@ async function boot(): Promise<void> {
   }
 
   function drawFullMap(x: number, z: number, yaw: number): void {
-    ui.record(damage.conditionOf(vehicle.spec.id), wallet.balance, wallet.sessionEarned, fines.sessionTotal, fines.lifetimeTotal, damage.repairs);
+    ui.record(
+      damage.conditionOf(vehicle.spec.id), wallet.balance, wallet.sessionEarned,
+      fines.sessionTotal, fines.lifetimeTotal, damage.repairs,
+      cityPlace?.police.enabled ?? true,
+    );
     map.drawFull(x, z, yaw, cityPlace?.races, cityPlace?.surprises.foundTraps(vehicle.spec.id),
       cityPlace?.surprises.foundJumps(vehicle.spec.id), cityPlace?.events.dashTarget,
       cityPlace?.city.hiddenTunnels.foundTunnels(), cityPlace?.rivals.mapMarkers(),
-      cityPlace?.repairShops.markers);
+      cityPlace?.repairShops.markers, cityPlace?.police.mapMarkers());
   }
 
   function cancelBuild(): void {
@@ -1164,6 +1218,8 @@ async function boot(): Promise<void> {
         ui.toast("Race ended", "You entered the tunnel.");
       }
       cityPlace.events.clear();
+      cityPlace.police.clear();
+      ui.police(cityPlace.police.status);
       airborne = null;
     }
     activeCorridor = corridor;
