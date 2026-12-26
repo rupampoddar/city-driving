@@ -24,6 +24,7 @@ import { CLIMB } from "./city/hill";
 import { COAST, ROADS } from "./city/roads";
 import type { FoundTunnel } from "./city/hidden-tunnels";
 import { RACES, type RacePoint, type Races } from "./races";
+import type { MapPoliceMarker } from "./police";
 import type { MapRepairMarker } from "./repair-shops";
 import type { MapRivalMarker } from "./rivals";
 import type { MapJumpMarker, MapTrapMarker } from "./surprises";
@@ -96,6 +97,7 @@ export class CityMap {
     rivals: readonly MapRivalMarker[] = [],
     repairShops: readonly MapRepairMarker[] = [],
     damaged = false,
+    police: readonly MapPoliceMarker[] = [],
   ): void {
     const ctx = this.mini;
     const size = this.miniSize;
@@ -167,6 +169,10 @@ export class CityMap {
       repairBadge(ctx, mx, my, off ? 5 : 6.5);
     }
 
+    for (const cop of police) {
+      mark(cop, cop.flashBlue ? "#3b9eff" : "#ff3b47", true);
+    }
+
     if (this.placeKind === "desert") {
       for (const point of desertMarkers) mark(point, "#ffe1ad", false);
       mark(tunnel[tunnel.length - 1], COLORS.gate, false);
@@ -191,6 +197,7 @@ export class CityMap {
     tunnels: readonly FoundTunnel[] = [],
     rivals: readonly MapRivalMarker[] = [],
     repairShops: readonly MapRepairMarker[] = [],
+    police: readonly MapPoliceMarker[] = [],
   ): void {
     const ctx = this.full;
     const size = this.fullSize;
@@ -373,6 +380,10 @@ export class CityMap {
         const [mx, my] = to(rival);
         dot(ctx, mx, my, 6, rival.hex);
       }
+    }
+    for (const cop of police) {
+      const [mx, my] = to(cop);
+      dot(ctx, mx, my, 6.5, cop.flashBlue ? "#3b9eff" : "#ff3b47");
     }
     const [px, py] = to({ x, z });
     arrow(ctx, px, py, yaw, 10);

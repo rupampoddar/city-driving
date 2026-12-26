@@ -177,6 +177,11 @@ export class CarMesh {
     this.updateShadow(position, quaternion, wheels);
   }
 
+  /** Attaches an accessory (such as a roof lightbar) that moves and tilts with the chassis. */
+  attachRoof(object: THREE.Object3D): void {
+    this.chassis.add(object);
+  }
+
   /** Applies a fresh body-paint coat while preserving glass, trim, stripes and wheels. */
   repaint(hex: number): void {
     if (!this.baseColors || !this.paintMask) return;

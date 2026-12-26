@@ -3,6 +3,7 @@ import type { CarSpec } from "./cars";
 import type { District } from "./city/layout";
 import type { HiddenCars } from "./hidden-cars";
 import { formatTime, medalFor, type RaceDef, type Races } from "./races";
+import type { PoliceStatus } from "./police";
 import type { MoneyEvent } from "./wallet";
 import { ordinal, type RaceStanding } from "./rivals";
 import type { DiscoverySummary } from "./surprises";
@@ -41,6 +42,12 @@ export class GameUi {
   private readonly condValue = $("cond-value");
   private readonly cashValue = $("cash-value");
   private readonly moneyFeed = $("money-feed");
+  private readonly policeBar = $("police-bar");
+  private readonly policeLabel = $("police-label");
+  private readonly policeMeter = $("police-meter");
+  private readonly policeFill = $("police-fill");
+  private readonly policeHint = $("police-hint");
+  onTogglePolice?: () => void;
   private promptId = "";
   private toastTimer = 0;
   private countTimer = 0;
@@ -203,6 +210,33 @@ export class GameUi {
     this.moneyFeed.replaceChildren();
   }
 
+  /** Compact top-center chase pill (hidden when idle or police off). */
+  police(status: PoliceStatus): void {
+    const active = status.enabled && status.phase !== "idle";
+    this.policeBar.hidden = !active;
+    if (!active) return;
+    this.dismissIntro();
+    const busting = status.bustProgress > 0.05;
+    const escaping = !busting && status.phase === "cooldown";
+    this.policeBar.classList.toggle("bust", busting);
+    this.policeBar.classList.toggle("escape", escaping);
+    if (busting) {
+      text(this.policeLabel, "Pulled over…");
+      this.policeMeter.hidden = false;
+      this.policeFill.style.width = `${Math.round(status.bustProgress * 100)}%`;
+      text(this.policeHint, "Hit the gas!");
+    } else if (escaping) {
+      text(this.policeLabel, "Escaping…");
+      this.policeMeter.hidden = false;
+      this.policeFill.style.width = `${Math.round(status.escapeProgress * 100)}%`;
+      text(this.policeHint, "Stay out of sight");
+    } else {
+      text(this.policeLabel, "Police chase");
+      this.policeMeter.hidden = true;
+      text(this.policeHint, "Alleys, tunnels or jumps · L off");
+    }
+  }
+
   /** Driving record section on the M map panel. */
   record(
     condition: number,
@@ -211,6 +245,7 @@ export class GameUi {
     sessionFines: number,
     lifetimeFines: number,
     repairs: number,
+    policeEnabled: boolean,
   ): void {
     const items: HTMLLIElement[] = [];
     const add = (label: string, value: string) => {
@@ -224,6 +259,16 @@ export class GameUi {
     add("Car condition", `${Math.max(0, Math.min(100, Math.round(condition)))}%${condition < 100 ? " · visit green Repair bay" : ""}`);
     add("Fines", `${sessionFines > 0 ? `$${sessionFines} now` : "Clean drive"} · $${lifetimeFines} total`);
     add("Repairs", String(repairs));
+    const pRow = document.createElement("li");
+    const pb = document.createElement("b");
+    pb.textContent = "Police";
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `toggle-btn${policeEnabled ? " on" : ""}`;
+    btn.textContent = policeEnabled ? "On (press L to turn off)" : "Off (press L to turn on)";
+    btn.addEventListener("click", () => this.onTogglePolice?.());
+    pRow.append(pb, btn);
+    items.push(pRow);
     $("record").replaceChildren(...items);
   }
 
