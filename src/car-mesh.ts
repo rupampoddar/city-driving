@@ -39,15 +39,20 @@ const BODY_PAINTS: Record<CarId, readonly number[]> = {
 
 const _c0 = new THREE.Color();
 const _c1 = new THREE.Color();
+const SCUFF_R = 0.14;
+const SCUFF_G = 0.15;
+const SCUFF_B = 0.17;
 
 export class CarMesh {
   readonly root = new THREE.Group();
   readonly shadow: THREE.Mesh;
   paintColor: number | null = null;
+  private damageLevel = 0;
   private readonly chassis = new THREE.Group();
   private readonly bodyGeometry: THREE.BufferGeometry;
   private readonly baseColors: Float32Array | null;
   private readonly paintMask: Uint8Array | null;
+  private readonly scuffWeights: Float32Array | null;
   private readonly wheelMeshes: THREE.Mesh[] = [];
   /** Wheel centres re-derived from the interpolated chassis, not the physics one. */
   private readonly wheelCenters: THREE.Vector3[] = [];
@@ -65,9 +70,12 @@ export class CarMesh {
     this.chassis.add(new THREE.Mesh(model.body, material));
     if (!ghost) {
       const colorAttr = model.body.getAttribute("color") as THREE.BufferAttribute;
+      const posAttr = model.body.getAttribute("position") as THREE.BufferAttribute;
       this.baseColors = Float32Array.from(colorAttr.array as Float32Array);
       const targets = BODY_PAINTS[spec.id].map((hex) => new THREE.Color(hex));
       const mask = new Uint8Array(colorAttr.count);
+      const scuff = new Float32Array(colorAttr.count);
+      const [hw, hh, hl] = spec.shape.half;
       for (let i = 0; i < colorAttr.count; i++) {
         const r = this.baseColors[i * 3];
         const g = this.baseColors[i * 3 + 1];
@@ -79,8 +87,18 @@ export class CarMesh {
             break;
           }
         }
+        // Deterministic fender/bumper/corner scuff map (heavier on lower body & nose).
+        const px = posAttr.getX(i);
+        const py = posAttr.getY(i);
+        const pz = posAttr.getZ(i);
+        const frontBias = pz < -hl * 0.25 ? 1.15 : Math.abs(pz) > hl * 0.55 ? 0.9 : 0.55;
+        const lowBias = py < hh * 0.35 ? 1.1 : 0.45;
+        const sideBias = Math.abs(px) > hw * 0.65 ? 1.05 : 0.65;
+        const patch = Math.abs(Math.sin(px * 4.7 + pz * 3.1) * Math.cos(py * 5.3 - pz * 2.4));
+        scuff[i] = Math.min(1, patch * frontBias * lowBias * sideBias * (mask[i] > 0 ? 1.2 : 0.45));
       }
       this.paintMask = mask;
+      this.scuffWeights = scuff;
       this.chassis.add(
         new THREE.Mesh(model.head, new THREE.MeshBasicMaterial({ vertexColors: true })),
         new THREE.Mesh(model.tail, this.brakeLights),
@@ -88,6 +106,7 @@ export class CarMesh {
     } else {
       this.baseColors = null;
       this.paintMask = null;
+      this.scuffWeights = null;
     }
     this.root.add(this.chassis);
 
@@ -161,20 +180,54 @@ export class CarMesh {
   /** Applies a fresh body-paint coat while preserving glass, trim, stripes and wheels. */
   repaint(hex: number): void {
     if (!this.baseColors || !this.paintMask) return;
+    this.paintColor = hex;
+    this.applyColors();
+  }
+
+  /** Layers progressive fender/bumper scuffs onto body paint (0 = clean, 1 = battered). */
+  setDamage(damage01: number): void {
+    const next = THREE.MathUtils.clamp(damage01, 0, 1);
+    if (Math.abs(next - this.damageLevel) < 0.01) return;
+    this.damageLevel = next;
+    this.applyColors();
+  }
+
+  private applyColors(): void {
+    if (!this.baseColors || !this.paintMask || !this.scuffWeights) return;
     const attr = this.bodyGeometry.getAttribute("color") as THREE.BufferAttribute;
     const arr = attr.array as Float32Array;
-    _c0.setHex(hex);
-    _c1.copy(_c0).offsetHSL(0, -0.04, 0.08);
+    const repainted = this.paintColor !== null;
+    if (repainted) {
+      _c0.setHex(this.paintColor!);
+      _c1.copy(_c0).offsetHSL(0, -0.04, 0.08);
+    }
+    const dmg = this.damageLevel;
     for (let i = 0; i < this.paintMask.length; i++) {
       const m = this.paintMask[i];
-      if (m === 0) continue;
-      const c = m === 1 ? _c0 : _c1;
-      arr[i * 3] = c.r;
-      arr[i * 3 + 1] = c.g;
-      arr[i * 3 + 2] = c.b;
+      let r = this.baseColors[i * 3];
+      let g = this.baseColors[i * 3 + 1];
+      let b = this.baseColors[i * 3 + 2];
+      if (repainted && m > 0) {
+        const c = m === 1 ? _c0 : _c1;
+        r = c.r;
+        g = c.g;
+        b = c.b;
+      }
+      if (dmg > 0) {
+        // Scuffs show first on exposed corners/nose, deepening as damage rises.
+        const w = this.scuffWeights[i];
+        const blend = THREE.MathUtils.clamp((dmg * 1.18 - (1 - w) * 0.45) * 0.82, 0, 0.78);
+        if (blend > 0) {
+          r += (SCUFF_R - r) * blend;
+          g += (SCUFF_G - g) * blend;
+          b += (SCUFF_B - b) * blend;
+        }
+      }
+      arr[i * 3] = r;
+      arr[i * 3 + 1] = g;
+      arr[i * 3 + 2] = b;
     }
     attr.needsUpdate = true;
-    this.paintColor = hex;
   }
 
   private updateShadow(

@@ -225,8 +225,8 @@ export class Props {
     }
   }
 
-  /** After the world step: follow whatever is awake. Returns how many were newly hit. */
-  step(player: THREE.Vector3): number {
+  /** After the world step: follow whatever is awake. Returns how many were newly hit (total and near player). */
+  step(player: THREE.Vector3): { fresh: number; nearPlayer: number } {
     for (const prop of this.toSleep) {
       prop.body.setLinvel({ x: 0, y: 0, z: 0 }, false);
       prop.body.setAngvel({ x: 0, y: 0, z: 0 }, false);
@@ -234,6 +234,7 @@ export class Props {
     }
     this.toSleep.clear();
     let fresh = 0;
+    let nearPlayer = 0;
     this.world.forEachActiveRigidBody((body) => {
       const prop = this.byHandle.get(body.handle);
       if (!prop) return;
@@ -246,6 +247,7 @@ export class Props {
         this.moved.add(prop);
         this.toppled++;
         fresh++;
+        if (_position.distanceToSquared(player) < 9.5 * 9.5) nearPlayer++;
       }
     });
     for (const prop of this.moved) {
@@ -257,7 +259,7 @@ export class Props {
       const t = prop.body.translation();
       if (Math.hypot(t.x - player.x, t.z - player.z) > CLEAR_OF_CAR) this.solidify(prop);
     }
-    return fresh;
+    return { fresh, nearPlayer };
   }
 
   /** Drops a car back on its wheels when it is sitting on a table or a crate. */
