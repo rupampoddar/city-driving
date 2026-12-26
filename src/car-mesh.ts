@@ -151,6 +151,7 @@ export class CarMesh {
     quaternion: THREE.Quaternion,
     wheels: readonly WheelState[],
     braking: boolean,
+    night = false,
   ): void {
     this.chassis.position.copy(position);
     this.chassis.quaternion.copy(quaternion);
@@ -173,7 +174,7 @@ export class CarMesh {
       mesh.quaternion.copy(quaternion).multiply(_steerQuat).multiply(_spinQuat);
     }
 
-    this.brakeLights.color.setHex(braking ? 0xff3b2f : 0x3d0a06);
+    this.brakeLights.color.setHex(braking ? 0xff3b2f : night ? 0x991b14 : 0x3d0a06);
     this.updateShadow(position, quaternion, wheels);
   }
 

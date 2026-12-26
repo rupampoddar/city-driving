@@ -23,6 +23,7 @@ import { GameUi } from "./game-ui";
 import { DamageTracker, HoodSmoke } from "./damage";
 import { Fines } from "./fines";
 import { Wallet } from "./wallet";
+import { Weather } from "./weather";
 import { RACES, type RaceDef } from "./races";
 import type { EventKind } from "./events";
 import { HAZE_FAR, HAZE_NEAR, SUN_DIRECTION } from "./city/geometry";
@@ -193,6 +194,10 @@ async function boot(): Promise<void> {
   player.add(hoodSmoke.mesh);
   const fines = new Fines();
   const wallet = new Wallet();
+  const weather = new Weather();
+  player.add(weather.rainMesh, weather.headlightMesh);
+  weather.applyScene(scene, place.kind);
+  weather.applyScene(tunnelScene, "tunnel");
   const ghost = new GhostReplay();
   ghost.addTo(player);
 
@@ -497,6 +502,24 @@ async function boot(): Promise<void> {
   }
   ui.onTogglePolice = togglePolice;
   input.onPress("KeyL", togglePolice);
+  function toggleNight(): void {
+    const night = weather.toggleNight();
+    weather.applyScene(scene, place.kind);
+    weather.applyScene(tunnelScene, "tunnel");
+    if (ui.mapOpen) drawFullMap(vehicle.position.x, vehicle.position.z, headingYaw());
+    ui.toast(night ? "Night" : "Day", night ? "Headlights and city lights on." : "Daylight restored.");
+  }
+  function toggleRain(): void {
+    const rain = weather.toggleRain();
+    weather.applyScene(scene, place.kind);
+    weather.applyScene(tunnelScene, "tunnel");
+    if (ui.mapOpen) drawFullMap(vehicle.position.x, vehicle.position.z, headingYaw());
+    ui.toast(rain ? "Rain" : "Clear weather", rain ? "Wet roads — slightly looser grip." : "Dry tarmac.");
+  }
+  ui.onToggleNight = toggleNight;
+  ui.onToggleRain = toggleRain;
+  input.onPress("KeyT", toggleNight);
+  input.onPress("KeyU", toggleRain);
   input.onPress("KeyC", () => chase.cycleMode());
   input.onPress("KeyN", () => ui.toast(audio.toggleMute() ? "Sound off" : "Sound on"));
   input.onPress("KeyP", () => (paused = !paused));
@@ -603,7 +626,8 @@ async function boot(): Promise<void> {
     const roaming = cityPlace ? cityPlace.races.phase === "roam" : true;
     cityPlace?.city.step(FIXED_DT);
     const salty = place.kind === "desert" && onSalt(vehicle.position.x, vehicle.position.z);
-    vehicle.update(held ? HOLD : state, FIXED_DT, salty ? 0.78 : 1, damage.engineScale(vehicle.spec.id));
+    const grip = (salty ? 0.78 : 1) * (weather.rain ? 0.88 : 1);
+    vehicle.update(held ? HOLD : state, FIXED_DT, grip, damage.engineScale(vehicle.spec.id));
     probe.heading.set(0, 0, -1).applyQuaternion(vehicle.quaternion).setY(0).normalize();
     let carHits = 0;
     const inTunnelPre = cityPlace?.city.hiddenTunnels.inside(vehicle.position.x, vehicle.position.y, vehicle.position.z) !== null;
@@ -834,6 +858,17 @@ async function boot(): Promise<void> {
       get rivals() { return cityPlace?.rivals; },
       get police() { return cityPlace?.police; },
       togglePolice,
+      weather: {
+        get night() { return weather.night; },
+        get rain() { return weather.rain; },
+        set: (night: boolean, rain: boolean) => {
+          weather.set(night, rain);
+          weather.applyScene(scene, place.kind);
+          weather.applyScene(tunnelScene, "tunnel");
+        },
+        toggleNight,
+        toggleRain,
+      },
       get hiddenCars() { return cityPlace!.hiddenCars; },
       get surprises() { return cityPlace!.surprises; },
       get hiddenTunnels() { return cityPlace?.city.hiddenTunnels; },
@@ -1000,10 +1035,12 @@ async function boot(): Promise<void> {
     quaternion.slerpQuaternions(vehicle.prevQuaternion, vehicle.quaternion, alpha);
     const seconds = simSeconds + alpha * FIXED_DT;
 
-    carMesh.update(position, quaternion, vehicle.wheels, vehicle.telemetry.brake > 0.05);
+    carMesh.update(position, quaternion, vehicle.wheels, vehicle.telemetry.brake > 0.05, weather.night);
     hoodSmoke.update(dt, position, quaternion, velocity, vehicle.spec, damage.damageOf(vehicle.spec.id));
     chase.update(position, quaternion, velocity, vehicle.telemetry, dt);
     const view = renderScene();
+    const underRoof = view === tunnelScene || Boolean(cityPlace?.city.hiddenTunnels.inside(position.x, position.y, position.z));
+    weather.update(dt, chase.camera.position, position, quaternion, vehicle.wheels, vehicle.spec.shape.wheelRadius, underRoof);
     if (cityPlace && view === scene) {
       const { props, traffic, events, surprises, city, races, rivals, police, hiddenCars, repairShops } = cityPlace;
       props.render(chase.camera);
@@ -1025,6 +1062,7 @@ async function boot(): Promise<void> {
     const copSiren = cityPlace?.police.nearestDistance ?? null;
     const sirenDist = eventSiren !== null && copSiren !== null ? Math.min(eventSiren, copSiren) : (copSiren ?? eventSiren);
     audio.setSiren(sirenDist, dt);
+    audio.setRain(weather.rain ? (underRoof ? 0.18 : 1) : 0);
     renderer.render(view, chase.camera);
 
     if (devMode) {
@@ -1100,6 +1138,8 @@ async function boot(): Promise<void> {
       damage.conditionOf(vehicle.spec.id), wallet.balance, wallet.sessionEarned,
       fines.sessionTotal, fines.lifetimeTotal, damage.repairs,
       cityPlace?.police.enabled ?? true,
+      weather.night,
+      weather.rain,
     );
     map.drawFull(x, z, yaw, cityPlace?.races, cityPlace?.surprises.foundTraps(vehicle.spec.id),
       cityPlace?.surprises.foundJumps(vehicle.spec.id), cityPlace?.events.dashTarget,
@@ -1183,6 +1223,7 @@ async function boot(): Promise<void> {
     scene = next.scene;
     world = next.world;
     map = nextMap;
+    weather.applyScene(scene, next.kind);
     if (player.parent !== tunnelScene) mountShared(scene, place.kind);
     if (cityPlace) {
       bindCity(cityPlace);
