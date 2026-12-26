@@ -200,13 +200,17 @@ export class Vehicle {
     this.applyMassProperties();
   }
 
-  shiftX(dx: number): void {
+  shift(dx: number, dz: number): void {
     this.position.x += dx;
+    this.position.z += dz;
     this.prevPosition.x += dx;
+    this.prevPosition.z += dz;
     this.body.setTranslation(this.position, true);
     for (const wheel of this.wheels) {
       wheel.center.x += dx;
+      wheel.center.z += dz;
       wheel.contactPoint.x += dx;
+      wheel.contactPoint.z += dz;
     }
   }
 

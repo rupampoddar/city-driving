@@ -123,21 +123,23 @@ export class SkidMarks {
     this.geometry.getAttribute("color").needsUpdate = true;
   }
 
-  keepTunnel(minX: number, maxX: number): void {
+  keepTunnel(axis: "x" | "z", min: number, max: number): void {
+    const offset = axis === "x" ? 0 : 2;
     for (let i = 0; i < MAX_MARKS; i++) {
-      const x = this.positions[i * VERTS_PER_MARK * 3];
-      if (x < minX || x > maxX) this.colors.fill(0, i * VERTS_PER_MARK * 4, (i + 1) * VERTS_PER_MARK * 4);
+      const coord = this.positions[i * VERTS_PER_MARK * 3 + offset];
+      if (coord < min || coord > max) this.colors.fill(0, i * VERTS_PER_MARK * 4, (i + 1) * VERTS_PER_MARK * 4);
     }
     this.geometry.getAttribute("color").needsUpdate = true;
   }
 
-  shiftTunnel(dx: number, minX: number, maxX: number): void {
+  shiftTunnel(axis: "x" | "z", delta: number, min: number, max: number): void {
+    const offset = axis === "x" ? 0 : 2;
     for (let base = 0; base < this.positions.length; base += VERTS_PER_MARK * 3) {
-      const x = this.positions[base];
-      if (x <= minX || x >= maxX) continue;
-      for (let i = 0; i < VERTS_PER_MARK; i++) this.positions[base + i * 3] += dx;
+      const coord = this.positions[base + offset];
+      if (coord <= min || coord >= max) continue;
+      for (let i = 0; i < VERTS_PER_MARK; i++) this.positions[base + i * 3 + offset] += delta;
     }
-    for (const p of this.lastPoint) if (p) p.x += dx;
+    for (const p of this.lastPoint) if (p) p[axis] += delta;
     this.geometry.getAttribute("position").needsUpdate = true;
   }
 
