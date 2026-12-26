@@ -66,20 +66,26 @@ export interface RoadSpot extends RoadPoint {
 
 export function nearestOn(route: Route, x: number, z: number, half = TUNNEL_HALF, name = "Redrock Highway"): RoadSpot {
   let closest = Infinity;
-  let result!: RoadSpot;
+  let segment = 1;
+  let along = 0;
   for (let i = 1; i < route.length; i++) {
     const a = route[i - 1], b = route[i];
     const dx = b.x - a.x, dz = b.z - a.z;
-    const length = Math.hypot(dx, dz);
-    const t = Math.min(1, Math.max(0, ((x - a.x) * dx + (z - a.z) * dz) / length ** 2));
-    const px = a.x + dx * t, pz = a.z + dz * t;
-    const d = (x - px) ** 2 + (z - pz) ** 2;
+    const t = Math.min(1, Math.max(0, ((x - a.x) * dx + (z - a.z) * dz) / (dx * dx + dz * dz)));
+    const ex = x - (a.x + dx * t), ez = z - (a.z + dz * t);
+    const d = ex * ex + ez * ez;
     if (d >= closest) continue;
     closest = d;
-    result = { x: px, y: a.y + (b.y - a.y) * t, z: pz, dx: dx / length, dz: dz / length, distance: 0, half, name };
+    segment = i;
+    along = t;
   }
-  result.distance = Math.sqrt(closest);
-  return result;
+  const a = route[segment - 1], b = route[segment];
+  const dx = b.x - a.x, dz = b.z - a.z;
+  const length = Math.hypot(dx, dz);
+  return {
+    x: a.x + dx * along, y: a.y + (b.y - a.y) * along, z: a.z + dz * along,
+    dx: dx / length, dz: dz / length, distance: Math.sqrt(closest), half, name,
+  };
 }
 
 export function tunnelRoad(x: number, z: number): RoadSpot {

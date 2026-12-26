@@ -31,6 +31,7 @@ export class DesertPlace extends Place {
       const positions = geometry.getAttribute("position");
       const colors = new Float32Array(positions.count * 3);
       for (let i = 0; i < positions.count; i++) {
+        if (i > 0 && i % 256 === 0) yield;
         const x = positions.getX(i), z = positions.getZ(i);
         const y = sandHeight(x, z);
         positions.setY(i, y);
