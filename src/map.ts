@@ -117,7 +117,21 @@ export class CityMap {
     ctx.scale(scale, scale);
     ctx.translate(-x, -z);
     if (this.placeKind === "city" && this.base) {
-      ctx.drawImage(this.base, BASE.x, BASE.z, BASE.size, BASE.size);
+      // Sample only the visible cropped square around the player instead of all 3060x3060 px.
+      const pad = this.zoom * 1.7;
+      const sx0 = Math.max(0, Math.floor((x - pad - BASE.x) * BASE_SCALE));
+      const sy0 = Math.max(0, Math.floor((z - pad - BASE.z) * BASE_SCALE));
+      const sx1 = Math.min(this.base.width, Math.ceil((x + pad - BASE.x) * BASE_SCALE));
+      const sy1 = Math.min(this.base.height, Math.ceil((z + pad - BASE.z) * BASE_SCALE));
+      const sw = sx1 - sx0;
+      const sh = sy1 - sy0;
+      if (sw > 0 && sh > 0) {
+        ctx.drawImage(
+          this.base,
+          sx0, sy0, sw, sh,
+          BASE.x + sx0 / BASE_SCALE, BASE.z + sy0 / BASE_SCALE, sw / BASE_SCALE, sh / BASE_SCALE,
+        );
+      }
       drawCityCorridors(ctx, this.routes);
       for (const t of tunnels) drawSecretTunnel(ctx, t.route);
     } else if (this.placeKind === "desert") {
