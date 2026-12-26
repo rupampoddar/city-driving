@@ -48,6 +48,8 @@ export class GameUi {
   private readonly policeFill = $("police-fill");
   private readonly policeHint = $("police-hint");
   onTogglePolice?: () => void;
+  onToggleNight?: () => void;
+  onToggleRain?: () => void;
   private promptId = "";
   private toastTimer = 0;
   private countTimer = 0;
@@ -246,6 +248,8 @@ export class GameUi {
     lifetimeFines: number,
     repairs: number,
     policeEnabled: boolean,
+    night: boolean,
+    rain: boolean,
   ): void {
     const items: HTMLLIElement[] = [];
     const add = (label: string, value: string) => {
@@ -255,20 +259,34 @@ export class GameUi {
       row.append(b, value);
       items.push(row);
     };
+    const addToggle = (label: string, textVal: string, active: boolean, onClick: () => void) => {
+      const row = document.createElement("li");
+      const b = document.createElement("b");
+      b.textContent = label;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `toggle-btn${active ? " on" : ""}`;
+      btn.textContent = textVal;
+      btn.addEventListener("click", onClick);
+      row.append(b, btn);
+      items.push(row);
+    };
     add("Cash", `$${Math.round(cash)}${sessionEarned > 0 ? ` · +$${sessionEarned} earned` : ""}`);
     add("Car condition", `${Math.max(0, Math.min(100, Math.round(condition)))}%${condition < 100 ? " · visit green Repair bay" : ""}`);
     add("Fines", `${sessionFines > 0 ? `$${sessionFines} now` : "Clean drive"} · $${lifetimeFines} total`);
     add("Repairs", String(repairs));
-    const pRow = document.createElement("li");
-    const pb = document.createElement("b");
-    pb.textContent = "Police";
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = `toggle-btn${policeEnabled ? " on" : ""}`;
-    btn.textContent = policeEnabled ? "On (press L to turn off)" : "Off (press L to turn on)";
-    btn.addEventListener("click", () => this.onTogglePolice?.());
-    pRow.append(pb, btn);
-    items.push(pRow);
+    addToggle("Police", policeEnabled ? "On (L)" : "Off (L)", policeEnabled, () => this.onTogglePolice?.());
+    addToggle("Sky & rain", `${night ? "Night" : "Day"} (T)`, night, () => this.onToggleNight?.());
+    const skyRow = items[items.length - 1];
+    const rainBtn = document.createElement("button");
+    rainBtn.type = "button";
+    rainBtn.className = `toggle-btn${rain ? " on" : ""}`;
+    rainBtn.style.marginLeft = "6px";
+    rainBtn.textContent = rain ? "Rain (U)" : "Dry (U)";
+    rainBtn.addEventListener("click", () => this.onToggleRain?.());
+    const wrap = document.createElement("span");
+    wrap.append(skyRow.lastElementChild!, rainBtn);
+    skyRow.append(wrap);
     $("record").replaceChildren(...items);
   }
 

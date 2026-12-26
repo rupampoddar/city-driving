@@ -32,6 +32,7 @@ export class CarAudio {
   private rumble!: NoiseLayer;
   private hiss!: NoiseLayer;
   private wind!: NoiseLayer;
+  private rainLayer!: NoiseLayer;
   private sirenA: OscillatorNode | null = null;
   private sirenB: OscillatorNode | null = null;
   private sirenGain: GainNode | null = null;
@@ -88,6 +89,7 @@ export class CarAudio {
     this.rumble = this.layer("lowpass", 160, 0.5);
     this.hiss = this.layer("bandpass", 850, 0.5);
     this.wind = this.layer("bandpass", 420, 0.45);
+    this.rainLayer = this.layer("bandpass", 1150, 0.35);
     this.startSiren(ctx);
 
     void this.startCar(ctx);
@@ -463,6 +465,13 @@ export class CarAudio {
       osc.start(at);
       osc.stop(at + 0.38);
     });
+  }
+
+  /** Soft ambient rain patter (0 = dry, 1 = open road rain, 0.2 = muffled in tunnel). */
+  setRain(level: number): void {
+    const ctx = this.context;
+    if (!ctx || ctx.state !== "running" || !this.rainLayer) return;
+    this.set(this.rainLayer, Math.max(0, Math.min(1, level)) * 0.042, 950 + level * 420);
   }
 
   /** Auto-pause ducks the master to zero; resumes respect the mute toggle. */
