@@ -4,15 +4,15 @@ import { buildSky, HAZE_FAR, HAZE_NEAR, SUN_DIRECTION } from "../city/geometry";
 import { bowl, bowlApproach, bowlHeight, bowlOffset, bowlShoulder, bowlTrackX, desertPlan, jump, jumpMesas, oval, rest, salt, saltRadius, smooth, town, townRoad, trap } from "./desert-features";
 import { DX, DZ, GRID_X, GRID_Z, groundHeight, mesaRadius, sandHeight } from "./desert-ground";
 import { buildStop } from "./desert-stop";
-import { buildStrip, sign, tunnelSign } from "./highway";
+import { buildCorridorColliders, buildStrip, sign, tunnelSign } from "./highway";
 import { Place } from "./place";
-import { DESERT_BOUNDS, MOUTH_DESERT, TUNNEL_HALF, desertHighway, nearestOn, tunnel, tunnelRoad } from "./route";
+import { DESERT_BOUNDS, MOUTH_DESERT, REDROCK_CORRIDOR, TUNNEL_HALF, desertHighway, nearestOn, tunnelRoad } from "./route";
 
 export class DesertPlace extends Place {
   readonly kind = "desert";
   private sky!: THREE.Mesh;
 
-  *build(rapier: typeof RAPIER, tunnelVisuals?: THREE.Group): Generator<void> {
+  *build(rapier: typeof RAPIER): Generator<void> {
     const horizon = new THREE.Color(0xdfe6e4);
     const { scene, world } = this;
     scene.background = horizon;
@@ -91,7 +91,7 @@ export class DesertPlace extends Place {
     }
     sign(this, jump.x - 178, groundHeight(jump.x - 178, jump.z + 18), jump.z + 18, true, jump.name);
     sign(this, salt.x - 250, 61, salt.z - 160, true, "Top Speed / Drift");
-    yield* buildStrip(this, rapier, tunnel, { enclosed: true, visuals: tunnelVisuals });
+    yield* buildCorridorColliders(this, rapier, REDROCK_CORRIDOR);
     tunnelSign(this, false);
   }
 

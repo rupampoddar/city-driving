@@ -37,7 +37,7 @@ import { Hill, distanceToClimb } from "./hill";
 import { Drawbridge } from "./drawbridge";
 import { buildLoop } from "./loop";
 import { Land, buildFarLand, type GroundCut } from "./land";
-import { Country, type RoadTurnoff } from "./country";
+import { Country, type BoundaryGates, type RoadTurnoff } from "./country";
 import { ROADS, clearOfRoads, deckAt, outsideCity } from "./roads";
 import { buildWear, showWearNear } from "./wear";
 import { buildTowers, towerAt, towerHeight, towerShadows } from "./towers";
@@ -127,7 +127,7 @@ export class City {
     if (!deferred) for (const _ of this.build()) { /* normal boot */ }
   }
 
-  *build(eastGate?: readonly [number, number], cut?: GroundCut, turnoff?: RoadTurnoff): Generator<void> {
+  *build(gates?: BoundaryGates, cuts: readonly GroundCut[] = [], turnoffs: readonly RoadTurnoff[] = []): Generator<void> {
     const { scene, rapier, world } = this;
     const horizon = new THREE.Color(0xdfe6e4);
     scene.background = horizon;
@@ -139,10 +139,10 @@ export class City {
 
     this.land = new Land();
     yield* this.land.prepare();
-    if (cut) yield* this.land.cutGround(cut);
+    if (cuts.length) yield* this.land.cutGround(cuts);
     this.buildGround();
     yield;
-    yield* buildFarLand(scene, cut);
+    yield* buildFarLand(scene, cuts);
     this.buildQuays();
     yield;
     this.buildBridges();
@@ -183,7 +183,7 @@ export class City {
     this.casters.push(...towerShadows());
 
     this.country = new Country(rapier, world, this.land);
-    yield* this.country.build(eastGate, turnoff);
+    yield* this.country.build(gates, turnoffs);
     this.hill = new Hill();
     yield* this.hill.build(scene, rapier, world);
     this.propSpawns.push(...this.country.propSpawns);

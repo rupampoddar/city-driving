@@ -71,6 +71,7 @@ function clip(shape: number[][], inside: (p: number[]) => number): number[][] {
 
 export interface GroundCut {
   x0: number;
+  x1?: number;
   z0: number;
   z1: number;
   height(x: number, z: number, ground: number): number;
@@ -188,31 +189,37 @@ export class Land {
   }
 
   private surface?: Float32Array;
-  private cut?: GroundCut;
+  private cuts: readonly GroundCut[] = [];
 
-  *cutGround(cut: GroundCut): Generator<void> {
-    this.cut = cut;
+  *cutGround(cuts: readonly GroundCut[]): Generator<void> {
+    this.cuts = cuts;
     const heights = this.surface = this.heights.slice();
-    const c0 = Math.max(0, Math.floor((cut.x0 - xAt(0)) / CELL));
-    const r0 = Math.max(0, Math.floor((cut.z0 - zAt(0)) / CELL));
-    const r1 = Math.min(ROWS - 1, Math.ceil((cut.z1 - zAt(0)) / CELL));
-    for (let r = r0; r <= r1; r++) {
-      for (let c = c0; c < COLS; c++) {
-        const i = r * COLS + c;
-        heights[i] = cut.height(xAt(c), zAt(r), heights[i]);
+    for (const cut of cuts) {
+      const c0 = Math.max(0, Math.floor((cut.x0 - xAt(0)) / CELL));
+      const c1 = cut.x1 === undefined ? COLS - 1 : Math.min(COLS - 1, Math.ceil((cut.x1 - xAt(0)) / CELL));
+      const r0 = Math.max(0, Math.floor((cut.z0 - zAt(0)) / CELL));
+      const r1 = Math.min(ROWS - 1, Math.ceil((cut.z1 - zAt(0)) / CELL));
+      for (let r = r0; r <= r1; r++) {
+        for (let c = c0; c <= c1; c++) {
+          const i = r * COLS + c;
+          heights[i] = cut.height(xAt(c), zAt(r), heights[i]);
+        }
+        if (r % 8 === 0) yield;
       }
-      if (r % 8 === 0) yield;
     }
   }
 
   groundShift(x: number, z: number): number {
-    const cut = this.cut;
-    if (!cut || x < cut.x0 - CELL || z < cut.z0 - CELL || z > cut.z1 + CELL) return 0;
+    if (!this.cuts.length) return 0;
+    const inside = this.cuts.some((cut) =>
+      x >= cut.x0 - CELL && (cut.x1 === undefined || x <= cut.x1 + CELL) && z >= cut.z0 - CELL && z <= cut.z1 + CELL,
+    );
+    if (!inside) return 0;
     return this.heightAt(x, z, true) - this.heightAt(x, z);
   }
 
   clearsScenery(x: number, z: number, radius: number): boolean {
-    return this.cut?.clears(x, z, radius) ?? false;
+    return this.cuts.some((cut) => cut.clears(x, z, radius));
   }
 
   /** Interpolate the original ground or the exact triangles used for driving. */
@@ -385,22 +392,39 @@ export class Land {
 }
 
 /** Land you can see but never reach: hills behind the walls, in big coarse pieces. */
-export function* buildFarLand(scene: THREE.Scene, cut?: GroundCut): Generator<void> {
+export function* buildFarLand(scene: THREE.Scene, cuts: readonly GroundCut[] = []): Generator<void> {
   const material = new THREE.MeshLambertMaterial({ vertexColors: true });
   const cell = 65;
   const color = new THREE.Color();
   const wood = new THREE.Color(0x4f7a42);
-  for (const [x0, z0, x1, z1] of [[-1180, -2300, 2300, LAND_NORTH], [LAND_EAST, LAND_NORTH, 2300, 1550]]) {
-    const cols = Math.ceil((x1 - x0) / cell) + 1;
+  const rock = new THREE.Color(0x7c838a);
+  const snow = new THREE.Color(0xe6edf2);
+  for (const [x0, z0, x1, z1] of [[-1180, -3520, 2300, LAND_NORTH], [LAND_EAST, LAND_NORTH, 2300, 1550]]) {
+    const colCount = Math.ceil((x1 - x0) / cell) + 1;
     const rowCount = Math.ceil((z1 - z0) / cell) + 1;
+    const xs = Array.from({ length: colCount }, (_, c) => x0 + ((x1 - x0) * c) / (colCount - 1));
     const zs = Array.from({ length: rowCount }, (_, r) => z0 + ((z1 - z0) * r) / (rowCount - 1));
-    // The standard far-land mesh is too coarse to follow the cutting.
-    if (cut && x0 === LAND_EAST) {
-      for (let z = Math.max(z0, cut.z0); z <= Math.min(z1, cut.z1); z += 5) {
-        if (!zs.includes(z)) zs.push(z);
+    // Subdivide along any cutting that crosses this far-land sheet.
+    for (const cut of cuts) {
+      if (x0 === LAND_EAST && (cut.x1 === undefined || cut.x1 >= LAND_EAST)) {
+        for (let z = Math.max(z0, cut.z0); z <= Math.min(z1, cut.z1); z += 5) {
+          if (!zs.includes(z)) zs.push(z);
+        }
       }
-      zs.sort((a, b) => a - b);
+      if (z1 === LAND_NORTH && cut.z0 < LAND_NORTH) {
+        const cx0 = Math.max(x0, cut.x0);
+        const cx1 = Math.min(x1, cut.x1 ?? x1);
+        for (let x = cx0; x <= cx1; x += 18) {
+          if (!xs.includes(x)) xs.push(x);
+        }
+        for (let z = Math.max(z0, cut.z0); z <= Math.min(z1, cut.z1); z += 22) {
+          if (!zs.includes(z)) zs.push(z);
+        }
+      }
     }
+    xs.sort((a, b) => a - b);
+    zs.sort((a, b) => a - b);
+    const cols = xs.length;
     const rows = zs.length;
     const positions: number[] = [];
     const colors: number[] = [];
@@ -408,14 +432,22 @@ export function* buildFarLand(scene: THREE.Scene, cut?: GroundCut): Generator<vo
     const wet: boolean[] = [];
     for (let r = 0; r < rows; r++) {
       for (let c = 0; c < cols; c++) {
-        const x = x0 + ((x1 - x0) * c) / (cols - 1);
+        const x = xs[c];
         const z = zs[r];
         const shore = shoreDistance(x, z);
-        const y = bareHeight(x, z, shore);
+        let y = bareHeight(x, z, shore);
+        // Rise into alpine foothills north of the city boundary.
+        if (z < LAND_NORTH) {
+          const north = smooth((LAND_NORTH - z) / 1800);
+          y += north * (110 + 48 * rolls(x * 0.45 + 120, z * 0.45) + 28 * Math.sin(x * 0.004 + 0.8) ** 2);
+        }
+        for (const cut of cuts) y = cut.height(x, z, y);
         // A touch lower, so it never shows through the ground it runs up to.
-        positions.push(x, (cut?.height(x, z, y) ?? y) - 0.25, z);
+        positions.push(x, y - 0.25, z);
         wet.push(shore < -90);
         color.copy(GRASS).lerp(GRASS_DRY, 0.35 + 0.3 * rolls(x, z)).lerp(wood, smooth((y - 9 + 6 * rolls(z, x)) / 16) * 0.85);
+        if (y > 145) color.lerp(rock, smooth((y - 145) / 55) * 0.82);
+        if (y > 205) color.lerp(snow, smooth((y - 205) / 38) * 0.9);
         color.lerp(SAND, 1 - smooth((shore - 20) / 30));
         colors.push(color.r, color.g, color.b);
       }

@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import type { Plugin } from "vite";
 import { validate } from "./src/editor/rules.ts";
 import { validateDesert } from "./src/editor/desert-rules.ts";
+import { validateMountain } from "./src/editor/mountain-rules.ts";
 
 export function format(plan: unknown) {
   return (
@@ -15,17 +16,21 @@ export function format(plan: unknown) {
 }
 
 export function mapFile(): Plugin {
-  let files: { city: string; desert: string };
+  let files: { city: string; desert: string; mountain: string };
   const version = (raw: string) =>
     createHash("sha256").update(raw).digest("hex");
   return {
     name: "local-map",
     apply: "serve",
     configResolved({ root }) {
-      files = { city: resolve(root, "src/city/plan.json"), desert: resolve(root, "src/places/desert.json") };
+      files = {
+        city: resolve(root, "src/city/plan.json"),
+        desert: resolve(root, "src/places/desert.json"),
+        mountain: resolve(root, "src/places/highcrest.json"),
+      };
     },
     handleHotUpdate({ file: changed, server }) {
-      if (changed !== files.city && changed !== files.desert) return;
+      if (changed !== files.city && changed !== files.desert && changed !== files.mountain) return;
       server.moduleGraph.invalidateAll();
       server.ws.send({ type: "custom", event: "map-saved" });
       return [];
@@ -47,7 +52,7 @@ export function mapFile(): Plugin {
           return error(403, "Open the editor on localhost.");
         try {
           const place = new URL(req.url ?? "", "http://" + host).searchParams.get("place") ?? "city";
-          if (place !== "city" && place !== "desert") return error(400, "Unknown place.");
+          if (place !== "city" && place !== "desert" && place !== "mountain") return error(400, "Unknown place.");
           const file = files[place];
           if (req.method === "GET") {
             const raw = readFileSync(file, "utf8");
@@ -75,7 +80,12 @@ export function mapFile(): Plugin {
               409,
               "Map changed on disk. Reload before editing again.",
             );
-          if (!(place === "city" ? validate(data.plan, JSON.parse(raw)) : validateDesert(data.plan)))
+          const valid = place === "city"
+            ? validate(data.plan, JSON.parse(raw))
+            : place === "desert"
+              ? validateDesert(data.plan)
+              : validateMountain(data.plan);
+          if (!valid)
             return error(
               400,
               "Invalid map. Check names, points and locked streets.",

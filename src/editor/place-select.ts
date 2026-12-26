@@ -1,5 +1,6 @@
 const placeSelect = document.querySelector<HTMLSelectElement>("#place")!;
-const place = new URLSearchParams(location.search).get("place") === "desert" ? "desert" : "city";
+const param = new URLSearchParams(location.search).get("place");
+const place = param === "desert" || param === "mountain" ? param : "city";
 placeSelect.value = place;
 placeSelect.disabled = true;
 
@@ -11,7 +12,6 @@ export function enablePlaceSwitch(dirty: () => boolean, busy: () => boolean): vo
       return;
     }
     window.onbeforeunload = null;
-    location.search = placeSelect.value === "desert" ? "?place=desert" : "";
+    location.search = placeSelect.value === "city" ? "" : `?place=${placeSelect.value}`;
   };
 }
-

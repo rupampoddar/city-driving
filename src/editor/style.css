@@ -227,12 +227,16 @@ footer .error {
   width: auto;
 }
 #desert-tools,
-[data-place="desert"] :is(#city-tools, #search, #undo, #redo) {
+#mountain-tools,
+[data-place="desert"] :is(#city-tools, #search, #undo, #redo),
+[data-place="mountain"] :is(#city-tools, #search, #undo, #redo) {
   display: none;
 }
-[data-place="desert"] #desert-tools {
+[data-place="desert"] #desert-tools,
+[data-place="mountain"] #mountain-tools {
   display: block;
 }
-[data-place="desert"] #desert-fit {
+[data-place="desert"] #desert-fit,
+[data-place="mountain"] #mountain-fit {
   margin-top: 16px;
 }

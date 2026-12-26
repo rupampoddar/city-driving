@@ -27,13 +27,25 @@ import { KERB_GROUP } from "./city/city";
 import { CityPlace } from "./places/city-place";
 import { jump, onSalt, salt, trap } from "./places/desert-features";
 import { DesertPlace } from "./places/desert-place";
+import { MountainPlace } from "./places/mountain-place";
+import { buildCorridorVisuals } from "./places/highway";
 import { Garage } from "./hidden-cars";
 import { CityMap } from "./map";
 import { warmView } from "./places/warm-view";
-import { CITY_NAME, DESERT_NAME, MIDPOINT, MOUTH_CITY, MOUTH_DESERT, REPEAT, TUNNEL_HALF, TUNNEL_Y, tunnel } from "./places/route";
+import {
+  CORRIDORS,
+  DESERT_NAME,
+  MOUNTAIN_NAME,
+  activeCorridorAt,
+  corridorsFor,
+  placeLabel,
+  type Corridor,
+  type CorridorId,
+  type PlaceKind,
+} from "./places/route";
 import type { PlayerProbe } from "./city/traffic";
 import { districtAt } from "./city/layout";
-import { areaAt, nearestAnyRoad, nearestRoadIncludingClimb } from "./city/roads";
+import { LAND_EAST, LAND_NORTH, areaAt, nearestAnyRoad, nearestRoadIncludingClimb } from "./city/roads";
 
 /**
  * City Driving.
@@ -56,8 +68,13 @@ async function boot(): Promise<void> {
 
   await RAPIER.init();
   const params = import.meta.env.DEV ? new URLSearchParams(location.search) : null;
-  const startInDesert = params?.get("place") === "desert" && params.has("drive");
-  bootMsg.textContent = startInDesert ? "Building Redrock Flats" : "Building the city";
+  const requestedPlace = params?.has("drive") ? params.get("place") : null;
+  const startPlace: PlaceKind = requestedPlace === "desert" || requestedPlace === "mountain" ? requestedPlace : "city";
+  bootMsg.textContent = startPlace === "desert"
+    ? `Building ${DESERT_NAME}`
+    : startPlace === "mountain"
+      ? `Building ${MOUNTAIN_NAME}`
+      : "Building the city";
   await new Promise((resolve) => setTimeout(resolve, 30)); // let that paint
 
   // --- Renderer ------------------------------------------------------------
@@ -84,31 +101,58 @@ async function boot(): Promise<void> {
   // --- World ---------------------------------------------------------------
   const garage = new Garage();
   const player = new THREE.Group();
-  const tunnelVisuals = new THREE.Group();
+  const corridorVisuals = Object.fromEntries(
+    CORRIDORS.map((corridor) => [corridor.id, buildCorridorVisuals(corridor)]),
+  ) as Record<CorridorId, THREE.Group>;
   const tunnelScene = new THREE.Scene();
   tunnelScene.background = new THREE.Color(0xdfe6e4);
   tunnelScene.fog = new THREE.Fog(0xdfe6e4, HAZE_NEAR, HAZE_FAR);
   const tunnelSun = new THREE.DirectionalLight(0xffe9c8, 2.5);
   tunnelSun.position.copy(SUN_DIRECTION).multiplyScalar(200);
   tunnelScene.add(tunnelSun, new THREE.HemisphereLight(0xcfe2f5, 0x9a917f, 2.1));
-  type ActivePlace = CityPlace | DesertPlace;
+  type ActivePlace = CityPlace | DesertPlace | MountainPlace;
 
-  function createPlace(kind: ActivePlace["kind"], visuals?: THREE.Group) {
-    const next = kind === "city" ? new CityPlace(RAPIER, FIXED_DT) : new DesertPlace(RAPIER, FIXED_DT);
-    const build = next.kind === "city" ? next.build(RAPIER, garage, visuals) : next.build(RAPIER, visuals);
+  function createPlace(kind: PlaceKind) {
+    const next: ActivePlace = kind === "city"
+      ? new CityPlace(RAPIER, FIXED_DT)
+      : kind === "desert"
+        ? new DesertPlace(RAPIER, FIXED_DT)
+        : new MountainPlace(RAPIER, FIXED_DT);
+    const build = next.kind === "city" ? next.build(RAPIER, garage) : next.build(RAPIER);
     return { next, build, preparedColliders: 0 };
   }
 
-  const first = createPlace(startInDesert ? "desert" : "city", tunnelVisuals);
+  function mountShared(target: THREE.Scene, kind: PlaceKind, onlyCorridor?: Corridor): void {
+    if (player.parent !== target) target.add(player);
+    const wanted = new Set<CorridorId>(onlyCorridor ? [onlyCorridor.id] : corridorsFor(kind).map((c) => c.id));
+    for (const corridor of CORRIDORS) {
+      const group = corridorVisuals[corridor.id];
+      if (wanted.has(corridor.id)) {
+        if (group.parent !== target) target.add(group);
+      } else if (group.parent === target) {
+        target.remove(group);
+      }
+    }
+  }
+
+  function detachShared(from: THREE.Scene): void {
+    if (player.parent === from) from.remove(player);
+    for (const corridor of CORRIDORS) {
+      const group = corridorVisuals[corridor.id];
+      if (group.parent === from) from.remove(group);
+    }
+  }
+
+  const first = createPlace(startPlace);
   for (const _ of first.build) { /* Initial loading screen. */ }
   let place: ActivePlace = first.next;
   let cityPlace = place.kind === "city" ? place : undefined;
   let scene = place.scene;
-  scene.add(player, tunnelVisuals);
+  mountShared(scene, place.kind);
   let world = place.world;
-  let pending: ReturnType<typeof createPlace> & { finish?: Generator<void, CityMap>; map?: CityMap } | undefined;
+  let pending: ReturnType<typeof createPlace> & { corridor: Corridor; finish?: Generator<void, CityMap>; map?: CityMap } | undefined;
   let retiring: Generator<void> | undefined;
-  let insideTunnel = false;
+  let activeCorridor: Corridor | undefined;
   let buildFailed = false;
   let repeats = 0;
 
@@ -149,7 +193,7 @@ async function boot(): Promise<void> {
   const audio = new CarAudio();
   const ui = new GameUi();
   function* makeMap(p: ActivePlace): Generator<void, CityMap> {
-    return p.kind === "city" ? yield* p.makeMap(ui.mini, ui.full) : new CityMap(ui.mini, ui.full);
+    return p.kind === "city" ? yield* p.makeMap(ui.mini, ui.full) : new CityMap(ui.mini, ui.full, p.kind);
   }
   const firstMap = makeMap(place);
   let loadedMap = firstMap.next();
@@ -271,7 +315,7 @@ async function boot(): Promise<void> {
 
   function roadNear(x: number, z: number, bridges = true) {
     const highway = place.road(x, z);
-    if (!cityPlace || x >= 1480) return highway;
+    if (!cityPlace || x >= LAND_EAST || z <= LAND_NORTH) return highway;
     const local = nearestAnyRoad(x, z, bridges);
     return highway.distance < local.distance ? highway : local;
   }
@@ -456,7 +500,7 @@ async function boot(): Promise<void> {
         const highway = place.road(x, z);
         const local = cityPlace && nearestRoadIncludingClimb(x, z);
         const road = local && Math.hypot(local.x - x, local.z - z) < highway.distance ? local : highway;
-        const free = place.kind === "desert" && highway.distance > highway.half && !place.outside(x, z);
+        const free = place.kind !== "city" && highway.distance > highway.half && !place.outside(x, z);
         putCar(free ? x : road.x, free ? z : road.z, free ? Math.PI / 2 : Math.atan2(road.dx, -road.dz));
       }
     }
@@ -513,7 +557,7 @@ async function boot(): Promise<void> {
     }
 
     trackJump(cityPlace);
-    if (!cityPlace) desertActivities(salty);
+    if (place.kind === "desert") desertActivities(salty);
 
     // On its roof or side and going nowhere: set it back on its wheels.
     const upright = 1 - 2 * (vehicle.quaternion.x ** 2 + vehicle.quaternion.z ** 2);
@@ -525,14 +569,16 @@ async function boot(): Promise<void> {
 
     const { x, y, z } = vehicle.position;
     // Squeezed through the ground somehow: nothing down there to stop the fall.
-    const outside = place.kind === "city"
-      ? x > 1480 && place.road(x, z).distance > TUNNEL_HALF + 8
-      : place.outside(x, z);
+    const outside = place.outside(x, z);
     if (outside || y < place.heightAt(x, z, y) - 14) backOnTheRoad();
-    else if (x < 1480 && cityPlace?.city.isWater(x, y, z)) {
+    else if (cityPlace && x < LAND_EAST && z > LAND_NORTH && cityPlace.city.isWater(x, y, z)) {
       audio.splash();
       const area = areaAt(x, z);
       ui.toast(area && (x < 0 || Math.abs(z - 10) > 40) ? "In the sea" : "In the river", "Back on the road you go.");
+      backOnTheRoad();
+    } else if (place.kind === "mountain" && place.isWater(x, y, z)) {
+      audio.splash();
+      ui.toast("In the lake", "Back on the road you go.");
       backOnTheRoad();
     }
     travel();
@@ -630,9 +676,11 @@ async function boot(): Promise<void> {
       get world() { return world; },
       get scene() { return scene; },
       get place() { return place.kind; },
-      get transition() { return { pending: pending?.next.kind, ready: !!pending?.map, retiring: !!retiring, repeats }; },
+      get transition() { return { pending: pending?.next.kind, ready: !!pending?.map, retiring: !!retiring, repeats, corridor: activeCorridor?.id }; },
       get frameStats() { return { ...stats }; },
       get highway() { return cityPlace?.highway.route; },
+      get mountainFreeway() { return cityPlace?.mountainFreeway.route; },
+      get mountainPass() { return cityPlace?.mountainPass.route; },
       putCar, startRace, switchCar,
       honk: soundHorn,
       spawnEvent: (kind: EventKind, near = true) => cityPlace?.events.spawn(kind, probe, cityPlace.traffic, cityPlace.city.drawbridge, near),
@@ -693,10 +741,15 @@ async function boot(): Promise<void> {
   let introGone = false;
 
   function renderScene(): THREE.Scene {
-    const x = chase.camera.position.x;
-    const dest = insideTunnel && x > MIDPOINT - 76 && x < MIDPOINT + 76 ? tunnelScene : scene;
-    if (player.parent !== dest) dest.add(player, tunnelVisuals);
-    return dest;
+    if (activeCorridor) {
+      const coord = activeCorridor.axis === "x" ? chase.camera.position.x : chase.camera.position.z;
+      if (Math.abs(coord - activeCorridor.midCoord) < activeCorridor.hideHalf) {
+        mountShared(tunnelScene, place.kind, activeCorridor);
+        return tunnelScene;
+      }
+    }
+    mountShared(scene, place.kind);
+    return scene;
   }
 
   function draw(alpha: number, dt: number): void {
@@ -720,6 +773,7 @@ async function boot(): Promise<void> {
       ghost.update(races.seconds);
     }
     if (place.kind === "desert" && view === scene) place.render(chase.camera);
+    if (place.kind === "mountain" && view === scene) place.render(chase.camera, seconds);
     audio.update(vehicle.telemetry);
     audio.setSiren(cityPlace?.events.sirenDistance ?? null, dt);
     renderer.render(view, chase.camera);
@@ -743,11 +797,15 @@ async function boot(): Promise<void> {
       else if ((area || !cityPlace) && road.distance > road.half + 14) streetName = "Off the road";
       else if (district === "Hill Park") streetName = "Lookout Road";
       else if (district === "Harbour" && road.distance > 25) streetName = "Container Yard";
-      const placeName = insideTunnel ? "Redrock Tunnel" : cityPlace ? districtName(district) : DESERT_NAME;
-      const saltStatus = !cityPlace && onSalt(position.x, position.z)
+      const areaLabel = activeCorridor
+        ? activeCorridor.name
+        : cityPlace
+          ? (position.x >= LAND_EAST || position.z <= LAND_NORTH ? road.name : districtName(district))
+          : placeLabel(place.kind);
+      const saltStatus = place.kind === "desert" && onSalt(position.x, position.z)
         ? drift > 0.25 ? `Drift · ${drift.toFixed(1)} s` : saltRun > 18 ? `Top speed · ${Math.round(saltRun)} km/h` : "Top speed / Drift"
         : "";
-      ui.place(insideTunnel ? "" : saltStatus || streetName, saltStatus ? salt.name : placeName);
+      ui.place(activeCorridor ? "" : saltStatus || streetName, saltStatus ? salt.name : areaLabel);
     }
 
     const target = cityPlace?.races.target(position);
@@ -794,7 +852,7 @@ async function boot(): Promise<void> {
     const job = pending;
     try {
       const count = job.next.world.colliders.len();
-      if (count - job.preparedColliders >= (job.next.kind === "desert" ? 96 : 800)) {
+      if (count - job.preparedColliders >= (job.next.kind === "city" ? 800 : 96)) {
         // Grow Rapier's broadphase as colliders arrive, so the first step with
         // the player's car doesn't also have to register an entire city.
         job.next.world.step();
@@ -803,7 +861,7 @@ async function boot(): Promise<void> {
       }
       do {
         if (job.finish || job.build.next().done) {
-          job.finish ??= finishPlace(job.next);
+          job.finish ??= finishPlace(job.next, job.corridor);
           const result = job.finish.next();
           if (result.done) {
             job.map = result.value;
@@ -819,55 +877,63 @@ async function boot(): Promise<void> {
     }
   }
 
-  function* finishPlace(next: ActivePlace): Generator<void, CityMap> {
+  function* finishPlace(next: ActivePlace, corridor: Corridor): Generator<void, CityMap> {
     next.world.step();
     yield;
     const target = yield* makeMap(next);
     const camera = chase.camera.clone();
-    const citySide = next.kind === "city";
-    const portal = citySide ? tunnel[0] : tunnel[tunnel.length - 1];
+    const atStart = next.kind === corridor.from;
+    const portal = atStart ? corridor.route[0] : corridor.route[corridor.route.length - 1];
+    const lookDir = atStart ? -corridor.dir : corridor.dir;
     camera.position.set(portal.x, portal.y + 2.4, portal.z);
-    camera.lookAt(portal.x + (citySide ? -100 : 100), portal.y, portal.z);
-    if (citySide) next.city.render(camera.position, simSeconds);
-    else next.render(camera);
+    camera.lookAt(
+      portal.x + (corridor.axis === "x" ? lookDir * 100 : 0),
+      portal.y,
+      portal.z + (corridor.axis === "z" ? lookDir * 100 : 0),
+    );
+    if (next.kind === "city") next.city.render(camera.position, simSeconds);
+    else if (next.kind === "desert") next.render(camera);
+    else next.render(camera, simSeconds);
     yield* warmView(() => renderer, next.scene, camera);
     return target;
   }
 
-  function activatePlace(next: ActivePlace, nextMap: CityMap): void {
+  function activatePlace(next: ActivePlace, nextMap: CityMap, corridor: Corridor): void {
     const old = place;
+    detachShared(old.scene);
     vehicle.moveToWorld(next.world);
     place = next;
     cityPlace = next.kind === "city" ? next : undefined;
     scene = next.scene;
     world = next.world;
     map = nextMap;
-    if (player.parent === old.scene) scene.add(player, tunnelVisuals);
+    if (player.parent !== tunnelScene) mountShared(scene, place.kind);
     if (cityPlace) {
       bindCity(cityPlace);
       cityPlace.races.car = vehicle.spec;
       cityPlace.pedestrians.reach = vehicle.spec.shape.reach;
     }
-    skidMarks.keepTunnel(MOUTH_CITY, MOUTH_DESERT);
-    streetName = "Redrock Highway";
+    const lo = Math.min(corridor.startCoord, corridor.endCoord);
+    const hi = Math.max(corridor.startCoord, corridor.endCoord);
+    skidMarks.keepTunnel(corridor.axis, lo, hi);
+    streetName = corridor.roadName;
     airborne = null;
     saltRun = drift = trapSide = 0;
     ui.clearRace();
-    ui.toast(cityPlace ? CITY_NAME : DESERT_NAME);
+    ui.toast(placeLabel(next.kind));
     retiring = old.release();
   }
 
   function travel(): void {
     const { x, y, z } = vehicle.position;
-    const entering = x > MOUTH_CITY && x < MOUTH_DESERT &&
-      Math.abs(y - TUNNEL_Y) < 7 && place.road(x, z).distance < TUNNEL_HALF + 1;
-    if (!entering) {
-      if (insideTunnel) cancelBuild();
-      insideTunnel = false;
+    const corridor = activeCorridorAt(place.kind, x, y, z);
+    if (!corridor) {
+      if (activeCorridor) cancelBuild();
+      activeCorridor = undefined;
       buildFailed = false;
       return;
     }
-    if (!insideTunnel && cityPlace) {
+    if (!activeCorridor && cityPlace) {
       const { phase } = cityPlace.races;
       if (phase !== "roam") leaveRace();
       if (phase === "countdown" || phase === "racing") {
@@ -876,25 +942,32 @@ async function boot(): Promise<void> {
       cityPlace.events.clear();
       airborne = null;
     }
-    insideTunnel = true;
-    const direction = cityPlace ? 1 : -1;
-    const distanceInto = direction * (x - MIDPOINT);
-    const movingAcross = direction * velocity.x > 0;
+    activeCorridor = corridor;
+    const towardTo = place.kind === corridor.from;
+    const targetKind: PlaceKind = towardTo ? corridor.to : corridor.from;
+    const direction = towardTo ? corridor.dir : -corridor.dir;
+    const coord = corridor.axis === "x" ? x : z;
+    const velAlong = corridor.axis === "x" ? velocity.x : velocity.z;
+    const distanceInto = direction * (coord - corridor.midCoord);
+    const movingAcross = direction * velAlong > 0;
     // After a switch, rebuild the place we left only if the car turns back.
     if (!pending && !retiring && !buildFailed && movingAcross) {
-      pending = createPlace(cityPlace ? "desert" : "city");
+      pending = { ...createPlace(targetKind), corridor };
     }
-    if (distanceInto < REPEAT || !movingAcross) return;
-    if (pending?.map) {
-      activatePlace(pending.next, pending.map);
+    if (distanceInto < corridor.repeat || !movingAcross) return;
+    if (pending?.map && pending.corridor.id === corridor.id) {
+      const ready = pending;
       pending = undefined;
+      activatePlace(ready.next, ready.map!, corridor);
       return;
     }
     // The walls, lighting and markings at both positions are identical.
-    const dx = -direction * REPEAT;
-    vehicle.shiftX(dx);
-    chase.shiftX(dx);
-    skidMarks.shiftTunnel(dx, MIDPOINT - 80, MIDPOINT + 80);
+    const delta = -direction * corridor.repeat;
+    const dx = corridor.axis === "x" ? delta : 0;
+    const dz = corridor.axis === "z" ? delta : 0;
+    vehicle.shift(dx, dz);
+    chase.shift(dx, dz);
+    skidMarks.shiftTunnel(corridor.axis, delta, corridor.midCoord - 80, corridor.midCoord + 80);
     airborne = null;
     repeats++;
   }

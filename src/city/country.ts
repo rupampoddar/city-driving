@@ -88,6 +88,11 @@ export interface RoadTurnoff {
   at: number;
 }
 
+export interface BoundaryGates {
+  east?: readonly (readonly [number, number])[];
+  north?: readonly (readonly [number, number])[];
+}
+
 export class Country {
   readonly casters: ShadowCaster[] = [];
   readonly trees: CountryTree[] = [];
@@ -108,13 +113,14 @@ export class Country {
     private readonly land: Land,
   ) {}
 
-  *build(eastGate?: readonly [number, number], turnoff?: RoadTurnoff): Generator<void> {
+  *build(gates?: BoundaryGates, turnoffs: readonly RoadTurnoff[] = []): Generator<void> {
     for (const road of ROADS) {
       yield* this.pave(road);
       yield;
     }
     for (const road of ROADS) {
-      yield* this.mark(road, turnoff?.road === road ? turnoff.at : undefined);
+      const roadTurnoffs = turnoffs.filter((t) => t.road === road).map((t) => t.at);
+      yield* this.mark(road, roadTurnoffs);
       yield;
     }
     yield* this.paveCorners();
@@ -122,7 +128,7 @@ export class Country {
     this.buildBridge();
     this.buildTunnel();
     this.buildPlaza();
-    this.buildWalls(eastGate);
+    this.buildWalls(gates);
     yield;
     yield* this.placeHouses();
     yield;
@@ -184,11 +190,11 @@ export class Country {
     }
   }
 
-  private *mark(road: Road, turnoff?: number): Generator<void> {
+  private *mark(road: Road, turnoffs: readonly number[] = []): Generator<void> {
     if (road.kind === "dirt") return;
     const [from, to] = this.span(road);
     const gaps: number[] = road.inCity ? [0, road.length] : [];
-    if (turnoff !== undefined) gaps.push(turnoff);
+    gaps.push(...turnoffs);
     for (const { x, z, city } of JUNCTIONS) {
       if (city) continue;
       let near = 30;
@@ -304,10 +310,24 @@ export class Country {
   }
 
   /** The slopes at the far edge back onto a final invisible stop. */
-  private buildWalls(eastGate?: readonly [number, number]): void {
-    this.slab(-1100, -12, LAND_NORTH, LAND_EAST, 260, LAND_NORTH + 1);
-    if (eastGate) this.slab(LAND_EAST - 1, -12, eastGate[1], LAND_EAST, 260, 1300);
-    this.slab(LAND_EAST - 1, -12, LAND_NORTH, LAND_EAST, 260, eastGate?.[0] ?? 1300);
+  private buildWalls(gates?: BoundaryGates): void {
+    const span = (
+      lo: number,
+      hi: number,
+      gaps: readonly (readonly [number, number])[] | undefined,
+      put: (a: number, b: number) => void,
+    ) => {
+      let from = lo;
+      const sorted = [...(gaps ?? [])].sort((a, b) => a[0] - b[0]);
+      for (const [a, b] of sorted) {
+        if (b <= lo || a >= hi) continue;
+        if (a > from) put(from, a);
+        from = Math.max(from, b);
+      }
+      if (hi > from) put(from, hi);
+    };
+    span(-1100, LAND_EAST, gates?.north, (x0, x1) => this.slab(x0, -12, LAND_NORTH, x1, 260, LAND_NORTH + 1));
+    span(LAND_NORTH, 1300, gates?.east, (z0, z1) => this.slab(LAND_EAST - 1, -12, z0, LAND_EAST, 260, z1));
   }
 
   private buildTunnel(): void {

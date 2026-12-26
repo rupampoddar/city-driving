@@ -1,6 +1,23 @@
 import { desertMarkers, desertPlan } from "./places/desert-features";
 import { paintDesert } from "./places/desert-map";
-import { CITY_NAME, DESERT_NAME, MOUTH_CITY, MOUTH_DESERT, desertHighway, tunnel, type Route } from "./places/route";
+import { mountainMarkers, mountainPlan } from "./places/mountain-features";
+import { paintMountain } from "./places/mountain-map";
+import {
+  CITY_NAME,
+  DESERT_NAME,
+  HIGHCREST_TUNNEL_CORRIDOR,
+  MOUNTAIN_BOUNDS,
+  MOUNTAIN_NAME,
+  MOUTH_CITY,
+  MOUTH_DESERT,
+  PINE_RIDGE_GALLERY_CORRIDOR,
+  desertHighway,
+  highcrestTunnel,
+  pineRidgeGallery,
+  tunnel,
+  type PlaceKind,
+  type Route,
+} from "./places/route";
 import { DISTRICTS } from "./city/plan";
 import { CITY_HALF, EDGES, HARBOUR, PARK, RIVER, type Rect } from "./city/layout";
 import { CLIMB } from "./city/hill";
@@ -9,8 +26,9 @@ import { RACES, type RacePoint, type Races } from "./races";
 import type { MapJumpMarker, MapTrapMarker } from "./surprises";
 
 /**
- * The city map: drawn once to an offscreen canvas, then shown two ways — a
- * heading-up minimap while driving, and the full map on M.
+ * The map: drawn once to an offscreen canvas for the city (or painted directly
+ * for desert and mountains), then shown two ways — a heading-up minimap while
+ * driving, and the full map on M.
  */
 
 /** Worth finding, so they are on the map but never announced. */
@@ -33,6 +51,7 @@ const COLORS = {
   ring: "#c9cfd0",
   building: "#525b62",
   green: "#5d8051",
+  alpine: "#4e6d45",
   sand: "#cdb98a",
   dirt: "#c2a273",
   yard: "#6b7073",
@@ -51,8 +70,9 @@ export class CityMap {
   constructor(
     mini: HTMLCanvasElement,
     full: HTMLCanvasElement,
+    readonly placeKind: PlaceKind = "city",
     readonly base?: HTMLCanvasElement,
-    private readonly route: Route = desertHighway,
+    private readonly routes: readonly Route[] = [desertHighway],
   ) {
     this.miniSize = mini.clientWidth || 196;
     this.fullSize = 740;
@@ -75,16 +95,29 @@ export class CityMap {
     this.zoom += (150 + Math.min(speed, 60) * 1.7 - this.zoom) * 0.04;
     const scale = half / this.zoom;
 
-    ctx.fillStyle = this.base ? COLORS.green : COLORS.sand;
+    ctx.fillStyle = this.placeKind === "city"
+      ? COLORS.green
+      : this.placeKind === "desert"
+        ? COLORS.sand
+        : COLORS.alpine;
     ctx.fillRect(0, 0, size, size);
     ctx.save();
     ctx.translate(half, half * 1.24); // more road ahead than behind
     ctx.rotate(-yaw);
     ctx.scale(scale, scale);
     ctx.translate(-x, -z);
-    if (this.base) ctx.drawImage(this.base, BASE.x, BASE.z, BASE.size, BASE.size);
-    else paintDesert(ctx, desertPlan.mesas ?? []);
-    drawHighway(ctx, this.route, this.base ? "city" : "desert");
+    if (this.placeKind === "city" && this.base) {
+      ctx.drawImage(this.base, BASE.x, BASE.z, BASE.size, BASE.size);
+      drawCityCorridors(ctx, this.routes);
+    } else if (this.placeKind === "desert") {
+      paintDesert(ctx, desertPlan.mesas ?? []);
+      drawRouteLine(ctx, desertHighway, false);
+      drawRouteLine(ctx, tunnel.slice(37), true);
+    } else {
+      paintMountain(ctx, mountainPlan.chalets);
+      drawRouteLine(ctx, highcrestTunnel.slice(38), true);
+      drawRouteLine(ctx, pineRidgeGallery.slice(19), true);
+    }
     ctx.restore();
 
     const sin = Math.sin(-yaw);
@@ -111,8 +144,16 @@ export class CityMap {
       });
     }
 
-    if (!this.base) for (const point of desertMarkers) mark(point, "#ffe1ad", false);
-    mark(this.base ? this.route[0] : tunnel[tunnel.length - 1], COLORS.gate, false);
+    if (this.placeKind === "desert") {
+      for (const point of desertMarkers) mark(point, "#ffe1ad", false);
+      mark(tunnel[tunnel.length - 1], COLORS.gate, false);
+    } else if (this.placeKind === "mountain") {
+      for (const point of mountainMarkers) mark(point, "#e6f0f4", false);
+      mark(highcrestTunnel[highcrestTunnel.length - 1], COLORS.gate, false);
+      mark(pineRidgeGallery[pineRidgeGallery.length - 1], COLORS.gate, false);
+    } else {
+      for (const r of this.routes) if (r.length) mark(r[0], COLORS.gate, false);
+    }
     arrow(ctx, half, half * 1.24, 0, 8);
   }
 
@@ -127,43 +168,111 @@ export class CityMap {
   ): void {
     const ctx = this.full;
     const size = this.fullSize;
-    const bounds = this.base
-      ? { x: FULL.x, z: FULL.z, size: x > FULL.x + FULL.size ? 4420 : FULL.size }
-      : { x: MOUTH_DESERT - 260, z: -1590, size: 2930 };
+    let bounds: { x: number; z: number; size: number };
+    if (this.placeKind === "city") {
+      const eastOut = x > FULL.x + FULL.size;
+      const northOut = z < FULL.z;
+      if (northOut) bounds = { x: -1140, z: -3680, size: 4650 };
+      else if (eastOut) bounds = { x: FULL.x, z: FULL.z, size: 4420 };
+      else bounds = { ...FULL };
+    } else if (this.placeKind === "desert") {
+      bounds = { x: MOUTH_DESERT - 260, z: -1590, size: 2930 };
+    } else {
+      const span = Math.max(MOUNTAIN_BOUNDS.x1 - MOUNTAIN_BOUNDS.x0, MOUNTAIN_BOUNDS.z1 - MOUNTAIN_BOUNDS.z0) + 220;
+      const cx = (MOUNTAIN_BOUNDS.x0 + MOUNTAIN_BOUNDS.x1) / 2;
+      const cz = (MOUNTAIN_BOUNDS.z0 + MOUNTAIN_BOUNDS.z1) / 2;
+      bounds = { x: cx - span / 2, z: cz - span / 2, size: span };
+    }
     const scale = size / bounds.size;
-    ctx.fillStyle = this.base ? COLORS.green : COLORS.sand;
+    ctx.fillStyle = this.placeKind === "city"
+      ? COLORS.green
+      : this.placeKind === "desert"
+        ? COLORS.sand
+        : COLORS.alpine;
     ctx.fillRect(0, 0, size, size);
     ctx.save();
     ctx.scale(scale, scale);
     ctx.translate(-bounds.x, -bounds.z);
-    if (this.base) ctx.drawImage(this.base, BASE.x, BASE.z, BASE.size, BASE.size);
-    else paintDesert(ctx, desertPlan.mesas ?? []);
-    drawHighway(ctx, this.route, this.base ? "city" : "desert");
+    if (this.placeKind === "city" && this.base) {
+      ctx.drawImage(this.base, BASE.x, BASE.z, BASE.size, BASE.size);
+      drawCityCorridors(ctx, this.routes);
+    } else if (this.placeKind === "desert") {
+      paintDesert(ctx, desertPlan.mesas ?? []);
+      drawRouteLine(ctx, desertHighway, false);
+      drawRouteLine(ctx, tunnel.slice(37), true);
+    } else {
+      paintMountain(ctx, mountainPlan.chalets);
+      drawRouteLine(ctx, highcrestTunnel.slice(38), true);
+      drawRouteLine(ctx, pineRidgeGallery.slice(19), true);
+    }
     ctx.restore();
     const to = (p: RacePoint): [number, number] => [(p.x - bounds.x) * scale, (p.z - bounds.z) * scale];
-    const entrance = this.base ? this.route[0] : tunnel[tunnel.length - 1];
-    const [ex, ey] = to(entrance);
     ctx.font = "600 13px ui-sans-serif, system-ui, sans-serif";
-    ctx.textAlign = this.base ? "center" : "left";
-    dot(ctx, ex, ey, 5, COLORS.gate);
-    label(ctx, this.base ? "To " + DESERT_NAME : "To " + CITY_NAME.toLowerCase(), ex + (this.base ? 0 : 8), ey - 12, "#ffffff");
-    if (!this.base) {
+
+    if (this.placeKind === "desert") {
+      const [ex, ey] = to(tunnel[tunnel.length - 1]);
+      ctx.textAlign = "left";
+      dot(ctx, ex, ey, 5, COLORS.gate);
+      label(ctx, "To " + CITY_NAME.toLowerCase(), ex + 8, ey - 12, "#ffffff");
       ctx.textAlign = "center";
       label(ctx, DESERT_NAME, size / 2, size * 0.16, "#ffffff");
       for (const point of desertMarkers) {
         const [mx, my] = to(point);
-        const align = mx > size - 140 ? "right" : "center";
-        ctx.textAlign = align;
+        ctx.textAlign = mx > size - 140 ? "right" : "center";
         label(ctx, point.name, mx, my - 10, "#ffffff");
       }
       const [px, py] = to({ x, z });
       arrow(ctx, px, py, yaw, 10);
       return;
     }
+
+    if (this.placeKind === "mountain") {
+      ctx.textAlign = "center";
+      label(ctx, MOUNTAIN_NAME, size / 2, size * 0.08, "#ffffff");
+      const [fx, fy] = to(highcrestTunnel[highcrestTunnel.length - 1]);
+      dot(ctx, fx, fy, 5, COLORS.gate);
+      label(ctx, `To ${CITY_NAME.toLowerCase()} (Freeway)`, fx, fy - 12, "#ffffff");
+      const [gx, gy] = to(pineRidgeGallery[pineRidgeGallery.length - 1]);
+      dot(ctx, gx, gy, 5, COLORS.gate);
+      label(ctx, `To ${CITY_NAME.toLowerCase()} (Pass)`, gx + 10, gy - 12, "#ffffff");
+      for (const point of mountainMarkers) {
+        const [mx, my] = to(point);
+        ctx.textAlign = mx > size - 130 ? "right" : "center";
+        label(ctx, point.name, mx, my - 10, "#ffffff");
+      }
+      const [px, py] = to({ x, z });
+      arrow(ctx, px, py, yaw, 10);
+      return;
+    }
+
+    // City exits to other places.
+    const exitLabels = [
+      { route: this.routes[0], text: "To " + DESERT_NAME, align: "center" as CanvasTextAlign },
+      { route: this.routes[1], text: `To ${MOUNTAIN_NAME} (Freeway)`, align: "right" as CanvasTextAlign },
+      { route: this.routes[2], text: `To ${MOUNTAIN_NAME} (Pass)`, align: "center" as CanvasTextAlign },
+    ];
+    for (const item of exitLabels) {
+      if (!item.route?.length) continue;
+      const [ex, ey] = to(item.route[0]);
+      ctx.textAlign = item.align;
+      dot(ctx, ex, ey, 5, COLORS.gate);
+      label(ctx, item.text, ex + (item.align === "right" ? -8 : 0), ey - 12, "#ffffff");
+    }
     if (bounds.size !== FULL.size) {
-      const [tx, ty] = to({ x: MOUTH_CITY, z: tunnel[0].z });
-      dot(ctx, tx, ty, 5, COLORS.gate);
-      label(ctx, "Redrock Tunnel", tx, ty - 12, "#ffffff");
+      ctx.textAlign = "center";
+      if (x > FULL.x + FULL.size) {
+        const [tx, ty] = to({ x: MOUTH_CITY, z: tunnel[0].z });
+        dot(ctx, tx, ty, 5, COLORS.gate);
+        label(ctx, "Redrock Tunnel", tx, ty - 12, "#ffffff");
+      }
+      if (z < FULL.z) {
+        const [hx, hy] = to(highcrestTunnel[0]);
+        dot(ctx, hx, hy, 5, COLORS.gate);
+        label(ctx, HIGHCREST_TUNNEL_CORRIDOR.name, hx, hy - 12, "#ffffff");
+        const [px2, py2] = to(pineRidgeGallery[0]);
+        dot(ctx, px2, py2, 5, COLORS.gate);
+        label(ctx, PINE_RIDGE_GALLERY_CORRIDOR.name, px2, py2 - 12, "#ffffff");
+      }
     }
 
     ctx.textAlign = "center";
@@ -224,19 +333,23 @@ export class CityMap {
   }
 }
 
-function drawHighway(ctx: CanvasRenderingContext2D, route: Route, place: "city" | "desert"): void {
+function drawRouteLine(ctx: CanvasRenderingContext2D, line: Route, dashed: boolean): void {
   ctx.save();
   ctx.lineWidth = 14;
   ctx.lineJoin = "round";
-  ctx.strokeStyle = COLORS.ring;
-  for (const line of [route, place === "city" ? tunnel.slice(0, 39) : tunnel.slice(37)]) {
-    ctx.beginPath();
-    for (const { x, z } of line) ctx.lineTo(x, z);
-    ctx.stroke();
-    ctx.setLineDash([18, 8]);
-    ctx.strokeStyle = COLORS.gate;
-  }
+  ctx.strokeStyle = dashed ? COLORS.gate : COLORS.ring;
+  if (dashed) ctx.setLineDash([18, 8]);
+  ctx.beginPath();
+  for (const { x, z } of line) ctx.lineTo(x, z);
+  ctx.stroke();
   ctx.restore();
+}
+
+function drawCityCorridors(ctx: CanvasRenderingContext2D, routes: readonly Route[]): void {
+  for (const route of routes) drawRouteLine(ctx, route, false);
+  drawRouteLine(ctx, tunnel.slice(0, 39), true);
+  drawRouteLine(ctx, highcrestTunnel.slice(0, 39), true);
+  drawRouteLine(ctx, pineRidgeGallery.slice(0, 20), true);
 }
 
 export function* drawCityBase(footprints: Rect[], lawns: Rect[], houses: readonly Outline[], placed: readonly Outline[]): Generator<void, HTMLCanvasElement> {
