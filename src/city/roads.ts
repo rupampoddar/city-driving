@@ -1,4 +1,5 @@
 import { CITY_HALF, outerDistrictAt, KERB_HEIGHT, NODES, RIVER, clamp, nearestRoad, type Node } from "./layout";
+import { CLIMB } from "./hill";
 
 import {
   COAST_POINTS, LAND_EAST, LAND_NORTH, REPAIR_PLOTS, ROUTES, TUNNEL,
@@ -423,6 +424,28 @@ export function nearestAnyRoad(x: number, z: number, allowBridges = true): NearR
     };
   }
   return best;
+}
+
+/** The closest road and its tangent, including the Hill Park climb. */
+export function nearestRoadIncludingClimb(x: number, z: number): Pick<RoadSpot, "x" | "z" | "dx" | "dz"> {
+  const road = nearestAnyRoad(x, z);
+  let climb = -1;
+  let distance = road.distance;
+  CLIMB.forEach((point, i) => {
+    const d = Math.hypot(point.x - x, point.z - z);
+    if (d < distance) {
+      climb = i;
+      distance = d;
+    }
+  });
+  if (climb < 0) return road;
+  const point = CLIMB[climb];
+  const before = CLIMB[Math.max(0, climb - 1)];
+  const after = CLIMB[Math.min(CLIMB.length - 1, climb + 1)];
+  const dx = after.x - before.x;
+  const dz = after.z - before.z;
+  const length = Math.hypot(dx, dz);
+  return { x: point.x, z: point.z, dx: dx / length, dz: dz / length };
 }
 
 // Broad phase for placement and per-frame lookups. Long roads can span most of the map.

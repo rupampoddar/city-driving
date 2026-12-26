@@ -30,8 +30,7 @@ import { Props } from "./city/props";
 import { Traffic, type PlayerProbe } from "./city/traffic";
 import { Pedestrians } from "./city/pedestrians";
 import { districtAt } from "./city/layout";
-import { CLIMB } from "./city/hill";
-import { areaAt, nearestAnyRoad } from "./city/roads";
+import { areaAt, nearestAnyRoad, nearestRoadIncludingClimb } from "./city/roads";
 
 /**
  * City Driving.
@@ -406,23 +405,8 @@ async function boot(): Promise<void> {
     if (drive) {
       const [x, z] = drive.split(",").map(Number);
       if (Number.isFinite(x) && Number.isFinite(z)) {
-        const road = nearestAnyRoad(x, z);
-        let climb = -1;
-        let distance = road.distance;
-        CLIMB.forEach((point, i) => {
-          const d = Math.hypot(point.x - x, point.z - z);
-          if (d < distance) {
-            climb = i;
-            distance = d;
-          }
-        });
-        if (climb < 0) putCar(road.x, road.z, Math.atan2(road.dx, -road.dz));
-        else {
-          const point = CLIMB[climb];
-          const before = CLIMB[Math.max(0, climb - 1)];
-          const after = CLIMB[Math.min(CLIMB.length - 1, climb + 1)];
-          putCar(point.x, point.z, Math.atan2(after.x - before.x, before.z - after.z));
-        }
+        const road = nearestRoadIncludingClimb(x, z);
+        putCar(road.x, road.z, Math.atan2(road.dx, -road.dz));
       }
     }
   }

@@ -94,6 +94,14 @@ const areaBetween = (a: P, b: P): Clearing => ({
   z1: Math.round(Math.min(1280, Math.max(a[1], b[1]))),
 });
 const areaCentre = (a: Clearing) => [(a.x0 + a.x1) / 2, (a.z0 + a.z1) / 2];
+function nearAreaBorder(a: Clearing, [x, z]: P) {
+  const [cx, cz] = areaCentre(a);
+  const edge = Math.max(
+    Math.abs(x - cx) - (a.x1 - a.x0) / 2,
+    Math.abs(z - cz) - (a.z1 - a.z0) / 2,
+  );
+  return Math.abs(edge) * zoom < 5;
+}
 const districts = () => [...m.GRID_DISTRICTS, ...m.OUTER_DISTRICTS];
 const sites = (): Selection[] => [
   { title: "King's Circle", site: m.CIRCLE },
@@ -157,7 +165,6 @@ function paintArea(a: Clearing, active: boolean) {
   ctx.lineWidth = active ? 2 : 1;
   ctx.strokeRect(x, y, width, height);
   ctx.setLineDash([]);
-  dot(areaCentre(a), active ? mint : "#e4bd7a");
 }
 
 function paint() {
@@ -196,8 +203,8 @@ function paint() {
     "#696177",
     Math.max(5, 26 * zoom),
   );
-  for (const area of m.CLEARINGS ?? []) paintArea(area, area === sel?.clearing);
-  if (areaPreview) paintArea(areaPreview, true);
+  for (const area of m.CLEARINGS ?? [])
+    dot(areaCentre(area), area === sel?.clearing ? mint : "#e4bd7a");
   for (const b of m.BUILDINGS ?? []) {
     path(buildingCorners(b.x, b.z, b.w, b.d, b.turn * Math.PI / 180));
     ctx.closePath();
@@ -208,6 +215,8 @@ function paint() {
     ctx.stroke();
   }
   for (const t of m.TREES ?? []) dot(xy(t), t === sel?.tree ? mint : "#92c47c", Math.max(2.5, 2 * t.scale * zoom));
+  for (const area of m.CLEARINGS ?? []) paintArea(area, area === sel?.clearing);
+  if (areaPreview) paintArea(areaPreview, true);
   for (const track of tracks()) {
     const points = trackPoints(track);
     const selected = sel?.track === track;
@@ -334,7 +343,7 @@ function refresh() {
     tree: ["Plant a tree", "Click where you want a tree."],
     brush: ["Plant a group", "Click or drag to plant trees."],
     erase: ["Erase planted trees", "Click or drag across your trees to erase them."],
-    clear: ["Clear an area", "Drag a rectangle to hide the buildings and trees the game adds there. To restore them, select the area by its centre and delete it."],
+    clear: ["Clear an area", "Drag a rectangle to hide scenery. Press Escape while dragging to cancel. To bring it back, switch to Select, click the dashed border or centre dot, and choose Restore scenery."],
     tracks: ["Race tracks", "Choose a track to edit it or add a new one."],
     "start-track": ["Set the start", "Click a road to set the start of the race."],
   };
@@ -501,6 +510,7 @@ function switchTo(next: Tool = "select") {
   sel = undefined;
   drawing = undefined;
   tool = next;
+  areaStart = areaPreview = undefined;
   snap = preview = brushPoint = undefined;
   refresh();
 }
@@ -663,6 +673,7 @@ function startPoint(r: Route, q: P, alt: boolean) {
 }
 function pick(p: P, alt: boolean) {
   const near = (q: P) => distance(q, p) * zoom < 8;
+  const clearings = m.CLEARINGS?.slice().reverse() ?? [];
   const allTracks = sel?.track ? [sel.track, ...tracks().filter((t) => t !== sel?.track)] : tracks();
   for (const t of allTracks) {
     const marker = trackPoints(t).findIndex((q, i) => (i === 0 || sel?.track === t || tool === "tracks") && near(q));
@@ -674,6 +685,11 @@ function pick(p: P, alt: boolean) {
       if (!marker) t.start = q;
       else t.checkpoints[marker - 1] = q;
     };
+    return;
+  }
+  const border = clearings.find((a) => nearAreaBorder(a, p));
+  if (border) {
+    sel = { title: "Cleared area", clearing: border };
     return;
   }
   const building = m.BUILDINGS?.slice().reverse().find((b) => insideBuilding(b, p, 4 / zoom));
@@ -691,7 +707,7 @@ function pick(p: P, alt: boolean) {
     sel = { title: "Planted tree", tree };
     return;
   }
-  const clearing = m.CLEARINGS?.slice().reverse().find((a) => near(areaCentre(a)));
+  const clearing = clearings.find((a) => near(areaCentre(a)));
   if (clearing) {
     sel = { title: "Cleared area", clearing };
     return;

@@ -278,8 +278,12 @@ export function problems(
     if (first) list.push({ message: count === 1 ? "A planted tree is too close to a road or in water" : `${count} planted trees are too close to roads or in water`, p: first });
   }
   for (const track of m.TRACKS ?? []) {
-    if (!track.name.trim() || !hasTrackLegs(track)) {
-      list.push({ message: "Name the track and leave at least 24 m between successive markers.", p: track.start, block: true });
+    const message = !track.checkpoints.length ? "Add at least one checkpoint."
+      : !track.name.trim() ? "Enter a track name."
+      : !hasTrackLegs(track) ? "Leave at least 24 m between successive markers."
+      : undefined;
+    if (message) {
+      list.push({ message, p: track.start, block: true });
       continue;
     }
     for (const p of [track.start, ...track.checkpoints]) {

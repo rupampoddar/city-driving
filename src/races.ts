@@ -3,6 +3,7 @@ import { AVENUES, BRIDGES, CROSS_STREETS } from "./city/layout";
 import { TRACKS } from "./city/plan";
 import { type Track } from "./city/edits";
 import { CLIMB, LOOKOUT } from "./city/hill";
+import { nearestRoadIncludingClimb } from "./city/roads";
 import { FIRST_CAR, type CarSpec } from "./cars";
 
 /**
@@ -83,6 +84,14 @@ function customRace(track: Track): RaceDef {
   const start = point(track.start);
   const checkpoints = track.checkpoints.map(point);
   const first = checkpoints[0];
+  const dx = first.x - start.x;
+  const dz = first.z - start.z;
+  // At a junction, sample a metre toward the first gate to prefer the exit
+  // going that way. The start marker itself stays where the player set it.
+  const reach = Math.hypot(dx, dz) || 1;
+  const road = nearestRoadIncludingClimb(start.x + dx / reach, start.z + dz / reach);
+  const direction = dx * road.dx + dz * road.dz < 0 ? -1 : 1;
+  const yaw = Math.atan2(direction * road.dx, -direction * road.dz);
   if (track.lap) checkpoints.push(start);
   let length = 0;
   let last = start;
@@ -90,13 +99,14 @@ function customRace(track: Track): RaceDef {
     length += Math.hypot(next.x - last.x, next.z - last.z);
     last = next;
   }
-  const goal = Math.max(8, Math.ceil(5 + length / 16 + checkpoints.length * 1.5));
+  // Straight-line legs understate bends. Allow time to get moving and take turns.
+  const goal = Math.max(8, Math.ceil(5 + length / 28 + checkpoints.length * 1.5));
   return {
     // The ID also keys ghosts. Every edit gets fresh records for all cars.
     id: `custom-${track.id}-${track.revision}`,
     name: track.name,
     blurb: track.lap ? "Pass the checkpoints in order, then return to the start." : "Pass the checkpoints in order to finish.",
-    start: { ...start, yaw: Math.atan2(first.x - start.x, start.z - first.z) },
+    start: { ...start, yaw },
     anyOrder: false,
     checkpoints,
     radius: 11,
