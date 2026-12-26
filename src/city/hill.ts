@@ -86,7 +86,9 @@ export class Hill {
         let near = Infinity;
         let roadY = 0;
         for (const p of CLIMB) {
-          const d = Math.hypot(p.x - x, p.z - z);
+          const dx = p.x - x, dz = p.z - z;
+          if (Math.abs(dx) >= near || Math.abs(dz) >= near) continue;
+          const d = Math.hypot(dx, dz);
           if (d < near) {
             near = d;
             roadY = p.y;

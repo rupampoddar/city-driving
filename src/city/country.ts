@@ -64,6 +64,7 @@ interface House {
   style: number;
   hidden: boolean;
   shadowHeight: number;
+  radius: number;
   placed?: boolean;
 }
 
@@ -187,7 +188,9 @@ export class Country {
       let near = 30;
       let at = -1;
       for (let i = 0; i < road.count; i++) {
-        const d = Math.hypot(road.x[i] - x, road.z[i] - z);
+        const dx = road.x[i] - x, dz = road.z[i] - z;
+        if (Math.abs(dx) >= near || Math.abs(dz) >= near) continue;
+        const d = Math.hypot(dx, dz);
         if (d < near) [near, at] = [d, i * road.step];
       }
       if (near < 6) gaps.push(at);
@@ -222,7 +225,10 @@ export class Country {
   }
 
   private touches(road: Road, x: number, z: number): boolean {
-    for (let i = 0; i < road.count; i++) if (Math.hypot(road.x[i] - x, road.z[i] - z) < 5) return true;
+    for (let i = 0; i < road.count; i++) {
+      const dx = road.x[i] - x, dz = road.z[i] - z;
+      if (Math.abs(dx) < 5 && Math.abs(dz) < 5 && Math.hypot(dx, dz) < 5) return true;
+    }
     return false;
   }
 
@@ -369,7 +375,7 @@ export class Country {
           const radius = Math.hypot(w, d) / 2;
           if (outsideCity(p.x, p.z) < radius || shoreDistance(p.x, p.z) < 38 || this.reserved(p.x, p.z, radius)) continue;
           if (clearOfRoads(p.x, p.z, radius + 2) < radius + 1) continue;
-          if (this.houses.some((h) => Math.hypot(h.x - p.x, h.z - p.z) < Math.hypot(h.w, h.d) / 2 + radius)) continue;
+          if (this.nearHouse(p.x, p.z, radius)) continue;
           const yaw = Math.atan2(-spot.dz, spot.dx) + (side > 0 ? Math.PI : 0);
           const h = works ? 9 + r() * 6 : urban ? 14 + r() * 38 : shop ? 5 + r() * 4 : 3.8 + (r() < 0.55 ? 3 : 0);
           const style = works ? STYLE.corrugated : urban || shop ? STYLE.curtain : STYLE.punched;
@@ -426,6 +432,7 @@ export class Country {
     const house = {
       x, z, y: low, w, d, h: top - low, yaw, color, roof, style, placed,
       shadowHeight: (placed ? top - low : h) + 2,
+      radius: Math.hypot(w, d) / 2,
       hidden: !placed && cleared(CLEARINGS, x, z),
     };
     this.houses.push(house);
@@ -448,10 +455,19 @@ export class Country {
 
   // --- Woods and furniture ----------------------------------------------------
 
+  private nearHouse(x: number, z: number, padding: number): boolean {
+    for (const house of this.houses) {
+      const dx = house.x - x, dz = house.z - z;
+      const reach = house.radius + padding;
+      if (Math.abs(dx) < reach && Math.abs(dz) < reach && Math.hypot(dx, dz) < reach) return true;
+    }
+    return false;
+  }
+
   private free(x: number, z: number, room: number): boolean {
     return (
       clearOfRoads(x, z, room + 1) > room &&
-      !this.houses.some((h) => Math.hypot(h.x - x, h.z - z) < Math.hypot(h.w, h.d) / 2 + 2) &&
+      !this.nearHouse(x, z, 2) &&
       !this.reserved(x, z, 4)
     );
   }

@@ -117,11 +117,17 @@ export class Land {
   }
 
   private *level(plot: (typeof PLOTS)[number]): Generator<void> {
-    for (let r = 0; r < ROWS; r++) {
+    const reach = FLAT + EASE;
+    const c0 = Math.max(0, Math.floor((plot.x - plot.hw - reach - xAt(0)) / CELL));
+    const c1 = Math.min(COLS - 1, Math.ceil((plot.x + plot.hw + reach - xAt(0)) / CELL));
+    const r0 = Math.max(0, Math.floor((plot.z - plot.hd - reach - zAt(0)) / CELL));
+    const r1 = Math.min(ROWS - 1, Math.ceil((plot.z + plot.hd + reach - zAt(0)) / CELL));
+    for (let r = r0; r <= r1; r++) {
       if (r % 32 === 0) yield;
-      for (let c = 0; c < COLS; c++) {
+      const dz = Math.max(0, Math.abs(zAt(r) - plot.z) - plot.hd);
+      for (let c = c0; c <= c1; c++) {
         if (this.insideSquare(c, r)) continue;
-        const d = Math.hypot(Math.max(0, Math.abs(xAt(c) - plot.x) - plot.hw), Math.max(0, Math.abs(zAt(r) - plot.z) - plot.hd));
+        const d = Math.hypot(Math.max(0, Math.abs(xAt(c) - plot.x) - plot.hw), dz);
         if (d > FLAT + EASE) continue;
         const i = r * COLS + c;
         this.heights[i] += (plot.y - this.heights[i]) * (1 - smooth((d - FLAT) / EASE));
@@ -196,8 +202,12 @@ export class Land {
     const us = shape.map(([x]) => (x + CITY_HALF) / CELL - I0);
     const vs = shape.map(([, z]) => (z + CITY_HALF) / CELL - J0);
     const flat = us.map((u, i) => [u, vs[i]]);
-    for (let r = Math.max(0, Math.floor(Math.min(...vs))); r < Math.min(ROWS - 1, Math.max(...vs)); r++) {
-      for (let c = Math.max(0, Math.floor(Math.min(...us))); c < Math.min(COLS - 1, Math.max(...us)); c++) {
+    const c0 = Math.max(0, Math.floor(Math.min(...us)));
+    const c1 = Math.min(COLS - 1, Math.max(...us));
+    const r0 = Math.max(0, Math.floor(Math.min(...vs)));
+    const r1 = Math.min(ROWS - 1, Math.max(...vs));
+    for (let r = r0; r < r1; r++) {
+      for (let c = c0; c < c1; c++) {
         for (const upper of [true, false]) {
           let piece = flat;
           if (upper) {
