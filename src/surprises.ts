@@ -58,6 +58,7 @@ export interface DiscoveryToast {
   readonly title: string;
   readonly detail: string;
   readonly fanfare?: boolean;
+  readonly reward?: { readonly amount: number; readonly label: string };
 }
 
 export interface DiscoverySummary {
@@ -255,7 +256,9 @@ const _identityQuat = new THREE.Quaternion();
 export class Surprises {
   onToast: (toast: DiscoveryToast) => void = () => {};
   onTrapFlash: () => void = () => {};
+  onTrapReward: (info: { firstEver: boolean; isBest: boolean; kmh: number }) => void = () => {};
   onSecret: () => void = () => {};
+  onSecretFound: () => void = () => {};
   onClatter: () => void = () => {};
   onFountainShow: () => void = () => {};
   onDuckQuack: () => void = () => {};
@@ -538,6 +541,9 @@ export class Surprises {
           : cleared
             ? `${rounded} m`
             : "",
+        reward: isOverallBest
+          ? { amount: 100, label: cleared ? "River jump record" : "Jump record" }
+          : { amount: 40, label: cleared ? "River cleared" : "Big jump" },
       };
     }
 
@@ -565,7 +571,12 @@ export class Surprises {
     } else {
       detail = `Best in the ${car.name}: ${Math.round(prev)} m`;
     }
-    return { title, detail, fanfare: firstEver };
+    const reward = firstEver
+      ? { amount: 175, label: "Jump found" }
+      : isCarBest || isOverallBest
+        ? { amount: 100, label: "Jump record" }
+        : { amount: 40, label: jump.name };
+    return { title, detail, fanfare: firstEver, reward };
   }
 
   /** Compact counts + one vague area hint for the map panel (no spoilers). */
@@ -688,6 +699,7 @@ export class Surprises {
       }
       this.flashTimer = 0.32;
       this.onTrapFlash();
+      this.onTrapReward({ firstEver, isBest, kmh });
 
       let detail: string;
       if (firstEver) detail = `Speed trap found (${this.traps.found.length} of ${SPEED_TRAPS.length})`;
@@ -1087,6 +1099,7 @@ export class Surprises {
       this.secretsFound.add(id);
       saveSecrets(this.secretsFound);
       this.onChange();
+      this.onSecretFound();
     }
     if (playDefaultChime) this.onSecret();
     this.onToast({

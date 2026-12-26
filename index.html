@@ -85,19 +85,21 @@
       }
       #cond-value { font-variant-numeric: tabular-nums; min-width: 34px; text-align: right; }
       #status .sep { width: 1px; height: 15px; background: var(--line); }
-      #fine-box { display: flex; align-items: baseline; gap: 6px; color: var(--dim); }
-      #fine-value { color: var(--text); font-variant-numeric: tabular-nums; }
-      #fine-value.owed { color: #ffad66; }
-      #fine-feed {
+      #cash-box { display: flex; align-items: baseline; gap: 6px; color: var(--dim); }
+      #cash-value { color: var(--ok); font-variant-numeric: tabular-nums; font-size: 14px; font-weight: 720; }
+      #cash-value.low { color: #ffad66; }
+      #money-feed {
         display: flex; flex-direction: column; align-items: flex-end; gap: 5px;
       }
-      .fine-chip {
+      .money-chip {
         padding: 5px 11px; border-radius: 8px; background: rgba(22, 27, 31, 0.9);
         border: 1px solid rgba(255, 173, 102, 0.35); font-size: 13px; font-weight: 620;
         color: var(--text); box-shadow: 0 3px 12px rgba(0, 0, 0, 0.3);
         animation: chip-in 0.2s ease-out;
       }
-      .fine-chip b { color: #ffad66; margin-right: 6px; font-variant-numeric: tabular-nums; }
+      .money-chip b { color: #ffad66; margin-right: 6px; font-variant-numeric: tabular-nums; }
+      .money-chip.earn { border-color: rgba(126, 231, 135, 0.38); }
+      .money-chip.earn b { color: var(--ok); }
       @keyframes chip-in { from { opacity: 0; transform: translateY(-6px); } }
 
       #intro {
@@ -258,15 +260,15 @@
         <span id="speed-unit">km/h</span><span id="gear">1</span>
       </div>
       <div id="status-wrap">
-        <div id="status" hidden>
+        <div id="status">
           <div id="cond-box">
             <div id="cond-bar"><div id="cond-fill"></div></div>
             <span id="cond-value">100%</span>
           </div>
           <span class="sep" aria-hidden="true"></span>
-          <div id="fine-box"><span>Fines</span><span id="fine-value">$0</span></div>
+          <div id="cash-box"><span id="cash-value">$500</span></div>
         </div>
-        <div id="fine-feed" role="status" aria-live="polite"></div>
+        <div id="money-feed" role="status" aria-live="polite"></div>
       </div>
       <div id="intro">
         <span><kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> drive</span>

@@ -138,6 +138,7 @@ export class WorldEvents {
   dashTarget: DashTarget | null = null;
 
   onToast: (title: string, detail?: string) => void = () => {};
+  onDashWin: () => void = () => {};
   onChime: (notes: number[], spacing?: number, level?: number) => void = () => {};
   onHorn: (distance: number, pitch?: number) => void = () => {};
   onBargeHorn: (distance: number) => void = () => {};
@@ -1327,6 +1328,7 @@ export class WorldEvents {
         this.dashBeacon.visible = false;
         this.elapsed = 0;
         this.onChime([523, 659, 784, 1047], 0.09, 0.16);
+        this.onDashWin();
         this.onToast("You won the dash!", "Beat the street racer to the beacon.");
       } else if (racerGoalDist < 16) {
         this.racerDashActive = false;

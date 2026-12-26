@@ -434,6 +434,14 @@ export class CarAudio {
     this.ring(310, 290, 0.09, 0.12, 0.09);
   }
 
+  /** Crisp light ascending two-note register tap when earning cash. */
+  earn(): void {
+    const ctx = this.context;
+    if (!ctx || ctx.state !== "running") return;
+    this.ring(660, 680, 0.06, 0.08, 0);
+    this.ring(990, 1010, 0.075, 0.14, 0.07);
+  }
+
   /** Warm low-mid fountain arpeggio. */
   fountainShow(): void {
     const ctx = this.context;
