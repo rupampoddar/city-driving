@@ -1,3 +1,4 @@
+import { CITY_NAME, DESERT_NAME, MOUTH_CITY, MOUTH_DESERT, desertHighway, tunnel, type Route } from "./places/route";
 import { DISTRICTS } from "./city/plan";
 import { CITY_HALF, EDGES, HARBOUR, PARK, RIVER, type Rect } from "./city/layout";
 import { CLIMB } from "./city/hill";
@@ -39,7 +40,7 @@ const COLORS = {
 };
 
 export class CityMap {
-  readonly base: HTMLCanvasElement;
+  readonly base?: HTMLCanvasElement;
   private readonly mini: CanvasRenderingContext2D;
   private readonly full: CanvasRenderingContext2D;
   private readonly miniSize: number;
@@ -49,12 +50,13 @@ export class CityMap {
   constructor(
     mini: HTMLCanvasElement,
     full: HTMLCanvasElement,
-    footprints: Rect[],
-    lawns: Rect[],
-    houses: readonly Outline[],
-    placed: readonly Outline[],
+    footprints?: Rect[],
+    lawns: Rect[] = [],
+    houses: readonly Outline[] = [],
+    placed: readonly Outline[] = [],
+    private readonly route: Route = desertHighway,
   ) {
-    this.base = drawBase(footprints, lawns, houses, placed);
+    if (footprints) this.base = drawBase(footprints, lawns, houses, placed);
     this.miniSize = mini.clientWidth || 196;
     this.fullSize = 740;
     this.mini = fit(mini, this.miniSize);
@@ -67,7 +69,7 @@ export class CityMap {
     z: number,
     yaw: number,
     speed: number,
-    races: Races,
+    races?: Races,
     dashTarget: RacePoint | null = null,
   ): void {
     const ctx = this.mini;
@@ -76,14 +78,15 @@ export class CityMap {
     this.zoom += (150 + Math.min(speed, 60) * 1.7 - this.zoom) * 0.04;
     const scale = half / this.zoom;
 
-    ctx.fillStyle = COLORS.green;
+    ctx.fillStyle = this.base ? COLORS.green : COLORS.sand;
     ctx.fillRect(0, 0, size, size);
     ctx.save();
     ctx.translate(half, half * 1.24); // more road ahead than behind
     ctx.rotate(-yaw);
     ctx.scale(scale, scale);
     ctx.translate(-x, -z);
-    ctx.drawImage(this.base, BASE.x, BASE.z, BASE.size, BASE.size);
+    if (this.base) ctx.drawImage(this.base, BASE.x, BASE.z, BASE.size, BASE.size);
+    drawHighway(ctx, this.route, this.base ? "city" : "desert");
     ctx.restore();
 
     const sin = Math.sin(-yaw);
@@ -100,16 +103,17 @@ export class CityMap {
       my = Math.min(size - inset, Math.max(inset, my));
       dot(ctx, mx, my, off ? 4 : 6, color);
     };
-    if (races.phase === "roam") {
+    if (races?.phase === "roam") {
       for (const race of RACES) mark(race.start, COLORS.race, true);
       if (dashTarget) mark(dashTarget, COLORS.gate, true);
     } else {
-      races.current?.checkpoints.forEach((p, i) => {
+      races?.current?.checkpoints.forEach((p, i) => {
         const next = races.collected.indexOf(false);
         if (!races.collected[i] && (races.current!.anyOrder || i <= next + 1)) mark(p, COLORS.gate, true);
       });
     }
 
+    mark(this.base ? this.route[0] : tunnel[tunnel.length - 1], COLORS.gate, false);
     arrow(ctx, half, half * 1.24, 0, 8);
   }
 
@@ -117,21 +121,44 @@ export class CityMap {
     x: number,
     z: number,
     yaw: number,
-    races: Races,
+    races?: Races,
     traps: readonly MapTrapMarker[] = [],
     jumps: readonly MapJumpMarker[] = [],
     dashTarget: RacePoint | null = null,
   ): void {
     const ctx = this.full;
     const size = this.fullSize;
-    const scale = size / FULL.size;
-    ctx.fillStyle = COLORS.green;
+    const bounds = this.base
+      ? { x: FULL.x, z: FULL.z, size: x > FULL.x + FULL.size ? 4420 : FULL.size }
+      : { x: MOUTH_DESERT - 260, z: -1590, size: 2930 };
+    const scale = size / bounds.size;
+    ctx.fillStyle = this.base ? COLORS.green : COLORS.sand;
     ctx.fillRect(0, 0, size, size);
-    const from = (v: number) => v * BASE_SCALE;
-    ctx.drawImage(
-      this.base, from(FULL.x - BASE.x), from(FULL.z - BASE.z), from(FULL.size), from(FULL.size), 0, 0, size, size,
-    );
-    const to = (p: RacePoint): [number, number] => [(p.x - FULL.x) * scale, (p.z - FULL.z) * scale];
+    ctx.save();
+    ctx.scale(scale, scale);
+    ctx.translate(-bounds.x, -bounds.z);
+    if (this.base) ctx.drawImage(this.base, BASE.x, BASE.z, BASE.size, BASE.size);
+    drawHighway(ctx, this.route, this.base ? "city" : "desert");
+    ctx.restore();
+    const to = (p: RacePoint): [number, number] => [(p.x - bounds.x) * scale, (p.z - bounds.z) * scale];
+    const entrance = this.base ? this.route[0] : tunnel[tunnel.length - 1];
+    const [ex, ey] = to(entrance);
+    ctx.font = "600 13px ui-sans-serif, system-ui, sans-serif";
+    ctx.textAlign = this.base ? "center" : "left";
+    dot(ctx, ex, ey, 5, COLORS.gate);
+    label(ctx, this.base ? "To " + DESERT_NAME : "To " + CITY_NAME.toLowerCase(), ex + (this.base ? 0 : 8), ey - 12, "#ffffff");
+    if (!this.base) {
+      ctx.textAlign = "center";
+      label(ctx, DESERT_NAME, size / 2, size * 0.38, "#ffffff");
+      const [px, py] = to({ x, z });
+      arrow(ctx, px, py, yaw, 10);
+      return;
+    }
+    if (bounds.size !== FULL.size) {
+      const [tx, ty] = to({ x: MOUTH_CITY, z: tunnel[0].z });
+      dot(ctx, tx, ty, 5, COLORS.gate);
+      label(ctx, "Redrock Tunnel", tx, ty - 12, "#ffffff");
+    }
 
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
@@ -166,7 +193,7 @@ export class CityMap {
       label(ctx, trap.bestKmh ? `${trap.bestKmh} km/h` : trap.name, lx, ly, "#b9e0ff");
     }
     ctx.textAlign = "center";
-    if (races.phase === "roam") {
+    if (races?.phase === "roam") {
       for (const race of RACES) {
         const [mx, my] = to(race.start);
         dot(ctx, mx, my, 7, COLORS.race);
@@ -180,7 +207,7 @@ export class CityMap {
         label(ctx, "Street dash", mx, my - 15, "#a6f5e8");
       }
     } else {
-      races.current?.checkpoints.forEach((p, i) => {
+      races?.current?.checkpoints.forEach((p, i) => {
         if (races.collected[i]) return;
         const [mx, my] = to(p);
         dot(ctx, mx, my, 7, COLORS.gate);
@@ -189,6 +216,21 @@ export class CityMap {
     const [px, py] = to({ x, z });
     arrow(ctx, px, py, yaw, 10);
   }
+}
+
+function drawHighway(ctx: CanvasRenderingContext2D, route: Route, place: "city" | "desert"): void {
+  ctx.save();
+  ctx.lineWidth = 14;
+  ctx.lineJoin = "round";
+  ctx.strokeStyle = COLORS.ring;
+  for (const line of [route, place === "city" ? tunnel.slice(0, 39) : tunnel.slice(37)]) {
+    ctx.beginPath();
+    for (const { x, z } of line) ctx.lineTo(x, z);
+    ctx.stroke();
+    ctx.setLineDash([18, 8]);
+    ctx.strokeStyle = COLORS.gate;
+  }
+  ctx.restore();
 }
 
 function drawBase(footprints: Rect[], lawns: Rect[], houses: readonly Outline[], placed: readonly Outline[]): HTMLCanvasElement {
@@ -263,9 +305,10 @@ function drawBase(footprints: Rect[], lawns: Rect[], houses: readonly Outline[],
 
 function fit(canvas: HTMLCanvasElement, size: number): CanvasRenderingContext2D {
   const dpr = Math.min(devicePixelRatio, 2);
-  canvas.width = canvas.height = Math.round(size * dpr);
+  const pixels = Math.round(size * dpr);
+  if (canvas.width !== pixels || canvas.height !== pixels) canvas.width = canvas.height = pixels;
   const ctx = canvas.getContext("2d")!;
-  ctx.scale(dpr, dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   return ctx;
 }
 

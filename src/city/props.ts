@@ -180,12 +180,10 @@ export class Props {
   /** Bodies restored one step ago so Rapier updates their broadphase AABB before sleeping. */
   private readonly toSleep = new Set<Prop>();
 
-  constructor(
-    scene: THREE.Scene,
-    rapier: typeof RAPIER,
-    private readonly world: RAPIER.World,
-    spawns: PropSpawn[],
-  ) {
+  constructor(private readonly world: RAPIER.World) {}
+
+  *build(scene: THREE.Scene, rapier: typeof RAPIER, spawns: PropSpawn[]): Generator<void> {
+    const { world } = this;
     const material = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
     for (const kind of Object.keys(KINDS) as PropKind[]) {
       const spec = KINDS[kind];
@@ -204,7 +202,8 @@ export class Props {
       };
       this.pools.set(kind, pool);
 
-      mine.forEach((spawn, index) => {
+      for (const [index, spawn] of mine.entries()) {
+        if (index % 32 === 0) yield;
         const home = new THREE.Vector3(spawn.x, spawn.y + spec.half[1] + 0.005, spawn.z);
         _quaternion.setFromAxisAngle(Y_AXIS, spawn.yaw);
         const body = world.createRigidBody(
@@ -222,7 +221,7 @@ export class Props {
         const prop: Prop = { kind, index, body, home, yaw: spawn.yaw, moved: false };
         this.byHandle.set(body.handle, prop);
         _matrix.compose(home, _quaternion, _one).toArray(pool.matrices, index * 16);
-      });
+      }
     }
   }
 

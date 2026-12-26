@@ -33,7 +33,7 @@ export class GhostReplay {
     this.group.visible = false;
   }
 
-  addTo(scene: THREE.Scene): void {
+  addTo(scene: THREE.Object3D): void {
     scene.add(this.group);
   }
 

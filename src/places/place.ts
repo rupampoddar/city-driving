@@ -19,7 +19,11 @@ export class Place {
     const instances: THREE.InstancedMesh[] = [];
     this.scene.traverse((object) => {
       if (object instanceof THREE.InstancedMesh) instances.push(object);
-      if (!(object instanceof THREE.Mesh)) return;
+      if (object instanceof THREE.Sprite) {
+        materials.add(object.material);
+        return;
+      }
+      if (!(object instanceof THREE.Mesh || object instanceof THREE.Line)) return;
       geometries.add(object.geometry);
       for (const material of Array.isArray(object.material) ? object.material : [object.material]) {
         materials.add(material);

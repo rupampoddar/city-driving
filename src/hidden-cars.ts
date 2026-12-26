@@ -48,13 +48,31 @@ export function clearOfHidingSpots(p: { x: number; z: number }): boolean {
   return SPOTS.every((s) => Math.hypot(s.x - p.x, s.z - p.z) > carById(s.car)!.shape.reach[1] + 1.4);
 }
 
+export class Garage {
+  owned: CarSpec[];
+  readonly last: CarSpec;
+
+  constructor() {
+    const saved = load();
+    this.owned = CARS.filter((c) => c === FIRST_CAR || saved.found.includes(c.id));
+    this.last = this.owned.find((c) => c.id === saved.driving) ?? FIRST_CAR;
+  }
+
+  remember(driving: CarSpec): void {
+    try {
+      const found = this.owned.filter((c) => c !== FIRST_CAR).map((c) => c.id);
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ found, driving: driving.id }));
+    } catch {
+      // Private mode: they will be hidden again next time.
+    }
+  }
+}
+
 export class HiddenCars {
   /** Everything you can drive, in switching order. */
-  owned: CarSpec[] = [FIRST_CAR];
+  get owned(): CarSpec[] { return this.garage.owned; }
   /** The hidden car you have pulled up to. */
   nearby: CarSpec | null = null;
-  /** What you were driving last time. */
-  readonly last: CarSpec;
 
   private hidden: Hidden[] = [];
 
@@ -63,12 +81,9 @@ export class HiddenCars {
     rapier: typeof RAPIER,
     private readonly world: RAPIER.World,
     heightAt: (x: number, z: number) => number,
+    private readonly garage: Garage,
   ) {
-    const saved = load();
-    this.owned = CARS.filter((c) => c === FIRST_CAR || saved.found.includes(c.id));
-    this.last = this.owned.find((c) => c.id === saved.driving) ?? FIRST_CAR;
-
-    const texture = glintTexture();
+    const texture = this.owned.length < CARS.length ? glintTexture() : undefined;
     for (const spot of SPOTS) {
       const spec = carById(spot.car)!;
       if (this.owned.includes(spec)) continue;
@@ -140,19 +155,19 @@ export class HiddenCars {
     if (!h) return null;
     this.hidden = this.hidden.filter((c) => c !== h);
     this.scene.remove(h.mesh.root, h.glint);
+    const materials = new Set<THREE.Material>();
+    h.mesh.root.traverse((object) => {
+      if (!(object instanceof THREE.Mesh)) return;
+      object.geometry.dispose();
+      for (const material of Array.isArray(object.material) ? object.material : [object.material]) materials.add(material);
+    });
+    for (const material of materials) material.dispose();
+    if (!this.hidden.length) h.glint.material.map?.dispose();
+    h.glint.material.dispose();
     this.world.removeCollider(h.collider, false);
-    this.owned = CARS.filter((c) => c === spec || this.owned.includes(c));
+    this.garage.owned = CARS.filter((c) => c === spec || this.owned.includes(c));
     this.nearby = null;
     return { x: h.position.x, y: h.position.y, z: h.position.z, yaw: h.yaw };
-  }
-
-  remember(driving: CarSpec): void {
-    try {
-      const found = this.owned.filter((c) => c !== FIRST_CAR).map((c) => c.id);
-      localStorage.setItem(STORAGE_KEY, JSON.stringify({ found, driving: driving.id }));
-    } catch {
-      // Private mode: they will be hidden again next time.
-    }
   }
 
   /** A slow sparkle once you are close, so a careful look is rewarded. */

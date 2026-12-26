@@ -76,7 +76,7 @@ export class Land {
   private readonly past = new Float32Array(COLS * ROWS).fill(1e6);
   private readonly dirt = new Uint8Array(COLS * ROWS);
 
-  constructor() {
+  *prepare(): Generator<void> {
     for (let r = 0; r < ROWS; r++) {
       for (let c = 0; c < COLS; c++) {
         const i = r * COLS + c;
@@ -90,13 +90,20 @@ export class Land {
         this.shore[i] = shoreDistance(x, z);
         this.heights[i] = bareHeight(x, z, this.shore[i]);
       }
+      yield;
     }
-    for (const plot of [...PLOTS, TOWER_PLAZA]) this.level(plot);
+    for (const plot of [...PLOTS, TOWER_PLAZA]) {
+      yield* this.level(plot);
+      yield;
+    }
     // Blend the two profiles at a junction. A branch must not flatten the full
     // width of the parent road as it climbs past the turning.
     const weights = new Float32Array(COLS * ROWS);
     const levels = new Float32Array(COLS * ROWS);
-    for (const road of ROADS) this.press(road, weights, levels);
+    for (const road of ROADS) {
+      yield* this.press(road, weights, levels);
+      yield;
+    }
     for (let i = 0; i < weights.length; i++) {
       if (!weights[i]) continue;
       this.heights[i] += (levels[i] / weights[i] - this.heights[i]) * Math.min(1, weights[i]);
@@ -109,8 +116,9 @@ export class Land {
     return i > 0 && i < CELLS_ACROSS && j > 0 && j < CELLS_ACROSS;
   }
 
-  private level(plot: (typeof PLOTS)[number]): void {
+  private *level(plot: (typeof PLOTS)[number]): Generator<void> {
     for (let r = 0; r < ROWS; r++) {
+      if (r % 32 === 0) yield;
       for (let c = 0; c < COLS; c++) {
         if (this.insideSquare(c, r)) continue;
         const d = Math.hypot(Math.max(0, Math.abs(xAt(c) - plot.x) - plot.hw), Math.max(0, Math.abs(zAt(r) - plot.z) - plot.hd));
@@ -122,12 +130,13 @@ export class Land {
   }
 
   /** Fits the ground to a road. */
-  private press(road: Road, weights: Float32Array, levels: Float32Array): void {
+  private *press(road: Road, weights: Float32Array, levels: Float32Array): Generator<void> {
     if (road.inCity) return;
     const near = new Map<number, { d: number; y: number; w: number }>();
     const reach = road.half + FLAT + EASE;
     const span = Math.ceil(reach / CELL);
     for (let k = 0; k < road.count; k++) {
+      if (k % 40 === 0) yield;
       const s = k * road.step;
       // Let go of the ground where a bridge takes over.
       let hold = 1;
@@ -230,7 +239,7 @@ export class Land {
   }
 
   /** Draws the ground, and lays the same triangles down for the physics. */
-  build(scene: THREE.Scene, rapier: typeof RAPIER, world: RAPIER.World, shade: THREE.Texture, shadeHalf: number): void {
+  *build(scene: THREE.Scene, rapier: typeof RAPIER, world: RAPIER.World, shade: THREE.Texture, shadeHalf: number): Generator<void> {
     const material = new THREE.MeshLambertMaterial({ vertexColors: true });
     receiveBakedShadow(material, shade, shadeHalf);
     const color = new THREE.Color();
@@ -270,6 +279,7 @@ export class Land {
             const [a, b, d, e] = [vertex(c, r), vertex(c + 1, r), vertex(c, r + 1), vertex(c + 1, r + 1)];
             indices.push(a, d, b, b, d, e);
           }
+          if (r % 8 === 0) yield;
         }
         if (indices.length === 0) continue;
         const geometry = new THREE.BufferGeometry();
@@ -311,6 +321,7 @@ export class Land {
             rapier.TriMeshFlags.FIX_INTERNAL_EDGES,
           ).setFriction(1),
         );
+        yield;
       }
     }
   }

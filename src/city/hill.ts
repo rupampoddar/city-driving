@@ -62,21 +62,14 @@ function rawHeight(x: number, z: number): number {
 }
 
 export class Hill {
-  private readonly heights: Float32Array;
-  private readonly cols: number;
-  private readonly rows: number;
-  private readonly stepX: number;
-  private readonly stepZ: number;
-
+  private readonly cols = Math.round((PARK.x1 - PARK.x0) / CELL) + 1;
+  private readonly rows = Math.round((PARK.z1 - PARK.z0) / CELL) + 1;
+  private readonly stepX = (PARK.x1 - PARK.x0) / (this.cols - 1);
+  private readonly stepZ = (PARK.z1 - PARK.z0) / (this.rows - 1);
+  private readonly heights = new Float32Array(this.cols * this.rows);
   private readonly material = new THREE.MeshLambertMaterial({ vertexColors: true });
 
-  constructor(scene: THREE.Scene, rapier: typeof RAPIER, world: RAPIER.World) {
-    this.cols = Math.round((PARK.x1 - PARK.x0) / CELL) + 1;
-    this.rows = Math.round((PARK.z1 - PARK.z0) / CELL) + 1;
-    this.stepX = (PARK.x1 - PARK.x0) / (this.cols - 1);
-    this.stepZ = (PARK.z1 - PARK.z0) / (this.rows - 1);
-    this.heights = new Float32Array(this.cols * this.rows);
-
+  *build(scene: THREE.Scene, rapier: typeof RAPIER, world: RAPIER.World): Generator<void> {
     const positions = new Float32Array(this.cols * this.rows * 3);
     const colors = new Float32Array(this.cols * this.rows * 3);
     const grassLow = new THREE.Color(0x6f9a45);
@@ -85,6 +78,7 @@ export class Hill {
     const color = new THREE.Color();
 
     for (let r = 0; r < this.rows; r++) {
+      if (r % 2 === 0) yield;
       for (let c = 0; c < this.cols; c++) {
         const i = r * this.cols + c;
         const x = PARK.x0 + c * this.stepX;

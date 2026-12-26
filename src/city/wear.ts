@@ -166,12 +166,14 @@ export function roadBump(x: number, z: number): number {
 const TILE = 260;
 const WEAR_RANGE = 170;
 
-export function buildWear(scene: THREE.Scene, land: Land, shaded: (material: THREE.Material) => void): THREE.Mesh[] {
+export function* buildWear(scene: THREE.Scene, land: Land, shaded: (material: THREE.Material) => void): Generator<void, THREE.Mesh[]> {
   const tiles = new Map<string, Batch>();
   const looks = makeRandom(811);
   const vary = (a: number, b: number) => a + looks() * (b - a);
 
+  let painted = 0;
   for (const m of placed) {
+    if (++painted % 32 === 0) yield;
     const name = `${Math.floor(m.x / TILE)},${Math.floor(m.z / TILE)}`;
     let batch = tiles.get(name);
     if (!batch) tiles.set(name, (batch = new Batch()));
@@ -252,12 +254,15 @@ export function buildWear(scene: THREE.Scene, land: Land, shaded: (material: THR
     polygonOffsetUnits: -10,
   });
   shaded(material);
-  return [...tiles.values()].map((batch) => {
+  const meshes: THREE.Mesh[] = [];
+  for (const batch of tiles.values()) {
     const mesh = new THREE.Mesh(batch.build(), material);
     mesh.geometry.computeBoundingSphere();
     scene.add(mesh);
-    return mesh;
-  });
+    meshes.push(mesh);
+    yield;
+  }
+  return meshes;
 }
 
 export function showWearNear(tiles: readonly THREE.Mesh[], eye: THREE.Vector3): void {

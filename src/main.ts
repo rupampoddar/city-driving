@@ -22,8 +22,13 @@ import { GhostReplay } from "./ghost";
 import { GameUi } from "./game-ui";
 import type { RaceDef } from "./races";
 import type { EventKind } from "./events";
+import { HAZE_FAR, HAZE_NEAR, SUN_DIRECTION } from "./city/geometry";
 import { KERB_GROUP } from "./city/city";
 import { CityPlace } from "./places/city-place";
+import { DesertPlace } from "./places/desert-place";
+import { Garage } from "./hidden-cars";
+import { CityMap } from "./map";
+import { CITY_NAME, DESERT_NAME, MIDPOINT, MOUTH_CITY, MOUTH_DESERT, REPEAT, TUNNEL_HALF, TUNNEL_Y } from "./places/route";
 import type { PlayerProbe } from "./city/traffic";
 import { districtAt } from "./city/layout";
 import { areaAt, nearestAnyRoad, nearestRoadIncludingClimb } from "./city/roads";
@@ -48,7 +53,9 @@ async function boot(): Promise<void> {
   const bootMsg = document.getElementById("boot-msg")!;
 
   await RAPIER.init();
-  bootMsg.textContent = "Building the city";
+  const params = import.meta.env.DEV ? new URLSearchParams(location.search) : null;
+  const startInDesert = params?.get("place") === "desert" && params.has("drive");
+  bootMsg.textContent = startInDesert ? "Building Redrock Flats" : "Building the city";
   await new Promise((resolve) => setTimeout(resolve, 30)); // let that paint
 
   // --- Renderer ------------------------------------------------------------
@@ -73,8 +80,35 @@ async function boot(): Promise<void> {
   let renderer = createRenderer();
 
   // --- World ---------------------------------------------------------------
-  const place = new CityPlace(RAPIER, FIXED_DT);
-  const { scene, world, city, props, traffic, pedestrians, races, hiddenCars, surprises, events } = place;
+  const garage = new Garage();
+  const player = new THREE.Group();
+  const tunnelVisuals = new THREE.Group();
+  const tunnelScene = new THREE.Scene();
+  tunnelScene.background = new THREE.Color(0xdfe6e4);
+  tunnelScene.fog = new THREE.Fog(0xdfe6e4, HAZE_NEAR, HAZE_FAR);
+  const tunnelSun = new THREE.DirectionalLight(0xffe9c8, 2.5);
+  tunnelSun.position.copy(SUN_DIRECTION).multiplyScalar(200);
+  tunnelScene.add(tunnelSun, new THREE.HemisphereLight(0xcfe2f5, 0x9a917f, 2.1));
+  type ActivePlace = CityPlace | DesertPlace;
+
+  function createPlace(kind: ActivePlace["kind"], visuals?: THREE.Group) {
+    const next = kind === "city" ? new CityPlace(RAPIER, FIXED_DT) : new DesertPlace(RAPIER, FIXED_DT);
+    const build = next.kind === "city" ? next.build(RAPIER, garage, visuals) : next.build(RAPIER, visuals);
+    return { next, build, preparedColliders: 0 };
+  }
+
+  const first = createPlace(startInDesert ? "desert" : "city", tunnelVisuals);
+  for (const _ of first.build) { /* Initial loading screen. */ }
+  let place: ActivePlace = first.next;
+  let cityPlace = place.kind === "city" ? place : undefined;
+  let scene = place.scene;
+  scene.add(player, tunnelVisuals);
+  let world = place.world;
+  let pending: ReturnType<typeof createPlace> & { map?: CityMap; ready?: boolean } | undefined;
+  let retiring: Generator<void> | undefined;
+  let insideTunnel = false;
+  let buildFailed = false;
+  let repeats = 0;
 
   // --- Your cars -----------------------------------------------------------
   const tunings = new Map<CarId, Tuning>();
@@ -90,29 +124,32 @@ async function boot(): Promise<void> {
     if (!mesh) {
       mesh = new CarMesh(spec);
       carMeshes.set(spec.id, mesh);
-      scene.add(mesh.root);
+      player.add(mesh.root);
     }
     return mesh;
   };
   const vehicle = new Vehicle(
     RAPIER,
     world,
-    hiddenCars.last,
-    tuningFor(hiddenCars.last),
-    new THREE.Vector3(START.x, hiddenCars.last.rideHeight, START.z),
+    garage.last,
+    tuningFor(garage.last),
+    new THREE.Vector3(START.x, garage.last.rideHeight, START.z),
     KERB_GROUP,
   );
   let carMesh = meshFor(vehicle.spec);
   const skidMarks = new SkidMarks();
-  scene.add(skidMarks.mesh);
+  player.add(skidMarks.mesh);
   const ghost = new GhostReplay();
-  ghost.addTo(scene);
+  ghost.addTo(player);
 
   const chase = new ChaseCamera(innerWidth / innerHeight);
   const input = new Input();
   const audio = new CarAudio();
   const ui = new GameUi();
-  const map = place.makeMap(ui.mini, ui.full);
+  const makeMap = (p: ActivePlace) => p.kind === "city"
+    ? p.makeMap(ui.mini, ui.full)
+    : new CityMap(ui.mini, ui.full);
+  let map = makeMap(place);
 
   // The camera only cares about solid scenery, not traffic or loose props.
   const sight = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 1 });
@@ -143,12 +180,12 @@ async function boot(): Promise<void> {
   };
 
   function putCar(x: number, z: number, yaw: number): void {
-    vehicle.place({ x, y: city.heightAt(x, z) + vehicle.spec.rideHeight, z }, yaw);
+    vehicle.place({ x, y: place.heightAt(x, z) + vehicle.spec.rideHeight, z }, yaw);
     skidMarks.lift();
-    traffic.clear(vehicle.position, 7 + vehicle.spec.shape.reach[1]);
+    cityPlace?.traffic.clear(vehicle.position, 7 + vehicle.spec.shape.reach[1]);
     chase.snap();
     airborne = null;
-    surprises.resetTransient();
+    cityPlace?.surprises.resetTransient();
   }
 
   /** Points everything that cares about the car at the one you are in now. */
@@ -161,25 +198,28 @@ async function boot(): Promise<void> {
     skidMarks.lift();
     chase.rig = spec.camera;
     audio.voice = spec.voice;
-    pedestrians.reach = spec.shape.reach;
     probe.reach = spec.shape.reach;
-    races.car = spec;
+    if (cityPlace) {
+      cityPlace.pedestrians.reach = spec.shape.reach;
+      cityPlace.races.car = spec;
+    }
     buildTuningPanel(devPanels[2], tuningKey(spec), tuningFor(spec), spec.tuning, (key) => {
       if (key === "mass" || key === "comHeight") vehicle.applyMassProperties();
     });
-    ui.garage(hiddenCars.owned, spec, hiddenCars.hints());
-    ui.discoveries(surprises.summary());
-    surprises.resetTransient();
+    ui.garage(garage.owned, spec, cityPlace?.hiddenCars.hints());
+    if (cityPlace) ui.discoveries(cityPlace.surprises.summary());
+    cityPlace?.surprises.resetTransient();
   }
 
   function takeHiddenCar(spec: CarSpec): void {
-    const at = hiddenCars.take(spec);
+    if (!cityPlace) return;
+    const at = cityPlace.hiddenCars.take(spec);
     if (!at) return;
     vehicle.become(spec, tuningFor(spec));
     vehicle.place({ x: at.x, y: at.y + 0.1, z: at.z }, at.yaw);
-    traffic.clear(vehicle.position, 7 + spec.shape.reach[1]);
+    cityPlace.traffic.clear(vehicle.position, 7 + spec.shape.reach[1]);
     settleInto(spec);
-    hiddenCars.remember(spec);
+    garage.remember(spec);
     chase.snap();
     airborne = null;
     audio.chime([523, 659, 784, 1047], 0.1);
@@ -188,9 +228,10 @@ async function boot(): Promise<void> {
 
   /** On to the next car you own that has room to stand here. */
   function switchCar(): void {
-    const { owned } = hiddenCars;
+    const { owned } = garage;
+    const phase = cityPlace?.races.phase;
     if (owned.length < 2) return ui.toast("One car so far", "More are hidden around the city. Press M for hints.");
-    if (races.phase === "countdown" || races.phase === "racing") return ui.toast("Finish the race first");
+    if (phase === "countdown" || phase === "racing") return ui.toast("Finish the race first");
     const upright = 1 - 2 * (vehicle.quaternion.x ** 2 + vehicle.quaternion.z ** 2);
     if (vehicle.telemetry.wheelsOnGround < 2 || upright < 0.6) return ui.toast("Get your wheels on the ground first");
 
@@ -204,7 +245,7 @@ async function boot(): Promise<void> {
       }
       vehicle.become(spec, tuningFor(spec));
       settleInto(spec);
-      hiddenCars.remember(spec);
+      garage.remember(spec);
       ui.toast(spec.name, tight.length ? `No room here for the ${tight.join(" or the ")}.` : "");
       return;
     }
@@ -213,7 +254,8 @@ async function boot(): Promise<void> {
 
   /** Rights the car on the nearest street, in the lane that matches its heading. */
   function backOnTheRoad(): void {
-    const road = nearestAnyRoad(vehicle.position.x, vehicle.position.z, false);
+    const { x, z } = vehicle.position;
+    const road = roadNear(x, z, false);
     const yaw = headingYaw();
     const way = Math.sin(yaw) * road.dx - Math.cos(yaw) * road.dz >= 0 ? 1 : -1;
     const [dx, dz] = [road.dx * way, road.dz * way];
@@ -221,7 +263,16 @@ async function boot(): Promise<void> {
     putCar(road.x - dz * lane, road.z + dx * lane, Math.atan2(dx, -dz));
   }
 
+  function roadNear(x: number, z: number, bridges = true) {
+    const highway = place.road(x, z);
+    if (!cityPlace || x >= 1480) return highway;
+    const local = nearestAnyRoad(x, z, bridges);
+    return highway.distance < local.distance ? highway : local;
+  }
+
   function startRace(race: RaceDef): void {
+    if (!cityPlace) return;
+    const { events, traffic, races } = cityPlace;
     events.clear();
     audio.setSiren(null);
     ui.hideRace();
@@ -233,67 +284,74 @@ async function boot(): Promise<void> {
   }
 
   function leaveRace(): void {
-    races.leave();
+    cityPlace?.races.leave();
     ghost.stop();
     ui.hideRace();
   }
 
-  races.onCount = (n) => {
-    ui.counting(n);
-    audio.chime([n > 0 ? 440 : 880], 0.09, 0.2);
-    if (n === 0) ghost.start();
-  };
-  races.onCheckpoint = () => audio.chime([660, 990]);
-  races.onFinish = (result, samples) => {
-    ghost.stop();
-    if (result.isBest) ghost.setSamples(samples);
-    audio.chime(result.medal ? [523, 659, 784, 1047] : [523, 659], 0.12);
-    ui.showResult(races);
-  };
-  traffic.onHonk = (distance) => audio.horn(0.12 * Math.max(0, 1 - distance / 50), 0.84, 0.5);
-  surprises.onToast = (t) => ui.toast(t.title, t.detail);
-  surprises.onTrapFlash = () => audio.chime([780, 1040], 0.055, 0.14);
-  surprises.onSecret = () => audio.chime([523, 659, 784, 1047], 0.09, 0.16);
-  surprises.onClatter = () => audio.clatter();
-  surprises.onFountainShow = () => audio.fountainShow();
-  surprises.onDuckQuack = () => audio.quack();
-  surprises.onCafeBell = () => audio.shopBell();
-  surprises.onHarbourEcho = () => audio.harbourEcho();
-  surprises.onRepaint = (hex) => {
-    carMesh.repaint(hex);
-    audio.spray();
-  };
-  surprises.onChange = () => ui.discoveries(surprises.summary());
+  function bindCity(city: CityPlace): void {
+    const { races, traffic, surprises, events } = city;
+    races.onCount = (n) => {
+      ui.counting(n);
+      audio.chime([n > 0 ? 440 : 880], 0.09, 0.2);
+      if (n === 0) ghost.start();
+    };
+    races.onCheckpoint = () => audio.chime([660, 990]);
+    races.onFinish = (result, samples) => {
+      ghost.stop();
+      if (result.isBest) ghost.setSamples(samples);
+      audio.chime(result.medal ? [523, 659, 784, 1047] : [523, 659], 0.12);
+      ui.showResult(races);
+    };
+    traffic.onHonk = (distance) => audio.horn(0.12 * Math.max(0, 1 - distance / 50), 0.84, 0.5);
+    surprises.onToast = (t) => ui.toast(t.title, t.detail);
+    surprises.onTrapFlash = () => audio.chime([780, 1040], 0.055, 0.14);
+    surprises.onSecret = () => audio.chime([523, 659, 784, 1047], 0.09, 0.16);
+    surprises.onClatter = () => audio.clatter();
+    surprises.onFountainShow = () => audio.fountainShow();
+    surprises.onDuckQuack = () => audio.quack();
+    surprises.onCafeBell = () => audio.shopBell();
+    surprises.onHarbourEcho = () => audio.harbourEcho();
+    surprises.onRepaint = (hex) => {
+      carMesh.repaint(hex);
+      audio.spray();
+    };
+    surprises.onChange = () => ui.discoveries(surprises.summary());
 
-  events.onToast = (title, detail) => ui.toast(title, detail);
-  events.onChime = (notes, spacing, level) => audio.chime(notes, spacing, level);
-  events.onHorn = (distance, pitch = 1.15) => audio.horn(0.14 * Math.max(0, 1 - distance / 75), pitch, 0.25);
-  events.onBargeHorn = (distance) => audio.foghorn(0.24 * Math.max(0, 1 - distance / 270), 0.96, 1.05);
-  events.onClatter = () => audio.clatter();
+    events.onToast = (title, detail) => ui.toast(title, detail);
+    events.onChime = (notes, spacing, level) => audio.chime(notes, spacing, level);
+    events.onHorn = (distance, pitch = 1.15) => audio.horn(0.14 * Math.max(0, 1 - distance / 75), pitch, 0.25);
+    events.onBargeHorn = (distance) => audio.foghorn(0.24 * Math.max(0, 1 - distance / 270), 0.96, 1.05);
+    events.onClatter = () => audio.clatter();
+  }
+
+  if (cityPlace) bindCity(cityPlace);
 
   // --- Bindings ------------------------------------------------------------
   let paused = false;
   let hornUntil = 0;
   input.onPress("KeyR", () => {
-    if (races.phase !== "countdown") backOnTheRoad();
+    if (cityPlace?.races.phase !== "countdown") backOnTheRoad();
   });
   input.onPress("KeyE", () => {
+    if (!cityPlace) return;
+    const { races, hiddenCars } = cityPlace;
     if (races.phase === "roam" && races.nearby) startRace(races.nearby);
     else if (races.phase === "finished" && races.current) startRace(races.current);
     else if (races.phase === "roam" && hiddenCars.nearby) takeHiddenCar(hiddenCars.nearby);
   });
   input.onPress("Escape", () => {
     if (ui.mapOpen) ui.toggleMap(false);
-    else if (races.phase !== "roam") leaveRace();
-    else events.leaveDash();
+    else if (cityPlace?.races.phase !== "roam") leaveRace();
+    else cityPlace.events.leaveDash();
   });
   input.onPress("KeyM", () => ui.toggleMap());
   function soundHorn(): void {
     audio.horn(0.18, vehicle.spec.voice.horn);
     hornUntil = simSeconds + 1;
-    if (races.phase === "roam") {
-      if (!events.acceptDash(probe)) {
-        surprises.onHorn(vehicle.position, vehicle.telemetry.speed, true);
+    if (cityPlace?.races.phase === "roam") {
+      if (!cityPlace.events.acceptDash(probe)) {
+        cityPlace.surprises.onHorn(vehicle.position, vehicle.telemetry.speed, true);
       }
     }
   }
@@ -381,11 +439,13 @@ async function boot(): Promise<void> {
     // Wait a moment: "Drive from here" saves and then sends this tab to a new
     // spot, and reloading at once would cancel that.
     import.meta.hot?.on("map-saved", () => setTimeout(() => location.reload(), 600));
-    const drive = new URLSearchParams(location.search).get("drive");
+    const drive = params?.get("drive");
     if (drive) {
       const [x, z] = drive.split(",").map(Number);
       if (Number.isFinite(x) && Number.isFinite(z)) {
-        const road = nearestRoadIncludingClimb(x, z);
+        const highway = place.road(x, z);
+        const local = cityPlace && nearestRoadIncludingClimb(x, z);
+        const road = local && Math.hypot(local.x - x, local.z - z) < highway.distance ? local : highway;
         putCar(road.x, road.z, Math.atan2(road.dx, -road.dz));
       }
     }
@@ -394,13 +454,16 @@ async function boot(): Promise<void> {
   /** One fixed step. The render loop and any scripted test share this exactly. */
   function step(state: InputState): void {
     simSeconds += FIXED_DT;
-    const held = races.phase === "countdown";
-    const roaming = races.phase === "roam";
-    city.step(FIXED_DT);
+    const held = cityPlace?.races.phase === "countdown";
+    const roaming = cityPlace?.races.phase === "roam";
+    cityPlace?.city.step(FIXED_DT);
     vehicle.update(held ? HOLD : state, FIXED_DT);
     probe.heading.set(0, 0, -1).applyQuaternion(vehicle.quaternion).setY(0).normalize();
-    events.step(FIXED_DT, roaming, probe, traffic, city.drawbridge);
-    traffic.step(FIXED_DT, probe, events.hazard());
+    if (cityPlace) {
+      const { events, traffic, city } = cityPlace;
+      events.step(FIXED_DT, roaming, probe, traffic, city.drawbridge);
+      traffic.step(FIXED_DT, probe, events.hazard());
+    }
 
     const before = vehicle.body.linvel();
     world.step();
@@ -415,26 +478,28 @@ async function boot(): Promise<void> {
       audio.crash(jolt / 9);
       chase.jolt(Math.min(1, jolt / 10));
     }
-    if (props.step(vehicle.position) > 0) audio.clatter();
-    if (vehicle.telemetry.speed < 1.5 && vehicle.telemetry.wheelsOnGround < 4) {
-      props.slipOutFromUnder(vehicle.body.collider(0));
-      events.slipOutFromUnder(vehicle.body.collider(0));
-    }
-
     skidMarks.update(vehicle.wheels, vehicle.spec.shape.wheelWidth);
-    trackJump();
-    races.step(FIXED_DT, vehicle.position, vehicle.quaternion);
-    hiddenCars.step(vehicle.position, vehicle.spec.shape.reach[1]);
-    surprises.step(
-      FIXED_DT,
-      roaming,
-      vehicle.position,
-      vehicle.quaternion,
-      vehicle.telemetry.speed,
-      vehicle.telemetry.wheelsOnGround,
-      jolt,
-      vehicle.spec,
-    );
+    if (cityPlace) {
+      const { props, events, hiddenCars, surprises, races } = cityPlace;
+      if (props.step(vehicle.position) > 0) audio.clatter();
+      if (vehicle.telemetry.speed < 1.5 && vehicle.telemetry.wheelsOnGround < 4) {
+        props.slipOutFromUnder(vehicle.body.collider(0));
+        events.slipOutFromUnder(vehicle.body.collider(0));
+      }
+      trackJump(cityPlace);
+      races.step(FIXED_DT, vehicle.position, vehicle.quaternion);
+      hiddenCars.step(vehicle.position, vehicle.spec.shape.reach[1]);
+      surprises.step(
+        FIXED_DT,
+        roaming,
+        vehicle.position,
+        vehicle.quaternion,
+        vehicle.telemetry.speed,
+        vehicle.telemetry.wheelsOnGround,
+        jolt,
+        vehicle.spec,
+      );
+    }
 
     // On its roof or side and going nowhere: set it back on its wheels.
     const upright = 1 - 2 * (vehicle.quaternion.x ** 2 + vehicle.quaternion.z ** 2);
@@ -446,16 +511,18 @@ async function boot(): Promise<void> {
 
     const { x, y, z } = vehicle.position;
     // Squeezed through the ground somehow: nothing down there to stop the fall.
-    if (y < city.heightAt(x, z) - 14) backOnTheRoad();
-    else if (city.isWater(x, y, z)) {
+    const offStrip = x > 1480 && place.road(x, z).distance > TUNNEL_HALF + 8;
+    if (offStrip || y < place.heightAt(x, z) - 14) backOnTheRoad();
+    else if (x < 1480 && cityPlace?.city.isWater(x, y, z)) {
       audio.splash();
       const area = areaAt(x, z);
       ui.toast(area && (x < 0 || Math.abs(z - 10) > 40) ? "In the sea" : "In the river", "Back on the road you go.");
       backOnTheRoad();
     }
+    travel();
   }
 
-  function trackJump(): void {
+  function trackJump({ races, surprises }: CityPlace): void {
     if (races.phase !== "roam") {
       airborne = null;
       return;
@@ -481,16 +548,29 @@ async function boot(): Promise<void> {
     ui.toast(toast.title, toast.detail);
   }
 
-  traffic.populate(vehicle.position);
+  cityPlace?.traffic.populate(vehicle.position);
 
   if (import.meta.env.DEV) {
     const { makeAutopilot } = await import("./dev/autopilot");
     const { makeHandlingProbe } = await import("./dev/handling");
     const game = {
-      vehicle, city, props, traffic, races, world, scene, chase, ui, audio, hiddenCars, surprises, events,
+      vehicle, chase, ui, audio,
+      get city() { return cityPlace!.city; },
+      get props() { return cityPlace!.props; },
+      get traffic() { return cityPlace!.traffic; },
+      get races() { return cityPlace!.races; },
+      get hiddenCars() { return cityPlace!.hiddenCars; },
+      get surprises() { return cityPlace!.surprises; },
+      get events() { return cityPlace!.events; },
+      get world() { return world; },
+      get scene() { return scene; },
+      get place() { return place.kind; },
+      get transition() { return { pending: pending?.next.kind, ready: pending?.ready, retiring: !!retiring, repeats }; },
+      get frameStats() { return { ...stats }; },
+      get highway() { return cityPlace?.highway.route; },
       putCar, startRace, switchCar,
       honk: soundHorn,
-      spawnEvent: (kind: EventKind, near = true) => events.spawn(kind, probe, traffic, city.drawbridge, near),
+      spawnEvent: (kind: EventKind, near = true) => cityPlace?.events.spawn(kind, probe, cityPlace.traffic, cityPlace.city.drawbridge, near),
       get carMesh() {
         return carMesh;
       },
@@ -547,6 +627,13 @@ async function boot(): Promise<void> {
   let streetName = "";
   let introGone = false;
 
+  function renderScene(): THREE.Scene {
+    const x = chase.camera.position.x;
+    const dest = insideTunnel && x > MIDPOINT - 76 && x < MIDPOINT + 76 ? tunnelScene : scene;
+    if (player.parent !== dest) dest.add(player, tunnelVisuals);
+    return dest;
+  }
+
   function draw(alpha: number, dt: number): void {
     position.lerpVectors(vehicle.prevPosition, vehicle.position, alpha);
     quaternion.slerpQuaternions(vehicle.prevQuaternion, vehicle.quaternion, alpha);
@@ -554,18 +641,23 @@ async function boot(): Promise<void> {
 
     carMesh.update(position, quaternion, vehicle.wheels, vehicle.telemetry.brake > 0.05);
     chase.update(position, quaternion, velocity, vehicle.telemetry, dt);
-    props.render(chase.camera);
-    traffic.render();
-    events.render(seconds);
-    surprises.render(chase.camera.position, seconds);
-    pedestrians.update(dt, vehicle.position, velocity, simSeconds < hornUntil, events.hazard());
-    city.render(chase.camera.position, seconds);
-    races.render(seconds, chase.camera.position);
-    hiddenCars.render(seconds, chase.camera.position);
+    const view = renderScene();
+    if (cityPlace && view === scene) {
+      const { props, traffic, events, surprises, pedestrians, city, races, hiddenCars } = cityPlace;
+      props.render(chase.camera);
+      traffic.render();
+      events.render(seconds);
+      surprises.render(chase.camera.position, seconds);
+      pedestrians.update(dt, vehicle.position, velocity, simSeconds < hornUntil, events.hazard());
+      city.render(chase.camera.position, seconds);
+      races.render(seconds, chase.camera.position);
+      hiddenCars.render(seconds, chase.camera.position);
+      ghost.update(races.seconds);
+    }
+    if (place.kind === "desert" && view === scene) place.render(chase.camera);
     audio.update(vehicle.telemetry);
-    audio.setSiren(events.sirenDistance, dt);
-    ghost.update(races.seconds);
-    renderer.render(scene, chase.camera);
+    audio.setSiren(cityPlace?.events.sirenDistance ?? null, dt);
+    renderer.render(view, chase.camera);
 
     if (devMode) {
       hud.update(stats, renderer.info, vehicle.telemetry, vehicle.wheels, chase.mode, dt);
@@ -575,31 +667,22 @@ async function boot(): Promise<void> {
     const yaw = headingYaw();
     ui.drive(vehicle.telemetry.speed, vehicle.telemetry.gear);
     // The map redraws every other frame; nobody can tell, and it halves the cost.
-    if (drawTick++ % 2 === 0) map.drawMini(position.x, position.z, yaw, vehicle.telemetry.speed, races, events.dashTarget);
-    if (ui.mapOpen) {
-      map.drawFull(
-        position.x,
-        position.z,
-        yaw,
-        races,
-        surprises.foundTraps(vehicle.spec.id),
-        surprises.foundJumps(vehicle.spec.id),
-        events.dashTarget,
-      );
-    }
+    if (drawTick++ % 2 === 0) map.drawMini(position.x, position.z, yaw, vehicle.telemetry.speed, cityPlace?.races, cityPlace?.events.dashTarget);
+    if (ui.mapOpen) drawFullMap(position.x, position.z, yaw);
     if (drawTick % 15 === 0) {
-      const area = areaAt(position.x, position.z);
+      const area = cityPlace && areaAt(position.x, position.z);
       const district = area ?? districtAt(position.x, position.z);
-      const road = nearestAnyRoad(position.x, position.z);
+      const road = roadNear(position.x, position.z);
       // Hold the last name through junctions so the sign doesn't flicker.
       if (road.distance < road.half + 2) streetName = road.name;
       else if (area && road.distance > road.half + 14) streetName = "Off the road";
       else if (district === "Hill Park") streetName = "Lookout Road";
       else if (district === "Harbour" && road.distance > 25) streetName = "Container Yard";
-      ui.place(streetName, districtName(district));
+      const placeName = insideTunnel ? "Redrock Tunnel" : cityPlace ? districtName(district) : DESERT_NAME;
+      ui.place(insideTunnel ? "" : streetName, placeName);
     }
 
-    const target = races.target(position);
+    const target = cityPlace?.races.target(position);
     let aim = null;
     if (target) {
       const dx = target.x - position.x;
@@ -610,11 +693,122 @@ async function boot(): Promise<void> {
         distance: Math.hypot(dx, dz),
       };
     }
-    ui.race(races, aim, hiddenCars, events.dashOffer);
+    if (cityPlace) ui.race(cityPlace.races, aim, cityPlace.hiddenCars, cityPlace.events.dashOffer);
     if (!introGone && simSeconds > 14) {
       introGone = true;
       ui.dismissIntro();
     }
+  }
+
+  function drawFullMap(x: number, z: number, yaw: number): void {
+    map.drawFull(x, z, yaw, cityPlace?.races, cityPlace?.surprises.foundTraps(vehicle.spec.id),
+      cityPlace?.surprises.foundJumps(vehicle.spec.id), cityPlace?.events.dashTarget);
+  }
+
+  function cancelBuild(): void {
+    if (!pending) return;
+    pending.build.return(undefined);
+    retiring = pending.next.release();
+    pending = undefined;
+  }
+
+  /** Keep this work outside the fixed steps, with a budget per rendered frame. */
+  function preparePlace(): void {
+    const deadline = performance.now() + 5;
+    if (retiring) {
+      do {
+        if (retiring.next().done) retiring = undefined;
+      } while (retiring && performance.now() < deadline);
+      return;
+    }
+    if (!pending || pending.ready) return;
+    const job = pending;
+    try {
+      const count = job.next.world.colliders.len();
+      if (count - job.preparedColliders >= 800) {
+        // Grow Rapier's broadphase as colliders arrive, so the first step with
+        // the player's car doesn't also have to register an entire city.
+        job.next.world.step();
+        job.preparedColliders = count;
+        return;
+      }
+      do {
+        if (job.build.next().done) {
+          job.next.world.step();
+          job.map = makeMap(job.next);
+          job.ready = true;
+          return;
+        }
+      } while (performance.now() < deadline);
+    } catch (error) {
+      console.error(error);
+      cancelBuild();
+      buildFailed = true;
+      ui.toast("Couldn't open the road ahead", "Turn around and try again.");
+    }
+  }
+
+  function activatePlace(next: ActivePlace, nextMap: CityMap): void {
+    const old = place;
+    vehicle.moveToWorld(next.world);
+    place = next;
+    cityPlace = next.kind === "city" ? next : undefined;
+    scene = next.scene;
+    world = next.world;
+    map = nextMap;
+    if (player.parent === old.scene) scene.add(player, tunnelVisuals);
+    if (cityPlace) {
+      bindCity(cityPlace);
+      cityPlace.races.car = vehicle.spec;
+      cityPlace.pedestrians.reach = vehicle.spec.shape.reach;
+    }
+    skidMarks.keepTunnel(MOUTH_CITY, MOUTH_DESERT);
+    streetName = "Redrock Highway";
+    ui.clearRace();
+    ui.toast(cityPlace ? CITY_NAME : DESERT_NAME);
+    retiring = old.release();
+  }
+
+  function travel(): void {
+    const { x, y, z } = vehicle.position;
+    const entering = x > MOUTH_CITY && x < MOUTH_DESERT &&
+      Math.abs(y - TUNNEL_Y) < 7 && place.road(x, z).distance < TUNNEL_HALF + 1;
+    if (!entering) {
+      if (insideTunnel) cancelBuild();
+      insideTunnel = false;
+      buildFailed = false;
+      return;
+    }
+    if (!insideTunnel && cityPlace) {
+      const { phase } = cityPlace.races;
+      if (phase !== "roam") leaveRace();
+      if (phase === "countdown" || phase === "racing") {
+        ui.toast("Race ended", "You entered the tunnel.");
+      }
+      cityPlace.events.clear();
+      airborne = null;
+    }
+    insideTunnel = true;
+    const direction = cityPlace ? 1 : -1;
+    const distanceInto = direction * (x - MIDPOINT);
+    const movingAcross = direction * velocity.x > 0;
+    // After a switch, rebuild the place we left only if the car turns back.
+    if (!pending && !retiring && !buildFailed && movingAcross) {
+      pending = createPlace(cityPlace ? "desert" : "city");
+    }
+    if (distanceInto < REPEAT || !movingAcross) return;
+    if (pending?.ready && pending.map) {
+      activatePlace(pending.next, pending.map);
+      pending = undefined;
+      return;
+    }
+    // The walls, lighting and markings at both positions are identical.
+    const dx = -direction * REPEAT;
+    vehicle.shiftX(dx);
+    chase.shiftX(dx);
+    skidMarks.shiftTunnel(dx, MIDPOINT - 80, MIDPOINT + 80);
+    airborne = null;
+    repeats++;
   }
 
   bootEl.classList.add("hidden");
@@ -646,18 +840,8 @@ async function boot(): Promise<void> {
       pauseReason.textContent = paused ? "Press P to carry on." : "Click or press any key to carry on.";
       if (ui.mapOpen || now - lastPausedRender >= PAUSED_RENDER_MS) {
         lastPausedRender = now;
-        if (ui.mapOpen) {
-          map.drawFull(
-            vehicle.position.x,
-            vehicle.position.z,
-            headingYaw(),
-            races,
-            surprises.foundTraps(vehicle.spec.id),
-            surprises.foundJumps(vehicle.spec.id),
-            events.dashTarget,
-          );
-        }
-        else renderer.render(scene, chase.camera);
+        if (ui.mapOpen) drawFullMap(vehicle.position.x, vehicle.position.z, headingYaw());
+        else renderer.render(renderScene(), chase.camera);
       }
       return;
     }
@@ -674,6 +858,7 @@ async function boot(): Promise<void> {
     stats.physicsMs = performance.now() - physicsStart;
     stats.steps = steps;
 
+    preparePlace();
     draw(accumulator / FIXED_DT, realDt);
 
     stats.cpuMs = performance.now() - frameStart;

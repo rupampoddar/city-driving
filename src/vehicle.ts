@@ -108,7 +108,7 @@ const _rapierVec = { x: 0, y: 0, z: 0 };
 const _rapierInertia = { x: 0, y: 0, z: 0 };
 
 export class Vehicle {
-  readonly body: RAPIER.RigidBody;
+  body: RAPIER.RigidBody;
   /** Replaced whenever the car changes; read it fresh. */
   wheels: WheelState[] = [];
   readonly telemetry: VehicleTelemetry = {
@@ -132,7 +132,7 @@ export class Vehicle {
   readonly quaternion = new THREE.Quaternion();
 
   private readonly rapier: typeof RAPIER;
-  private readonly world: RAPIER.World;
+  private world: RAPIER.World;
   private collider: RAPIER.Collider;
   private readonly ray: RAPIER.Ray;
   /** Wheels roll on the world and on other cars, never up onto loose props. */
@@ -164,7 +164,17 @@ export class Vehicle {
     this.wheelFilter = rapier.QueryFilterFlags.EXCLUDE_DYNAMIC;
     this.tuning = tuning;
 
-    const bodyDesc = rapier.RigidBodyDesc.dynamic()
+    this.body = this.createBody(spawn);
+    this.collider = world.createCollider(this.colliderFor(spec), this.body);
+    this.wheels = this.wheelsFor(spec);
+
+    this.ray = new rapier.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: -1, z: 0 });
+    this.applyMassProperties();
+    this.syncTransform(true);
+  }
+
+  private createBody(spawn: THREE.Vector3): RAPIER.RigidBody {
+    const bodyDesc = this.rapier.RigidBodyDesc.dynamic()
       .setTranslation(spawn.x, spawn.y, spawn.z)
       .setLinearDamping(0)
       .setAngularDamping(0.3)
@@ -172,14 +182,32 @@ export class Vehicle {
       // Soft CCD is far cheaper than full CCD and enough to stop a 60 m/s car
       // from stepping through a wall between substeps.
       .setSoftCcdPrediction(2);
-    this.body = world.createRigidBody(bodyDesc);
+    return this.world.createRigidBody(bodyDesc);
 
-    this.collider = world.createCollider(this.colliderFor(spec), this.body);
-    this.wheels = this.wheelsFor(spec);
+  }
 
-    this.ray = new rapier.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: -1, z: 0 });
+  moveToWorld(world: RAPIER.World): void {
+    const rotation = this.body.rotation();
+    const linear = this.body.linvel();
+    const angular = this.body.angvel();
+    this.world.removeRigidBody(this.body);
+    this.world = world;
+    this.body = this.createBody(this.position);
+    this.body.setRotation(rotation, true);
+    this.body.setLinvel(linear, true);
+    this.body.setAngvel(angular, true);
+    this.collider = world.createCollider(this.colliderFor(this.spec), this.body);
     this.applyMassProperties();
-    this.syncTransform(true);
+  }
+
+  shiftX(dx: number): void {
+    this.position.x += dx;
+    this.prevPosition.x += dx;
+    this.body.setTranslation(this.position, true);
+    for (const wheel of this.wheels) {
+      wheel.center.x += dx;
+      wheel.contactPoint.x += dx;
+    }
   }
 
   /** Collision shape for a car, also used to test whether it would fit somewhere. */

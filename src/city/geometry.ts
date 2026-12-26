@@ -60,6 +60,7 @@ export class Batch {
     geometry.setAttribute("position", new THREE.Float32BufferAttribute(this.positions, 3));
     geometry.setAttribute("normal", new THREE.Float32BufferAttribute(this.normals, 3));
     geometry.setAttribute("color", new THREE.Float32BufferAttribute(this.colors, 3));
+    this.positions.length = this.normals.length = this.colors.length = 0;
     return geometry;
   }
 }
@@ -78,7 +79,7 @@ export interface ShadowCaster {
 }
 
 /** Draws every caster's ground shadow as one opaque union, so overlaps never double up. */
-export function bakeShadows(casters: ShadowCaster[], size: number, half = WORLD_HALF): THREE.CanvasTexture {
+export function* bakeShadows(casters: ShadowCaster[], size: number, half = WORLD_HALF): Generator<void, THREE.CanvasTexture> {
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = size;
   const ctx = canvas.getContext("2d")!;
@@ -88,6 +89,7 @@ export function bakeShadows(casters: ShadowCaster[], size: number, half = WORLD_
   ctx.setTransform(scale, 0, 0, scale, size / 2, size / 2);
   ctx.fillStyle = "#a0a8c6";
 
+  let drawn = 0;
   for (const c of casters) {
     const base = c.y0 ?? 0;
     const ax = SHADOW_X * base;
@@ -116,6 +118,7 @@ export function bakeShadows(casters: ShadowCaster[], size: number, half = WORLD_
       ctx.closePath();
     }
     ctx.fill();
+    if (++drawn % 64 === 0) yield;
   }
 
   const texture = new THREE.CanvasTexture(canvas);

@@ -84,6 +84,14 @@ export class GameUi {
     }
   }
 
+  clearRace(): void {
+    this.hideRace();
+    clearTimeout(this.countTimer);
+    this.promptId = "";
+    this.prompt.hidden = true;
+    this.raceBar.hidden = true;
+  }
+
   counting(n: number): void {
     clearTimeout(this.countTimer);
     this.count.hidden = false;
@@ -128,7 +136,7 @@ export class GameUi {
   }
 
   /** The car list beside the map: what you have, and which districts to search. */
-  garage(owned: readonly CarSpec[], driving: CarSpec, hints: readonly { district: District; count: number }[]): void {
+  garage(owned: readonly CarSpec[], driving: CarSpec, hints?: readonly { district: District; count: number }[]): void {
     $("owned").replaceChildren(
       ...owned.map((car) => {
         const row = document.createElement("li");
@@ -138,6 +146,7 @@ export class GameUi {
         return row;
       }),
     );
+    if (!hints) return;
     $("hints").replaceChildren(
       ...(hints.length
         ? hints.map(({ district, count }) => {
