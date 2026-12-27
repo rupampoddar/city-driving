@@ -198,7 +198,7 @@ async function boot(): Promise<void> {
   const weather = new Weather();
   let gameMode: GameMode = loadGameMode();
   const rules = new TrafficRuleTracker();
-  player.add(weather.rainMesh, weather.headlightMesh);
+  player.add(weather.rainMesh, weather.headlightMesh, weather.headlightSpot, weather.headlightTarget);
   weather.applyScene(scene, place.kind);
   weather.applyScene(tunnelScene, "tunnel");
   const ghost = new GhostReplay();
@@ -1225,7 +1225,8 @@ async function boot(): Promise<void> {
       lastSkyApply = nowSky;
       weather.applyScene(scene, place.kind);
     }
-    weather.update(dt, chase.camera.position, position, quaternion, vehicle.wheels, vehicle.spec.shape.wheelRadius, underRoof);
+    const sampleGround = (gx: number, gz: number) => place.heightAt(gx, gz, position.y);
+    weather.update(dt, chase.camera.position, position, quaternion, vehicle.wheels, vehicle.spec.shape.wheelRadius, underRoof, sampleGround);
     if (cityPlace && view === scene) {
       const { props, traffic, events, surprises, city, races, rivals, police, hiddenCars, repairShops } = cityPlace;
       props.render(chase.camera);

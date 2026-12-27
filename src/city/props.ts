@@ -164,6 +164,8 @@ interface Prop {
 const _matrix = new THREE.Matrix4();
 const _position = new THREE.Vector3();
 const _quaternion = new THREE.Quaternion();
+const _poolQuat = new THREE.Quaternion();
+const _poolNormal = new THREE.Vector3();
 const _one = new THREE.Vector3(1, 1, 1);
 const _lampScale = new THREE.Vector3(1, 1, 1);
 const Y_AXIS = new THREE.Vector3(0, 1, 0);
@@ -257,13 +259,14 @@ export class Props {
           depthWrite: false,
           opacity: 0,
           polygonOffset: true,
-          polygonOffsetFactor: -3,
+          polygonOffsetFactor: -4,
+          polygonOffsetUnits: -4,
         });
-        const poolGeo = new THREE.PlaneGeometry(23, 23).rotateX(-Math.PI / 2);
+        const poolGeo = new THREE.PlaneGeometry(19, 19).rotateX(-Math.PI / 2);
         this.lampPools = new THREE.InstancedMesh(poolGeo, this.lampPoolMat, mine.length);
         this.lampPools.frustumCulled = false;
         this.lampPools.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-        this.lampPools.renderOrder = 1;
+        this.lampPools.renderOrder = 2;
         this.lampPools.visible = false;
         scene.add(this.lampPools);
 
@@ -304,9 +307,23 @@ export class Props {
 
           const px = spawn.x - sinY * 3.8;
           const pz = spawn.z - cosY * 3.8;
-          const py = (groundAt ? groundAt(px, pz) : spawn.y) + 0.07;
-          _position.set(px, py, pz);
-          _matrix.compose(_position, _quaternion, _lampScale).toArray(this.lampPoolMatrices, index * 16);
+          if (groundAt) {
+            const c = groundAt(px, pz);
+            const h = 4.0;
+            const hx0 = groundAt(px - h, pz);
+            const hx1 = groundAt(px + h, pz);
+            const hz0 = groundAt(px, pz - h);
+            const hz1 = groundAt(px, pz + h);
+            _poolNormal.set((hx0 - hx1) / (2 * h), 1, (hz0 - hz1) / (2 * h)).normalize();
+            _poolQuat.setFromUnitVectors(Y_AXIS, _poolNormal);
+            // Extra slight lift on curved slopes so the road never slices through the pool.
+            const curvature = Math.max(0, (hx0 + hx1 + hz0 + hz1) * 0.25 - c);
+            _position.set(px, c + 0.14 + Math.min(0.28, curvature), pz);
+          } else {
+            _poolQuat.copy(_quaternion);
+            _position.set(px, spawn.y + 0.12, pz);
+          }
+          _matrix.compose(_position, _poolQuat, _lampScale).toArray(this.lampPoolMatrices, index * 16);
         }
       }
     }

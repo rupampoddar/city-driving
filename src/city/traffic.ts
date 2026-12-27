@@ -358,8 +358,8 @@ export class Traffic {
     this.tailLamps.visible = false;
     scene.add(this.tailLamps);
 
-    const poolGeo = new THREE.PlaneGeometry(9.5, 22).rotateX(-Math.PI / 2);
-    poolGeo.translate(0, 0, -11.5);
+    const poolGeo = new THREE.PlaneGeometry(9.0, 16).rotateX(-Math.PI / 2);
+    poolGeo.translate(0, 0, -8.8);
     this.headPoolMat = new THREE.MeshBasicMaterial({
       map: makeHeadlightTexture(),
       transparent: true,
@@ -368,10 +368,11 @@ export class Traffic {
       opacity: 0.45,
       polygonOffset: true,
       polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4,
     });
     this.headPools = new THREE.InstancedMesh(poolGeo, this.headPoolMat, COUNT);
     this.headPools.frustumCulled = false;
-    this.headPools.renderOrder = 1;
+    this.headPools.renderOrder = 2;
     this.headPools.visible = false;
     scene.add(this.headPools);
 
@@ -546,7 +547,7 @@ export class Traffic {
           this.tailLamps.setColorAt(tailIdx++, _color);
         }
         if (nightAmt > 0.16 && !car.loose) {
-          _position.set(car.position.x, ground + 0.065, car.position.z);
+          _position.set(car.position.x, ground + 0.14, car.position.z);
           this.face(car);
           this.headPools.setMatrixAt(poolIdx++, _matrix.compose(_position, _quaternion, _one));
         }
@@ -572,7 +573,7 @@ export class Traffic {
       if (this.tailLamps.instanceColor) this.tailLamps.instanceColor.needsUpdate = true;
     }
 
-    this.headPoolMat.opacity = Math.min(0.54, nightAmt * (RAIN_UNIFORM.value > 0.5 ? 0.56 : 0.46));
+    this.headPoolMat.opacity = Math.min(0.28, nightAmt * (RAIN_UNIFORM.value > 0.5 ? 0.28 : 0.22));
     this.headPools.count = poolIdx;
     this.headPools.visible = poolIdx > 0;
     if (poolIdx > 0) this.headPools.instanceMatrix.needsUpdate = true;
