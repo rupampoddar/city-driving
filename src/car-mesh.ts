@@ -65,9 +65,29 @@ export class CarMesh {
     this.bodyGeometry = model.body;
     const material = ghost
       ? new THREE.MeshLambertMaterial({ color: GHOST_COLOR, flatShading: true, transparent: true, opacity: 0.45 })
-      : new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
+      : new THREE.MeshPhongMaterial({
+          vertexColors: true,
+          shininess: 86,
+          specular: new THREE.Color(0x637180),
+        });
+    const wheelMaterial = ghost
+      ? material
+      : new THREE.MeshPhongMaterial({
+          vertexColors: true,
+          shininess: 36,
+          specular: new THREE.Color(0x3a4048),
+        });
+    const glassMaterial = ghost
+      ? material
+      : new THREE.MeshPhongMaterial({
+          color: 0x162938,
+          shininess: 185,
+          specular: new THREE.Color(0xc8dff2),
+          emissive: new THREE.Color(0x060e16),
+        });
     this.brakeLights = new THREE.MeshBasicMaterial({ color: 0x3d0a06 });
     this.chassis.add(new THREE.Mesh(model.body, material));
+    if (model.glass) this.chassis.add(new THREE.Mesh(model.glass, glassMaterial));
     if (!ghost) {
       const colorAttr = model.body.getAttribute("color") as THREE.BufferAttribute;
       const posAttr = model.body.getAttribute("position") as THREE.BufferAttribute;
@@ -112,16 +132,33 @@ export class CarMesh {
 
     const { wheelRadius, wheelWidth } = spec.shape;
     this.wheelRadius = wheelRadius;
-    // Cylinder's axis is +Y by default; roll it onto +X so it becomes a wheel. Two
-    // crossed bars act as spokes, so its rotation is actually visible.
-    const bar = wheelRadius * 0.3;
-    const wheelGeometry = mergeGeometries([
-      paint(new THREE.CylinderGeometry(wheelRadius, wheelRadius, wheelWidth, 14).rotateZ(Math.PI / 2), 0x1b1e23),
-      paint(new THREE.BoxGeometry(wheelWidth + 0.02, bar, bar), model.hub),
-      paint(new THREE.BoxGeometry(wheelWidth + 0.02, bar, bar).rotateX(Math.PI / 4), model.hub),
-    ]);
+    // Detailed alloy wheel: rubber tyre, dark inner barrel, metallic brake rotor,
+    // outer alloy rim lip, 5-spoke star and centre cap (1 draw call per wheel).
+    const r = wheelRadius;
+    const w = wheelWidth;
+    const rimR = r * 0.66;
+    const wheelParts: THREE.BufferGeometry[] = [
+      paint(new THREE.CylinderGeometry(r, r, w, 18).rotateZ(Math.PI / 2), 0x191c21),
+      paint(new THREE.CylinderGeometry(rimR, rimR, w + 0.012, 16).rotateZ(Math.PI / 2), 0x262b33),
+      paint(new THREE.CylinderGeometry(rimR * 0.72, rimR * 0.72, w * 0.52, 14).rotateZ(Math.PI / 2), 0x767f8a),
+      paint(new THREE.CylinderGeometry(rimR * 0.24, rimR * 0.24, w + 0.036, 10).rotateZ(Math.PI / 2), model.hub),
+    ];
+    for (const sx of [-1, 1]) {
+      const lip = new THREE.TorusGeometry(rimR * 0.94, r * 0.065, 6, 16).rotateY(Math.PI / 2);
+      lip.translate(sx * (w * 0.49), 0, 0);
+      wheelParts.push(paint(lip, model.hub));
+    }
+    const spokeThick = r * 0.13;
+    const spokeLen = rimR * 1.82;
+    for (let s = 0; s < 5; s++) {
+      const angle = (s / 5) * Math.PI;
+      wheelParts.push(
+        paint(new THREE.BoxGeometry(w + 0.024, spokeLen, spokeThick).rotateX(angle), model.hub),
+      );
+    }
+    const wheelGeometry = mergeGeometries(wheelParts);
     for (let i = 0; i < 4; i++) {
-      const wheel = new THREE.Mesh(wheelGeometry, material);
+      const wheel = new THREE.Mesh(wheelGeometry, wheelMaterial);
       this.wheelMeshes.push(wheel);
       this.wheelCenters.push(new THREE.Vector3());
       this.root.add(wheel);
