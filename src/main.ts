@@ -272,11 +272,18 @@ async function boot(): Promise<void> {
     cityPlace?.surprises.resetTransient();
   }
 
+  function mountTaxiSign(spec: CarSpec): void {
+    if (!cityPlace) return;
+    cityPlace.taxi.mountOnCar(spec.id);
+    carMesh.attachRoof(cityPlace.taxi.roofSign);
+  }
+
   /** Points everything that cares about the car at the one you are in now. */
   function settleInto(spec: CarSpec): void {
     carMesh.root.visible = false;
     carMesh = meshFor(spec);
     carMesh.root.visible = true;
+    mountTaxiSign(spec);
     carMesh.setDamage(gameMode === "chill" ? 0 : damage.damageOf(spec.id) / 100);
     // Pose it now: while paused, no frame comes along to do it.
     carMesh.update(vehicle.position, vehicle.quaternion, vehicle.wheels, vehicle.telemetry.brake > 0.05, weather.night);
@@ -498,10 +505,47 @@ async function boot(): Promise<void> {
     pauseOverlay.classList.toggle("hidden", !stopped || ui.mapOpen);
     wake();
   });
+  function bindCityTaxi(): void {
+    if (!cityPlace) return;
+    cityPlace.taxi.onEvent = (ev) => {
+      if (ev.kind === "pickup") {
+        audio.chime([523, 659, 784], 0.06, 0.14);
+        ui.toast(ev.title, ev.detail);
+      } else if (ev.kind === "dropoff") {
+        audio.chime([587, 784, 1046], 0.06, 0.16);
+        if (ev.payout) wallet.earn(ev.payout, "Taxi fare");
+        ui.toast(ev.title, ev.detail);
+      } else if (ev.kind === "bump") {
+        ui.toast(ev.title, ev.detail);
+      }
+    };
+    mountTaxiSign(vehicle.spec);
+  }
+  bindCityTaxi();
+
+  function toggleTaxi(): void {
+    if (!cityPlace) {
+      ui.toast("Taxi service", "Taxi jobs are available inside the city.");
+      return;
+    }
+    if (cityPlace.races.phase !== "roam") {
+      ui.toast("Finish race first", "Exit the race to start taxi duty.");
+      return;
+    }
+    const on = cityPlace.taxi.toggle(vehicle.position);
+    mountTaxiSign(vehicle.spec);
+    if (!on) ui.taxi(null);
+    if (ui.mapOpen) drawFullMap(vehicle.position.x, vehicle.position.z, headingYaw());
+    ui.toast(on ? "Taxi duty on" : "Taxi duty off", on ? "Head to the yellow pickup ring on your GPS." : "Magnetic TAXI sign stowed.");
+  }
+  ui.onToggleTaxi = toggleTaxi;
+  input.onPress("KeyJ", toggleTaxi);
+
   function soundHorn(): void {
     audio.horn(0.18, vehicle.spec.voice.horn);
     hornUntil = simSeconds + 1;
     if (cityPlace?.races.phase === "roam") {
+      cityPlace.taxi.onHonk(vehicle.position);
       if (!cityPlace.events.acceptDash(probe)) {
         cityPlace.surprises.onHorn(vehicle.position, vehicle.telemetry.speed, true);
       }
@@ -737,6 +781,7 @@ async function boot(): Promise<void> {
       if (jolt > 2.2) {
         wallet.breakCleanStreak();
         rules.onInfraction();
+        cityPlace?.taxi.onImpact(jolt, simSeconds);
       }
       if (gameMode === "rules") {
         const impact = damage.onImpact(vehicle.spec.id, jolt, simSeconds);
@@ -764,6 +809,7 @@ async function boot(): Promise<void> {
         events.slipOutFromUnder(vehicle.body.collider(0));
       }
       races.step(FIXED_DT, vehicle.position, vehicle.quaternion);
+      cityPlace.taxi.step(FIXED_DT, roaming, vehicle.position, vehicle.telemetry.speed);
       hiddenCars.step(vehicle.position, vehicle.spec.shape.reach[1]);
       surprises.step(
         FIXED_DT,
@@ -958,6 +1004,8 @@ async function boot(): Promise<void> {
       get races() { return cityPlace!.races; },
       get rivals() { return cityPlace?.rivals; },
       get police() { return cityPlace?.police; },
+      get taxi() { return cityPlace?.taxi; },
+      toggleTaxi,
       mode: {
         get current() { return gameMode; },
         set: setGameMode,
@@ -1188,6 +1236,7 @@ async function boot(): Promise<void> {
       surprises.render(chase.camera.position, seconds);
       city.render(chase.camera.position, seconds);
       repairShops.render(dt);
+      cityPlace.taxi.render(dt);
       races.render(seconds, chase.camera.position);
       hiddenCars.render(seconds, chase.camera.position);
       ghost.update(races.seconds);
@@ -1222,6 +1271,7 @@ async function boot(): Promise<void> {
         cityPlace?.city.hiddenTunnels.foundTunnels(), cityPlace?.rivals.mapMarkers(),
         cityPlace?.repairShops.markers, gameMode === "rules" && damage.damageOf(vehicle.spec.id) >= 40,
         cityPlace?.police.mapMarkers(),
+        cityPlace?.taxi.mapMarkers() ?? [],
       );
     }
     if (ui.mapOpen && mapDirty) drawFullMap(position.x, position.z, yaw);
@@ -1266,8 +1316,12 @@ async function boot(): Promise<void> {
         : cityPlace.rivals.standings(vehicle.position, cityPlace.races.collected, cityPlace.races.result?.seconds ?? null);
       ui.race(cityPlace.races, aim, cityPlace.hiddenCars, cityPlace.events.dashOffer, standings);
       ui.police(cityPlace.police.status);
+      const showTaxi = cityPlace.races.phase === "roam" && cityPlace.police.status.phase === "idle";
+      chase.camera.getWorldDirection(forward);
+      ui.taxi(showTaxi ? cityPlace.taxi.status(position, forward) : null);
     } else {
       ui.police({ enabled: false, phase: "idle", escapeProgress: 0, bustProgress: 0, spotted: false, nearestDistance: null });
+      ui.taxi(null);
     }
     if (!introGone && simSeconds > 14) {
       introGone = true;
@@ -1285,11 +1339,14 @@ async function boot(): Promise<void> {
       `${weather.phaseName} ${weather.formattedTime}`,
       !weather.cyclePaused,
       weather.rain,
+      cityPlace?.taxi.onDuty ?? false,
+      cityPlace?.taxi.completedRides ?? 0,
     );
     map.drawFull(x, z, yaw, cityPlace?.races, cityPlace?.surprises.foundTraps(vehicle.spec.id),
       cityPlace?.surprises.foundJumps(vehicle.spec.id), cityPlace?.events.dashTarget,
       cityPlace?.city.hiddenTunnels.foundTunnels(), cityPlace?.rivals.mapMarkers(),
-      cityPlace?.repairShops.markers, cityPlace?.police.mapMarkers());
+      cityPlace?.repairShops.markers, cityPlace?.police.mapMarkers(),
+      cityPlace?.taxi.mapMarkers() ?? []);
   }
 
   function cancelBuild(): void {
@@ -1372,8 +1429,12 @@ async function boot(): Promise<void> {
     if (player.parent !== tunnelScene) mountShared(scene, place.kind);
     if (cityPlace) {
       bindCity(cityPlace);
+      bindCityTaxi();
       cityPlace.races.car = vehicle.spec;
       cityPlace.pedestrians.reach = vehicle.spec.shape.reach;
+    } else {
+      if (old.kind === "city") old.taxi.stopDuty();
+      ui.taxi(null);
     }
     const lo = Math.min(corridor.startCoord, corridor.endCoord);
     const hi = Math.max(corridor.startCoord, corridor.endCoord);

@@ -146,6 +146,26 @@
       .money-chip.earn b { color: var(--ok); }
       @keyframes chip-in { from { opacity: 0; transform: translateY(-6px); } }
 
+      #taxi-bar {
+        position: absolute; top: 18px; left: 50%; transform: translateX(-50%);
+        display: flex; align-items: center; gap: 14px; padding: 9px 16px; border-radius: 12px;
+        background: rgba(14, 19, 26, 0.88); border: 1px solid rgba(255, 212, 59, 0.36);
+        backdrop-filter: blur(8px); box-shadow: 0 6px 24px rgba(0, 0, 0, 0.42);
+      }
+      #taxi-tag {
+        padding: 3px 8px; border-radius: 6px; font-size: 11px; font-weight: 850; letter-spacing: 0.06em;
+        background: #ffd43b; color: #14181e;
+      }
+      #taxi-bar.driving { border-color: rgba(44, 214, 137, 0.42); }
+      #taxi-bar.driving #taxi-tag { background: #2cd689; color: #0e1a14; }
+      #taxi-arrow { display: block; width: 32px; height: 32px; flex-shrink: 0; }
+      #taxi-dest { font-size: 14.5px; font-weight: 720; line-height: 1.2; }
+      #taxi-sub { font-size: 12px; color: var(--dim); }
+      #taxi-meta { text-align: right; font-variant-numeric: tabular-nums; }
+      #taxi-dist { font-size: 15px; font-weight: 750; color: #ffe484; }
+      #taxi-bar.driving #taxi-dist { color: #7ef2bd; }
+      #taxi-fare { font-size: 12px; color: var(--dim); }
+
       #police-bar {
         position: absolute; top: 18px; left: 50%; transform: translateX(-50%);
         display: flex; align-items: center; gap: 11px; padding: 8px 16px; border-radius: 10px;
@@ -369,6 +389,20 @@
         </div>
         <div id="money-feed" role="status" aria-live="polite"></div>
       </div>
+      <div id="taxi-bar" hidden>
+        <span id="taxi-tag">TAXI PICKUP</span>
+        <svg id="taxi-arrow" viewBox="-24 -24 48 48" aria-hidden="true">
+          <path d="M0 -18 L13 14 L0 7 L-13 14 Z" fill="#ffd43b" stroke="#12181b" stroke-width="2" stroke-linejoin="round" />
+        </svg>
+        <div>
+          <div id="taxi-dest"></div>
+          <div id="taxi-sub"></div>
+        </div>
+        <div id="taxi-meta">
+          <div id="taxi-dist"></div>
+          <div id="taxi-fare"></div>
+        </div>
+      </div>
       <div id="police-bar" hidden>
         <span id="police-beacons" aria-hidden="true"><span class="beacon red"></span><span class="beacon blue"></span></span>
         <span id="police-label">Police chase</span>
@@ -429,6 +463,7 @@
             <dt>Start a race</dt><dd><kbd>E</kbd> at a start point</dd>
             <dt>Take a hidden car</dt><dd><kbd>E</kbd> beside it</dd>
             <dt>Switch cars</dt><dd><kbd>V</kbd></dd>
+            <dt>Taxi driver on or off</dt><dd><kbd>J</kbd></dd>
             <dt>Switch mode (Chill / Rules)</dt><dd><kbd>K</kbd></dd>
             <dt>Police on or off</dt><dd><kbd>L</kbd></dd>
             <dt>Advance time of day</dt><dd><kbd>T</kbd></dd>

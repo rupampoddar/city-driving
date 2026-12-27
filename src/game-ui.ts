@@ -4,6 +4,7 @@ import type { District } from "./city/layout";
 import type { HiddenCars } from "./hidden-cars";
 import { formatTime, medalFor, type RaceDef, type Races } from "./races";
 import type { PoliceStatus } from "./police";
+import type { TaxiStatus } from "./taxi";
 import type { MoneyEvent } from "./wallet";
 import type { GameMode } from "./rules";
 import { ordinal, type RaceStanding } from "./rivals";
@@ -65,7 +66,15 @@ export class GameUi {
   private readonly policeMeter = $("police-meter");
   private readonly policeFill = $("police-fill");
   private readonly policeHint = $("police-hint");
+  private readonly taxiBar = $("taxi-bar");
+  private readonly taxiTag = $("taxi-tag");
+  private readonly taxiArrow = $("taxi-arrow");
+  private readonly taxiDest = $("taxi-dest");
+  private readonly taxiSub = $("taxi-sub");
+  private readonly taxiDist = $("taxi-dist");
+  private readonly taxiFare = $("taxi-fare");
   onToggleMode?: () => void;
+  onToggleTaxi?: () => void;
   onTogglePolice?: () => void;
   onToggleNight?: () => void;
   onToggleCycle?: () => void;
@@ -317,6 +326,22 @@ export class GameUi {
     }
   }
 
+  /** Compact top-center taxi job bar (hidden when off duty or in a race/chase). */
+  taxi(status: TaxiStatus | null): void {
+    const active = status !== null;
+    this.taxiBar.hidden = !active;
+    if (!active) return;
+    this.dismissIntro();
+    const driving = status.phase === "driving";
+    this.taxiBar.classList.toggle("driving", driving);
+    text(this.taxiTag, driving ? "DROP-OFF" : "TAXI PICKUP");
+    text(this.taxiDest, status.targetName);
+    text(this.taxiSub, driving ? `${status.targetDistrict} · Slow down in green ring` : `${status.targetDistrict} · Pull up or honk H`);
+    text(this.taxiDist, `${Math.max(10, Math.round(status.distance / 10) * 10)} m`);
+    text(this.taxiFare, driving ? `Fare $${status.estimatedFare} · Tip +$${status.tip}` : `Rides: ${status.completedRides} · J off`);
+    this.taxiArrow.style.transform = `rotate(${status.bearing}rad)`;
+  }
+
   /** Driving record section on the M map panel. */
   record(
     condition: number,
@@ -330,6 +355,8 @@ export class GameUi {
     timeLabel: string,
     cycleRunning: boolean,
     rain: boolean,
+    taxiOnDuty: boolean,
+    taxiRides: number,
   ): void {
     const items: HTMLLIElement[] = [];
     const add = (label: string, value: string) => {
@@ -359,6 +386,12 @@ export class GameUi {
       () => this.onToggleMode?.(),
     );
     add("Cash", `$${Math.round(cash)}${sessionEarned > 0 ? ` · +$${sessionEarned} earned` : ""}`);
+    addToggle(
+      "Taxi driver",
+      taxiOnDuty ? `On duty · ${taxiRides} rides (J)` : `Off duty · ${taxiRides} rides (J)`,
+      taxiOnDuty,
+      () => this.onToggleTaxi?.(),
+    );
     if (!chill) {
       add("Car condition", `${Math.max(0, Math.min(100, Math.round(condition)))}%${condition < 100 ? " · visit green Repair bay" : ""}`);
       add("Fines", `${sessionFines > 0 ? `$${sessionFines} now` : "Clean drive"} · $${lifetimeFines} total`);
