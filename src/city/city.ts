@@ -368,6 +368,40 @@ export class City {
       for (const z of [0, 20]) {
         this.solid.box(deck.x0 + 1, RIVER.waterY - 1, z - 1.4, deck.x1 - 1, -1.2, z + 1.4, 0x8d877c);
       }
+      // Smooth curved twin steel arch ribs + slender vertical hangers framing every fixed river crossing.
+      const isRing = i === 0 || i === AVENUES.length - 1;
+      const archColor = isRing ? 0xb84635 : 0x45637d;
+      const archSide = isRing ? 0x99382a : 0x365066;
+      const span = RIVER.z1 - RIVER.z0;
+      const midZ = (RIVER.z0 + RIVER.z1) * 0.5;
+      const peakH = isRing ? 12.0 : 8.2;
+      const segs = 12;
+      const halfT = 0.26;
+      const depthH = 0.65;
+      for (const ax of [deck.x0 - 0.55, deck.x1 + 0.55]) {
+        for (let s = 0; s < segs; s++) {
+          const t0 = s / segs;
+          const t1 = (s + 1) / segs;
+          const z0 = RIVER.z0 + span * t0;
+          const z1 = RIVER.z0 + span * t1;
+          const y0 = 1.0 + Math.sin(t0 * Math.PI) * peakH;
+          const y1 = 1.0 + Math.sin(t1 * Math.PI) * peakH;
+          // Smooth sloped steel rib (top, bottom, left, right faces)
+          this.solid.quad([ax - halfT, y0 + depthH, z0], [ax + halfT, y0 + depthH, z0], [ax + halfT, y1 + depthH, z1], [ax - halfT, y1 + depthH, z1], [0, 1, 0], archColor);
+          this.solid.quad([ax - halfT, y1, z1], [ax + halfT, y1, z1], [ax + halfT, y0, z0], [ax - halfT, y0, z0], [0, -1, 0], archSide);
+          this.solid.quad([ax + halfT, y0, z0], [ax + halfT, y1, z1], [ax + halfT, y1 + depthH, z1], [ax + halfT, y0 + depthH, z0], [1, 0, 0], archSide);
+          this.solid.quad([ax - halfT, y1, z1], [ax - halfT, y0, z0], [ax - halfT, y0 + depthH, z0], [ax - halfT, y1 + depthH, z1], [-1, 0, 0], archSide);
+          if (s > 0 && s < segs) {
+            this.solid.box(ax - 0.1, 1.0, z0 - 0.1, ax + 0.1, y0 + 0.1, z0 + 0.1, 0xc7cdd4);
+          }
+        }
+      }
+      // Overhead cross-bracing near the crown (well above Bus height ~3.8 m).
+      for (const oz of [midZ - 9, midZ, midZ + 9]) {
+        const t = (oz - RIVER.z0) / span;
+        const y = 1.0 + Math.sin(t * Math.PI) * peakH;
+        this.solid.box(deck.x0 - 0.5, y + 0.1, oz - 0.22, deck.x1 + 0.5, y + 0.55, oz + 0.22, archColor);
+      }
     }
   }
 
@@ -438,11 +472,17 @@ export class City {
       z1: block.z1 - SIDEWALK,
     };
 
-    const plaza =
-      (block.x0 > 0 && block.x1 < 112 && cz < -240 && cz > -330) || // Theatre Row square
-      (block.district === "Old Town" && cx < -300 && cx > -400 && cz > -240 && cz < -150);
-    if (plaza) {
-      this.buildPlaza(block, inner);
+    const isCivicMonument = block.x0 > 0 && block.x1 < 112 && cz < -240 && cz > -330;
+    const isOldTownSquare = block.district === "Old Town" && cx < -300 && cx > -400 && cz > -240 && cz < -150;
+    const isEastsidePark = cx > 110 && cx < 220 && cz > -420 && cz < -330;
+    const isWaterfrontPark = cx > -200 && cx < -100 && cz > 70 && cz < 190;
+    const isSouthsidePark = cx > 0 && cx < 110 && cz > 310 && cz < 410;
+    if (isCivicMonument || isOldTownSquare) {
+      this.buildPlaza(block, inner, isCivicMonument ? "monument" : "market");
+      return;
+    }
+    if (isEastsidePark || isWaterfrontPark || isSouthsidePark) {
+      this.buildUrbanPark(block, inner, isWaterfrontPark ? "waterfront" : isEastsidePark ? "botanical" : "meadow");
       return;
     }
 
@@ -503,11 +543,11 @@ export class City {
     }
   }
 
-  private buildPlaza(block: Block, inner: Rect): void {
+  private buildPlaza(block: Block, inner: Rect, style: "monument" | "market"): void {
     const cx = (block.x0 + block.x1) / 2;
     const cz = (block.z0 + block.z1) / 2;
     const y = KERB_HEIGHT + 0.02;
-    const path = 7;
+    const path = 7.5;
     for (const [x0, x1] of [[inner.x0, cx - path], [cx + path, inner.x1]]) {
       for (const [z0, z1] of [[inner.z0, cz - path], [cz + path, inner.z1]]) {
         this.paving.flat(x0, z0, x1, z1, y, LAWN);
@@ -517,17 +557,96 @@ export class City {
         }
       }
     }
-    // Fountain.
-    this.wall({ x0: cx - 4, x1: cx + 4, z0: cz - 4, z1: cz + 4 }, 0, 0.75, 0xc9c2b4);
-    this.solid.flat(cx - 3.5, cz - 3.5, cx + 3.5, cz + 3.5, 0.78, 0x5fa3b5);
-    this.wall({ x0: cx - 0.6, x1: cx + 0.6, z0: cz - 0.6, z1: cz + 0.6 }, 0.7, 3.6, 0xc9c2b4);
+    if (style === "monument") {
+      // Downtown Grand Monument Plaza: reflecting basin + stepped Art-Deco obelisk tower.
+      this.wall({ x0: cx - 6.5, x1: cx + 6.5, z0: cz - 6.5, z1: cz + 6.5 }, 0, 0.72, 0xd4cec2);
+      this.solid.flat(cx - 5.9, cz - 5.9, cx + 5.9, cz + 5.9, 0.74, 0x4589a3);
+      this.wall({ x0: cx - 2.6, x1: cx + 2.6, z0: cz - 2.6, z1: cz + 2.6 }, 0.7, 3.2, 0xc9c2b4);
+      this.wall({ x0: cx - 1.7, x1: cx + 1.7, z0: cz - 1.7, z1: cz + 1.7 }, 3.2, 16.5, 0xdcd6c8);
+      this.wall({ x0: cx - 1.2, x1: cx + 1.2, z0: cz - 1.2, z1: cz + 1.2 }, 16.5, 22.0, 0xe8e2d5);
+      this.solid.box(cx - 0.65, 22.0, cz - 0.65, cx + 0.65, 26.5, cz + 0.65, 0xd9a84e);
+    } else {
+      // Old Town Market Square: central stone fountain + warm terracotta market pavilions.
+      this.wall({ x0: cx - 4, x1: cx + 4, z0: cz - 4, z1: cz + 4 }, 0, 0.75, 0xc9c2b4);
+      this.solid.flat(cx - 3.5, cz - 3.5, cx + 3.5, cz + 3.5, 0.78, 0x5fa3b5);
+      this.wall({ x0: cx - 0.6, x1: cx + 0.6, z0: cz - 0.6, z1: cz + 0.6 }, 0.7, 3.6, 0xc9c2b4);
+      for (const [ox, oz, canopy] of [
+        [-13, -11, 0xc95a3d],
+        [13, -11, 0xd6963a],
+        [-13, 11, 0x3b7a6b],
+        [13, 11, 0xc95a3d],
+      ] as const) {
+        this.solid.box(cx + ox - 3.4, 3.1, cz + oz - 2.4, cx + ox + 3.4, 3.6, cz + oz + 2.4, canopy);
+        for (const px of [-3.0, 3.0]) {
+          for (const pz of [-2.0, 2.0]) {
+            this.solid.box(cx + ox + px - 0.14, 0.12, cz + oz + pz - 0.14, cx + ox + px + 0.14, 3.1, cz + oz + pz + 0.14, 0x5c4738);
+          }
+        }
+      }
+    }
     for (let k = 0; k < 14; k++) {
       const a = (k / 14) * Math.PI * 2;
+      const rad = style === "monument" ? 11.5 : 9.5;
       this.propSpawns.push({
         kind: k % 2 ? "table" : "bench",
-        x: cx + Math.cos(a) * 9.5,
+        x: cx + Math.cos(a) * rad,
         y: KERB_HEIGHT,
-        z: cz + Math.sin(a) * 9.5,
+        z: cz + Math.sin(a) * rad,
+        yaw: -a + Math.PI / 2,
+      });
+    }
+  }
+
+  private buildUrbanPark(block: Block, inner: Rect, kind: "botanical" | "waterfront" | "meadow"): void {
+    const cx = (block.x0 + block.x1) / 2;
+    const cz = (block.z0 + block.z1) / 2;
+    const y = KERB_HEIGHT + 0.02;
+    this.paving.flat(inner.x0, inner.z0, inner.x1, inner.z1, y, LAWN);
+    this.lawns.push(inner);
+
+    // Cross-promenade gravel paths through the park.
+    const pathCol = kind === "waterfront" ? 0xc2b8a8 : 0xb8b2a2;
+    this.paving.flat(cx - 4.2, inner.z0, cx + 4.2, inner.z1, y + 0.015, pathCol);
+    this.paving.flat(inner.x0, cz - 4.2, inner.x1, cz + 4.2, y + 0.015, pathCol);
+
+    if (kind === "botanical") {
+      // Glass & timber botanical pavilion in the center.
+      this.wall({ x0: cx - 7, x1: cx + 7, z0: cz - 5, z1: cz + 5 }, 0, 0.6, 0xbab4a6);
+      this.solid.box(cx - 6.4, 3.8, cz - 4.4, cx + 6.4, 4.3, cz + 4.4, 0x4d7c73);
+      this.solid.box(cx - 4.6, 4.3, cz - 3.0, cx + 4.6, 5.2, cz + 3.0, 0x89b8b0);
+      for (const px of [-6.0, 0, 6.0]) {
+        for (const pz of [-4.0, 4.0]) {
+          this.solid.box(cx + px - 0.22, 0.6, cz + pz - 0.22, cx + px + 0.22, 3.8, cz + pz + 0.22, 0xdad5c8);
+        }
+      }
+    } else if (kind === "waterfront") {
+      // Terraced riverside viewing deck & sculptural arch.
+      this.wall({ x0: cx - 9, x1: cx + 9, z0: cz - 6, z1: cz + 6 }, 0, 0.65, 0xc7bfb0);
+      this.solid.box(cx - 6.5, 0.65, cz - 0.5, cx - 5.3, 7.2, cz + 0.5, 0xc86342);
+      this.solid.box(cx + 5.3, 0.65, cz - 0.5, cx + 6.5, 7.2, cz + 0.5, 0xc86342);
+      this.solid.box(cx - 6.5, 6.5, cz - 0.6, cx + 6.5, 7.6, cz + 0.6, 0xc86342);
+    } else {
+      // Meadow pavilion & pond.
+      this.wall({ x0: cx - 6, x1: cx + 6, z0: cz - 5, z1: cz + 5 }, 0, 0.5, 0xb6afa0);
+      this.solid.flat(cx - 5.4, cz - 4.4, cx + 5.4, cz + 4.4, 0.52, 0x4c93ad);
+    }
+
+    // Lush tree clusters in all four park quadrants.
+    for (const [x0, x1] of [[inner.x0 + 4, cx - 8], [cx + 8, inner.x1 - 4]]) {
+      for (const [z0, z1] of [[inner.z0 + 4, cz - 8], [cz + 8, inner.z1 - 4]]) {
+        if (x1 <= x0 || z1 <= z0) continue;
+        for (let k = 0; k < 6; k++) {
+          this.addTree(x0 + this.random() * (x1 - x0), z0 + this.random() * (z1 - z0), 0.95 + this.random() * 0.55);
+        }
+      }
+    }
+    for (let k = 0; k < 8; k++) {
+      const a = (k / 8) * Math.PI * 2;
+      this.propSpawns.push({
+        kind: "bench",
+        x: cx + Math.cos(a) * 12,
+        y: KERB_HEIGHT,
+        z: cz + Math.sin(a) * 12,
         yaw: -a + Math.PI / 2,
       });
     }

@@ -569,14 +569,34 @@ export function* drawCityBase(footprints: Rect[], lawns: Rect[], houses: readonl
   };
   ctx.fillStyle = COLORS.water;
   ctx.fillRect(BASE.x, BASE.z, BASE.size, BASE.size);
-  // Land, with the inner half of a wide outline left showing as beach.
+  // Subtle coastal water shelf contour before land.
   ctx.save();
   trace(COAST);
+  ctx.strokeStyle = "#1e4566";
+  ctx.lineWidth = 42;
+  ctx.lineJoin = "round";
+  ctx.stroke();
   ctx.clip();
   ctx.fillStyle = COLORS.green;
   ctx.fillRect(BASE.x, BASE.z, BASE.size, BASE.size);
+  // Organic blended urban fabric spanning the city core + outer neighborhoods (no harsh pasted square).
+  ctx.fillStyle = COLORS.land;
+  const urbanBlobs: readonly [number, number, number, number][] = [
+    [0, -240, 590, 420],      // Downtown, Old Town, Eastside + Spire edge
+    [-20, 260, 540, 320],     // Riverside, Harbour, Hill Park approach
+    [220, -680, 380, 240],    // Spire District
+    [-460, -640, 250, 190],   // Birch Hollow & North Beach
+    [760, -400, 310, 240],    // Kingswood
+    [720, -100, 240, 190],    // Eastbank Works
+    [1090, 340, 210, 165],    // Port Mason
+  ];
+  for (const [bx, bz, rx, ry] of urbanBlobs) {
+    ctx.beginPath();
+    ctx.ellipse(bx, bz, rx, ry, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
   ctx.strokeStyle = COLORS.sand;
-  ctx.lineWidth = 56;
+  ctx.lineWidth = 50;
   ctx.stroke();
   ctx.restore();
   yield;
@@ -584,7 +604,6 @@ export function* drawCityBase(footprints: Rect[], lawns: Rect[], houses: readonl
     ctx.fillStyle = color;
     ctx.fillRect(r.x0, r.z0, r.x1 - r.x0, r.z1 - r.z0);
   };
-  rect({ x0: -w, z0: -w, x1: w, z1: w }, COLORS.land);
   for (const lawn of lawns) rect(lawn, COLORS.green);
   rect(PARK, COLORS.green);
   rect(HARBOUR, COLORS.yard);
@@ -595,7 +614,9 @@ export function* drawCityBase(footprints: Rect[], lawns: Rect[], houses: readonl
   }
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
+  // Outer curved roads first.
   for (const road of ROADS) {
+    if (road.inCity) continue;
     ctx.beginPath();
     for (let i = 0; i < road.count; i++) ctx.lineTo(road.x[i], road.z[i]);
     if (road.kind !== "dirt") {
@@ -614,6 +635,7 @@ export function* drawCityBase(footprints: Rect[], lawns: Rect[], houses: readonl
     ctx.fill();
     if (i % 128 === 127) yield;
   }
+  // City street grid (with softer ring styling so it integrates into outer arterials).
   for (const [i, e] of EDGES.entries()) {
     if (i % 128 === 127) yield;
     const half = e.width / 2;
@@ -634,6 +656,18 @@ export function* drawCityBase(footprints: Rect[], lawns: Rect[], houses: readonl
         : { x0: e.a.x - half, x1: e.a.x + half, z0: e.a.z - half, z1: e.b.z + half },
       e.width > 20 ? COLORS.ring : COLORS.street,
     );
+  }
+  // Diagonal in-city avenues drawn on top so they slice visibly across the grid!
+  for (const road of ROADS) {
+    if (!road.inCity) continue;
+    ctx.beginPath();
+    for (let i = 0; i < road.count; i++) ctx.lineTo(road.x[i], road.z[i]);
+    ctx.lineWidth = road.half * 2 + 3.5;
+    ctx.strokeStyle = COLORS.streetEdge;
+    ctx.stroke();
+    ctx.lineWidth = road.half * 2;
+    ctx.strokeStyle = "#62768c";
+    ctx.stroke();
   }
   ctx.strokeStyle = COLORS.dirt;
   ctx.lineWidth = 9;
