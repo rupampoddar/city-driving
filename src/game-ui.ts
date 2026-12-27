@@ -5,6 +5,7 @@ import type { HiddenCars } from "./hidden-cars";
 import { formatTime, medalFor, type RaceDef, type Races } from "./races";
 import type { PoliceStatus } from "./police";
 import type { MoneyEvent } from "./wallet";
+import type { GameMode } from "./rules";
 import { ordinal, type RaceStanding } from "./rivals";
 import type { DiscoverySummary } from "./surprises";
 
@@ -52,6 +53,9 @@ export class GameUi {
   private readonly toastEl = $("toast");
   private readonly mapPanel = $("map-panel");
   private readonly intro = $("intro");
+  private readonly modeBadge = $("mode-badge");
+  private readonly condSep = $("cond-sep");
+  private readonly condBox = $("cond-box");
   private readonly condFill = $("cond-fill");
   private readonly condValue = $("cond-value");
   private readonly cashValue = $("cash-value");
@@ -61,6 +65,7 @@ export class GameUi {
   private readonly policeMeter = $("police-meter");
   private readonly policeFill = $("police-fill");
   private readonly policeHint = $("police-hint");
+  onToggleMode?: () => void;
   onTogglePolice?: () => void;
   onToggleNight?: () => void;
   onToggleCycle?: () => void;
@@ -254,8 +259,13 @@ export class GameUi {
     this.toastTimer = window.setTimeout(() => this.toastEl.classList.remove("show"), 2600);
   }
 
-  /** Top-right condition bar & live cash balance pill. */
-  status(condition: number, cash: number): void {
+  /** Top-right mode badge, condition bar (hidden in Chill) & live cash balance pill. */
+  status(condition: number, cash: number, mode: GameMode = "chill"): void {
+    const chill = mode === "chill";
+    text(this.modeBadge, chill ? "Chill" : "City Rules");
+    this.modeBadge.classList.toggle("rules", !chill);
+    this.condBox.hidden = chill;
+    this.condSep.hidden = chill;
     const c = Math.max(0, Math.min(100, Math.round(condition)));
     this.condFill.style.width = `${c}%`;
     this.condFill.style.backgroundColor = c > 55 ? "var(--ok)" : c > 30 ? "var(--warn)" : "var(--bad)";
@@ -315,6 +325,7 @@ export class GameUi {
     sessionFines: number,
     lifetimeFines: number,
     repairs: number,
+    mode: GameMode,
     policeEnabled: boolean,
     timeLabel: string,
     cycleRunning: boolean,
@@ -340,29 +351,34 @@ export class GameUi {
       row.append(b, btn);
       items.push(row);
     };
+    const chill = mode === "chill";
+    addToggle(
+      "Mode",
+      chill ? "Chill · No fines/police/damage (K)" : "City Rules · Full rules (K)",
+      chill,
+      () => this.onToggleMode?.(),
+    );
     add("Cash", `$${Math.round(cash)}${sessionEarned > 0 ? ` · +$${sessionEarned} earned` : ""}`);
-    add("Car condition", `${Math.max(0, Math.min(100, Math.round(condition)))}%${condition < 100 ? " · visit green Repair bay" : ""}`);
-    add("Fines", `${sessionFines > 0 ? `$${sessionFines} now` : "Clean drive"} · $${lifetimeFines} total`);
-    add("Repairs", String(repairs));
-    addToggle("Police", policeEnabled ? "On (L)" : "Off (L)", policeEnabled, () => this.onTogglePolice?.());
+    if (!chill) {
+      add("Car condition", `${Math.max(0, Math.min(100, Math.round(condition)))}%${condition < 100 ? " · visit green Repair bay" : ""}`);
+      add("Fines", `${sessionFines > 0 ? `$${sessionFines} now` : "Clean drive"} · $${lifetimeFines} total`);
+      add("Repairs", String(repairs));
+      addToggle("Police", policeEnabled ? "On (L)" : "Off (L)", policeEnabled, () => this.onTogglePolice?.());
+    }
     addToggle("Time & sky", `${timeLabel} (T)`, !cycleRunning, () => this.onToggleNight?.());
     const skyRow = items[items.length - 1];
     const cycleBtn = document.createElement("button");
     cycleBtn.type = "button";
     cycleBtn.className = `toggle-btn${cycleRunning ? " on" : ""}`;
-    cycleBtn.style.marginLeft = "6px";
     cycleBtn.textContent = cycleRunning ? "Auto" : "Paused";
     cycleBtn.addEventListener("click", () => this.onToggleCycle?.());
     const rainBtn = document.createElement("button");
     rainBtn.type = "button";
     rainBtn.className = `toggle-btn${rain ? " on" : ""}`;
-    rainBtn.style.marginLeft = "6px";
     rainBtn.textContent = rain ? "Rain (U)" : "Dry (U)";
     rainBtn.addEventListener("click", () => this.onToggleRain?.());
     const wrap = document.createElement("span");
     wrap.className = "btn-row";
-    cycleBtn.style.marginLeft = "0";
-    rainBtn.style.marginLeft = "0";
     wrap.append(skyRow.lastElementChild!, cycleBtn, rainBtn);
     skyRow.append(wrap);
     $("record").replaceChildren(...items);

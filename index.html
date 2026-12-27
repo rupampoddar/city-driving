@@ -107,9 +107,16 @@
         display: flex; flex-direction: column; align-items: flex-end; gap: 7px;
       }
       #status {
-        display: flex; align-items: center; gap: 14px; padding: 8px 13px; border-radius: 10px;
-        background: var(--ink); border: 1px solid var(--line);
-        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3); font-size: 13px; font-weight: 650;
+        display: flex; align-items: center; gap: 12px; padding: 8px 13px; border-radius: 11px;
+        background: rgba(14, 19, 26, 0.84); border: 1px solid rgba(255, 255, 255, 0.14);
+        backdrop-filter: blur(8px); box-shadow: 0 4px 18px rgba(0, 0, 0, 0.34); font-size: 13px; font-weight: 650;
+      }
+      #mode-badge {
+        padding: 2px 8px; border-radius: 6px; font-size: 11.5px; font-weight: 740; letter-spacing: 0.02em;
+        background: rgba(46, 230, 210, 0.16); color: #7af5e8; border: 1px solid rgba(46, 230, 210, 0.32);
+      }
+      #mode-badge.rules {
+        background: rgba(255, 176, 32, 0.16); color: #ffd478; border-color: rgba(255, 176, 32, 0.35);
       }
       #cond-box { display: flex; align-items: center; gap: 8px; }
       #cond-bar {
@@ -351,6 +358,8 @@
       </div>
       <div id="status-wrap">
         <div id="status">
+          <span id="mode-badge">Chill</span>
+          <span class="sep" id="cond-sep" aria-hidden="true"></span>
           <div id="cond-box">
             <div id="cond-bar"><div id="cond-fill"></div></div>
             <span id="cond-value">100%</span>
@@ -420,8 +429,9 @@
             <dt>Start a race</dt><dd><kbd>E</kbd> at a start point</dd>
             <dt>Take a hidden car</dt><dd><kbd>E</kbd> beside it</dd>
             <dt>Switch cars</dt><dd><kbd>V</kbd></dd>
+            <dt>Switch mode (Chill / Rules)</dt><dd><kbd>K</kbd></dd>
             <dt>Police on or off</dt><dd><kbd>L</kbd></dd>
-            <dt>Day or night</dt><dd><kbd>T</kbd></dd>
+            <dt>Advance time of day</dt><dd><kbd>T</kbd></dd>
             <dt>Rain on or off</dt><dd><kbd>U</kbd></dd>
             <dt>Leave a race</dt><dd><kbd>Esc</kbd></dd>
             <dt>Camera</dt><dd><kbd>C</kbd></dd>
