@@ -209,7 +209,6 @@ const _avgNormal = new THREE.Vector3();
 const _fwd = new THREE.Vector3();
 const _right = new THREE.Vector3();
 const _back = new THREE.Vector3();
-const _basis = new THREE.Matrix4();
 const _down = new THREE.Vector3();
 const _attach = new THREE.Vector3();
 const _wheelCenter = new THREE.Vector3();
@@ -249,9 +248,13 @@ export class Weather {
 
   readonly rainMesh: THREE.LineSegments;
   readonly headlightMesh: THREE.Mesh;
+  /** Single shadow-free SpotLight so headlights genuinely illuminate 3D cars, buildings & props ahead. */
+  readonly headlightSpot: THREE.SpotLight;
+  readonly headlightTarget: THREE.Object3D;
 
   private readonly drops: Float32Array;
   private readonly linePositions: Float32Array;
+  private readonly poolRestLocal: Float32Array;
   private readonly headlightMat: THREE.MeshBasicMaterial;
   private readonly rainMat: THREE.LineBasicMaterial;
   private readonly baseDateMs: number;
@@ -293,9 +296,12 @@ export class Weather {
     this.rainMesh.renderOrder = 4;
     this.rainMesh.visible = false;
 
-    // --- Painted headlight pools (0 real light sources, 1 draw call) -------
-    const poolGeo = new THREE.PlaneGeometry(16.5, 40).rotateX(-Math.PI / 2);
-    poolGeo.translate(0, 0, -21.5);
+    // --- Painted terrain-conforming headlight pools (0 real light sources, 1 draw call) ---
+    const poolGeo = new THREE.PlaneGeometry(16.5, 38, 6, 12).rotateX(-Math.PI / 2);
+    poolGeo.translate(0, 0, -21.2);
+    const poolPos = poolGeo.getAttribute("position") as THREE.BufferAttribute;
+    this.poolRestLocal = Float32Array.from(poolPos.array as Float32Array);
+    poolPos.setUsage(THREE.DynamicDrawUsage);
     this.headlightMat = new THREE.MeshBasicMaterial({
       map: makeHeadlightTexture(),
       transparent: true,
@@ -304,11 +310,19 @@ export class Weather {
       opacity: 0.78,
       polygonOffset: true,
       polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4,
     });
     this.headlightMesh = new THREE.Mesh(poolGeo, this.headlightMat);
     this.headlightMesh.frustumCulled = false;
-    this.headlightMesh.renderOrder = 1;
+    this.headlightMesh.renderOrder = 2;
     this.headlightMesh.visible = false;
+
+    // --- Real SpotLight (no shadow map: 0 extra draw calls, genuinely lights 3D traffic/buildings/props) ---
+    this.headlightSpot = new THREE.SpotLight(0xfff1d4, 0, 58, 0.58, 0.72, 1.5);
+    this.headlightSpot.castShadow = false;
+    this.headlightSpot.visible = false;
+    this.headlightTarget = new THREE.Object3D();
+    this.headlightSpot.target = this.headlightTarget;
   }
 
   /** Smooth 0..1 night intensity (0 = daytime, 1 = full night). */
@@ -526,7 +540,7 @@ export class Weather {
     this.rainMat.opacity = s.night > 0.5 ? 0.54 : 0.58;
   }
 
-  /** Updates rain streaks and the car's painted headlight pool each rendered frame. */
+  /** Updates rain streaks and the car's terrain-conforming painted headlight pool each rendered frame. */
   update(
     dt: number,
     cameraPos: THREE.Vector3,
@@ -535,6 +549,7 @@ export class Weather {
     wheels: readonly WheelState[],
     wheelRadius: number,
     inTunnel: boolean,
+    groundHeight?: (x: number, z: number) => number,
   ): void {
     // --- Rain streaks around camera ---
     if (!this.rain || inTunnel) {
@@ -576,11 +591,13 @@ export class Weather {
       attr.needsUpdate = true;
     }
 
-    // --- Painted headlight pools ahead of the car ---
+    // --- Painted terrain-conforming headlight pool + real 3D SpotLight ---
     const nightAmt = NIGHT_UNIFORM.value;
     const showLights = nightAmt > 0.14 || this.rain || inTunnel;
     if (!showLights) {
       this.headlightMesh.visible = false;
+      this.headlightSpot.visible = false;
+      this.headlightSpot.intensity = 0;
       return;
     }
     _avgPoint.set(0, 0, 0);
@@ -597,25 +614,61 @@ export class Weather {
     }
     if (contacts === 0) {
       this.headlightMesh.visible = false;
+      this.headlightSpot.visible = false;
+      this.headlightSpot.intensity = 0;
       return;
     }
     _avgPoint.multiplyScalar(1 / contacts);
     _avgNormal.multiplyScalar(1 / contacts).normalize();
 
     this.headlightMesh.visible = true;
-    const baseOpacity = Math.max(
-      nightAmt * (this.rain ? 0.86 : 0.78),
-      inTunnel ? 0.36 : 0,
-      this.rain ? 0.24 : 0,
+    const strength = Math.max(
+      nightAmt * (this.rain ? 1.0 : 0.95),
+      inTunnel ? 0.55 : 0,
+      this.rain ? 0.25 : 0,
     );
-    this.headlightMat.opacity = baseOpacity;
-    this.headlightMesh.position.copy(_avgPoint).addScaledVector(_avgNormal, 0.06);
+    // Keep the road pool soft so the real SpotLight does the 3D illumination without blowing out asphalt or white cars.
+    this.headlightMat.opacity = strength * 0.34;
     _fwd.set(0, 0, -1).applyQuaternion(carQuat);
     _fwd.addScaledVector(_avgNormal, -_fwd.dot(_avgNormal)).normalize();
     _right.copy(_fwd).cross(_avgNormal).normalize();
     _back.copy(_fwd).negate();
-    _basis.makeBasis(_right, _avgNormal, _back);
-    this.headlightMesh.quaternion.setFromRotationMatrix(_basis);
+
+    // Position the SpotLight right at the car's front nose shining forward and slightly downward.
+    this.headlightSpot.visible = true;
+    this.headlightSpot.intensity = strength * 34;
+    this.headlightSpot.position.copy(carPos).addScaledVector(_fwd, 1.9).addScaledVector(_avgNormal, 0.45);
+    this.headlightTarget.position.copy(this.headlightSpot.position).addScaledVector(_fwd, 26).addScaledVector(_avgNormal, -1.6);
+    this.headlightTarget.updateMatrixWorld();
+
+    // Conform every subdivided grid vertex directly to the road/hill surface ahead
+    // so the beam flows smoothly uphill, downhill, and over crests without clipping.
+    this.headlightMesh.position.set(0, 0, 0);
+    this.headlightMesh.quaternion.identity();
+    const posAttr = this.headlightMesh.geometry.getAttribute("position") as THREE.BufferAttribute;
+    const arr = posAttr.array as Float32Array;
+    const rest = this.poolRestLocal;
+    const useTerrain = Boolean(groundHeight) && !inTunnel;
+    for (let i = 0; i < posAttr.count; i++) {
+      const o = i * 3;
+      const lx = rest[o];
+      const lz = rest[o + 2];
+      const wx = _avgPoint.x + _right.x * lx + _back.x * lz;
+      const wy = _avgPoint.y + _right.y * lx + _back.y * lz;
+      const wz = _avgPoint.z + _right.z * lx + _back.z * lz;
+      let y = wy + 0.11;
+      if (useTerrain && groundHeight) {
+        const gy = groundHeight(wx, wz);
+        if (Number.isFinite(gy)) {
+          // Lift cleanly above draped country road surfaces (LIFT = 0.035) and paint (0.047).
+          y = THREE.MathUtils.clamp(gy, wy - 4.2, wy + 4.2) + 0.14;
+        }
+      }
+      arr[o] = wx;
+      arr[o + 1] = y;
+      arr[o + 2] = wz;
+    }
+    posAttr.needsUpdate = true;
   }
 }
 
