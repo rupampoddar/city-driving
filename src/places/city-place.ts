@@ -78,7 +78,7 @@ export class CityPlace extends Place {
         const shift = city.land.groundShift(p.x, p.z);
         return shift ? { ...p, y: p.y + shift } : p;
       });
-    yield* this.props.build(scene, rapier, spawns);
+    yield* this.props.build(scene, rapier, spawns, heightAt);
     yield;
     this.traffic = new Traffic(scene, rapier, world, heightAt);
     yield;

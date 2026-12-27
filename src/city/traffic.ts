@@ -2,6 +2,8 @@ import * as THREE from "three";
 import type RAPIER from "@dimforge/rapier3d-compat";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { EDGES, NODES, clamp, makeRandom, type Edge, type Node } from "./layout";
+import { NIGHT_UNIFORM, RAIN_UNIFORM } from "./geometry";
+import { makeHeadlightTexture } from "../weather";
 import {
   STRETCHES,
   exitAt,
@@ -234,6 +236,10 @@ export class Traffic {
   private readonly random = makeRandom(99);
   private readonly meshes = new Map<ModelName, THREE.InstancedMesh>();
   private readonly shadows: THREE.InstancedMesh;
+  private readonly headLamps: THREE.InstancedMesh;
+  private readonly tailLamps: THREE.InstancedMesh;
+  private readonly headPools: THREE.InstancedMesh;
+  private readonly headPoolMat: THREE.MeshBasicMaterial;
   private readonly signalHeads: { node: Node; ns: number; ew: number }[] = [];
   private readonly lampsNs: THREE.InstancedMesh;
   private readonly lampsEw: THREE.InstancedMesh;
@@ -308,6 +314,43 @@ export class Traffic {
     this.shadows.frustumCulled = false;
     this.shadows.renderOrder = -1;
     scene.add(this.shadows);
+
+    // Night/rain traffic headlights, red taillights & road headlight pools (0 draw calls on clear day).
+    const lampGeo = new THREE.BoxGeometry(0.38, 0.17, 0.08);
+    this.headLamps = new THREE.InstancedMesh(
+      lampGeo,
+      new THREE.MeshBasicMaterial({ color: 0xfff4d2 }),
+      COUNT * 2,
+    );
+    this.headLamps.frustumCulled = false;
+    this.headLamps.visible = false;
+    scene.add(this.headLamps);
+
+    this.tailLamps = new THREE.InstancedMesh(
+      lampGeo,
+      new THREE.MeshBasicMaterial({ color: 0xffffff }),
+      COUNT * 2,
+    );
+    this.tailLamps.frustumCulled = false;
+    this.tailLamps.visible = false;
+    scene.add(this.tailLamps);
+
+    const poolGeo = new THREE.PlaneGeometry(9.5, 22).rotateX(-Math.PI / 2);
+    poolGeo.translate(0, 0, -11.5);
+    this.headPoolMat = new THREE.MeshBasicMaterial({
+      map: makeHeadlightTexture(),
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      opacity: 0.45,
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+    });
+    this.headPools = new THREE.InstancedMesh(poolGeo, this.headPoolMat, COUNT);
+    this.headPools.frustumCulled = false;
+    this.headPools.renderOrder = 1;
+    this.headPools.visible = false;
+    scene.add(this.headPools);
 
     // Signals: a dark housing over each junction, and a lamp pair per axis.
     const nodes = NODES.filter((n) => n.signal);
@@ -450,7 +493,12 @@ export class Traffic {
   }
 
   render(): void {
+    const nightAmt = NIGHT_UNIFORM.value;
+    const lightsOn = nightAmt > 0.12 || RAIN_UNIFORM.value > 0.5;
     let i = 0;
+    let headIdx = 0;
+    let tailIdx = 0;
+    let poolIdx = 0;
     for (const car of this.cars) {
       const spec = MODELS[car.model];
       const mesh = this.meshes.get(car.model)!;
@@ -461,6 +509,26 @@ export class Traffic {
         ground = this.groundAt(car.position.x, car.position.z);
       } else this.face(car);
       mesh.setMatrixAt(car.slot, _matrix.compose(car.position, _quaternion, _one));
+
+      if (lightsOn && car.position.x < PARKED * 0.5) {
+        const hw = spec.half[0] - 0.32;
+        const hl = spec.half[2];
+        const braking = car.speed < 2.2 || car.waiting > 0.1;
+        _color.setHex(braking ? 0xff2b1f : 0xc41a14);
+        for (const sx of [-1, 1]) {
+          _local.set(sx * hw, 0.68, -hl - 0.03).applyQuaternion(_quaternion).add(car.position);
+          this.headLamps.setMatrixAt(headIdx++, _matrix.compose(_local, _quaternion, _one));
+          _local.set(sx * hw, 0.72, hl + 0.03).applyQuaternion(_quaternion).add(car.position);
+          this.tailLamps.setMatrixAt(tailIdx, _matrix.compose(_local, _quaternion, _one));
+          this.tailLamps.setColorAt(tailIdx++, _color);
+        }
+        if (nightAmt > 0.16 && !car.loose) {
+          _position.set(car.position.x, ground + 0.065, car.position.z);
+          this.face(car);
+          this.headPools.setMatrixAt(poolIdx++, _matrix.compose(_position, _quaternion, _one));
+        }
+      }
+
       const lift = clamp(1 - (car.position.y - ground) * 0.6, 0, 1);
       _position.set(car.position.x, ground + (ground === 0 ? 0.02 : 0.07), car.position.z);
       this.face(car);
@@ -469,6 +537,22 @@ export class Traffic {
     }
     for (const mesh of this.meshes.values()) mesh.instanceMatrix.needsUpdate = true;
     this.shadows.instanceMatrix.needsUpdate = true;
+
+    this.headLamps.count = headIdx;
+    this.headLamps.visible = headIdx > 0;
+    if (headIdx > 0) this.headLamps.instanceMatrix.needsUpdate = true;
+
+    this.tailLamps.count = tailIdx;
+    this.tailLamps.visible = tailIdx > 0;
+    if (tailIdx > 0) {
+      this.tailLamps.instanceMatrix.needsUpdate = true;
+      if (this.tailLamps.instanceColor) this.tailLamps.instanceColor.needsUpdate = true;
+    }
+
+    this.headPoolMat.opacity = Math.min(0.54, nightAmt * (RAIN_UNIFORM.value > 0.5 ? 0.56 : 0.46));
+    this.headPools.count = poolIdx;
+    this.headPools.visible = poolIdx > 0;
+    if (poolIdx > 0) this.headPools.instanceMatrix.needsUpdate = true;
   }
 
   // --- Signals --------------------------------------------------------------

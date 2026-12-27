@@ -49,6 +49,7 @@ export class GameUi {
   private readonly policeHint = $("police-hint");
   onTogglePolice?: () => void;
   onToggleNight?: () => void;
+  onToggleCycle?: () => void;
   onToggleRain?: () => void;
   private promptId = "";
   private toastTimer = 0;
@@ -248,7 +249,8 @@ export class GameUi {
     lifetimeFines: number,
     repairs: number,
     policeEnabled: boolean,
-    night: boolean,
+    timeLabel: string,
+    cycleRunning: boolean,
     rain: boolean,
   ): void {
     const items: HTMLLIElement[] = [];
@@ -276,8 +278,14 @@ export class GameUi {
     add("Fines", `${sessionFines > 0 ? `$${sessionFines} now` : "Clean drive"} · $${lifetimeFines} total`);
     add("Repairs", String(repairs));
     addToggle("Police", policeEnabled ? "On (L)" : "Off (L)", policeEnabled, () => this.onTogglePolice?.());
-    addToggle("Sky & rain", `${night ? "Night" : "Day"} (T)`, night, () => this.onToggleNight?.());
+    addToggle("Time & sky", `${timeLabel} (T)`, !cycleRunning, () => this.onToggleNight?.());
     const skyRow = items[items.length - 1];
+    const cycleBtn = document.createElement("button");
+    cycleBtn.type = "button";
+    cycleBtn.className = `toggle-btn${cycleRunning ? " on" : ""}`;
+    cycleBtn.style.marginLeft = "6px";
+    cycleBtn.textContent = cycleRunning ? "Auto" : "Paused";
+    cycleBtn.addEventListener("click", () => this.onToggleCycle?.());
     const rainBtn = document.createElement("button");
     rainBtn.type = "button";
     rainBtn.className = `toggle-btn${rain ? " on" : ""}`;
@@ -285,7 +293,7 @@ export class GameUi {
     rainBtn.textContent = rain ? "Rain (U)" : "Dry (U)";
     rainBtn.addEventListener("click", () => this.onToggleRain?.());
     const wrap = document.createElement("span");
-    wrap.append(skyRow.lastElementChild!, rainBtn);
+    wrap.append(skyRow.lastElementChild!, cycleBtn, rainBtn);
     skyRow.append(wrap);
     $("record").replaceChildren(...items);
   }

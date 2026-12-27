@@ -23,6 +23,10 @@ import {
   Batch,
   HAZE_FAR,
   HAZE_NEAR,
+  NIGHT_UNIFORM,
+  SKY_GLOW_AMT_UNIFORM,
+  SKY_GLOW_UNIFORM,
+  SKY_HORIZON_UNIFORM,
   STYLE,
   SUN_DIRECTION,
   bakeShadows,
@@ -1013,7 +1017,13 @@ function makeTree(): THREE.BufferGeometry {
 
 function makeWaterMaterial(): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
-    uniforms: { time: { value: 0 } },
+    uniforms: {
+      time: { value: 0 },
+      uHorizon: SKY_HORIZON_UNIFORM,
+      uGlow: SKY_GLOW_UNIFORM,
+      uGlowAmt: SKY_GLOW_AMT_UNIFORM,
+      uNight: NIGHT_UNIFORM,
+    },
     vertexShader: `
       varying vec3 vWorld;
       void main() {
@@ -1023,6 +1033,10 @@ function makeWaterMaterial(): THREE.ShaderMaterial {
       }`,
     fragmentShader: `
       uniform float time;
+      uniform vec3 uHorizon;
+      uniform vec3 uGlow;
+      uniform float uGlowAmt;
+      uniform float uNight;
       varying vec3 vWorld;
       void main() {
         vec2 p = vWorld.xz;
@@ -1031,10 +1045,12 @@ function makeWaterMaterial(): THREE.ShaderMaterial {
         float ripple = a * b;
         vec3 view = normalize(cameraPosition - vWorld);
         float fresnel = pow(1.0 - clamp(view.y, 0.0, 1.0), 3.0);
-        vec3 c = mix(vec3(0.06, 0.24, 0.29), vec3(0.62, 0.76, 0.82), fresnel * 0.8);
-        c += smoothstep(0.72, 0.98, ripple) * 0.12;
+        vec3 deep = mix(vec3(0.05, 0.22, 0.29), vec3(0.02, 0.05, 0.10), uNight);
+        vec3 refl = mix(uHorizon, uHorizon * 0.7 + uGlow * 0.45, uGlowAmt * 0.65);
+        vec3 c = mix(deep, refl, fresnel * 0.82);
+        c += smoothstep(0.72, 0.98, ripple) * mix(0.12, 0.05, uNight);
         float haze = smoothstep(${HAZE_NEAR.toFixed(1)}, ${HAZE_FAR.toFixed(1)}, distance(cameraPosition, vWorld));
-        gl_FragColor = vec4(mix(c, vec3(0.738, 0.791, 0.775), haze), 1.0);
+        gl_FragColor = vec4(mix(c, uHorizon, haze), 1.0);
         #include <colorspace_fragment>
       }`,
   });

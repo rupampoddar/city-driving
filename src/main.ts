@@ -513,20 +513,28 @@ async function boot(): Promise<void> {
   ui.onTogglePolice = togglePolice;
   input.onPress("KeyL", togglePolice);
   function toggleNight(): void {
-    const night = weather.toggleNight();
+    const { label, time } = weather.cycleTimeOfDay();
     weather.applyScene(scene, place.kind);
     weather.applyScene(tunnelScene, "tunnel");
+    cityPlace?.traffic.render();
     if (ui.mapOpen) drawFullMap(vehicle.position.x, vehicle.position.z, headingYaw());
-    ui.toast(night ? "Night" : "Day", night ? "Headlights and city lights on." : "Daylight restored.");
+    ui.toast(`${label} · ${time}`, weather.night ? "Street lamps and headlights on." : "Sky updated.");
+  }
+  function toggleCycle(): void {
+    const running = weather.toggleCycle();
+    if (ui.mapOpen) drawFullMap(vehicle.position.x, vehicle.position.z, headingYaw());
+    ui.toast(running ? "Day-night cycle on" : "Time paused", running ? `${weather.phaseName} · ${weather.formattedTime}` : `Held at ${weather.formattedTime}`);
   }
   function toggleRain(): void {
     const rain = weather.toggleRain();
     weather.applyScene(scene, place.kind);
     weather.applyScene(tunnelScene, "tunnel");
+    cityPlace?.traffic.render();
     if (ui.mapOpen) drawFullMap(vehicle.position.x, vehicle.position.z, headingYaw());
     ui.toast(rain ? "Rain" : "Clear weather", rain ? "Wet roads — slightly looser grip." : "Dry tarmac.");
   }
   ui.onToggleNight = toggleNight;
+  ui.onToggleCycle = toggleCycle;
   ui.onToggleRain = toggleRain;
   input.onPress("KeyT", toggleNight);
   input.onPress("KeyU", toggleRain);
@@ -882,13 +890,28 @@ async function boot(): Promise<void> {
       togglePolice,
       weather: {
         get night() { return weather.night; },
+        get nightLevel() { return weather.nightLevel; },
         get rain() { return weather.rain; },
+        get timeHours() { return weather.timeHours; },
+        get dayNumber() { return weather.dayNumber; },
+        get phaseName() { return weather.phaseName; },
+        get formattedTime() { return weather.formattedTime; },
+        get formattedDate() { return weather.formattedDate; },
+        get cyclePaused() { return weather.cyclePaused; },
         set: (night: boolean, rain: boolean) => {
           weather.set(night, rain);
           weather.applyScene(scene, place.kind);
           weather.applyScene(tunnelScene, "tunnel");
+          cityPlace?.traffic.render();
+        },
+        setTime: (hours: number, day?: number) => {
+          weather.setTime(hours, day);
+          weather.applyScene(scene, place.kind);
+          weather.applyScene(tunnelScene, "tunnel");
+          cityPlace?.traffic.render();
         },
         toggleNight,
+        toggleCycle,
         toggleRain,
       },
       get hiddenCars() { return cityPlace!.hiddenCars; },
@@ -1038,6 +1061,7 @@ async function boot(): Promise<void> {
   let last = performance.now();
   let lastRender = 0;
   let lastMiniDraw = 0;
+  let lastSkyApply = 0;
   let slowFrames = 0;
   let fastFrames = 0;
   let drawTick = 0;
@@ -1066,13 +1090,19 @@ async function boot(): Promise<void> {
     chase.update(position, quaternion, velocity, vehicle.telemetry, dt);
     const view = renderScene();
     const underRoof = view === tunnelScene || Boolean(cityPlace?.city.hiddenTunnels.inside(position.x, position.y, position.z));
+    weather.stepTime(dt);
+    const nowSky = performance.now();
+    if (!weather.cyclePaused && nowSky - lastSkyApply >= 160) {
+      lastSkyApply = nowSky;
+      weather.applyScene(scene, place.kind);
+    }
     weather.update(dt, chase.camera.position, position, quaternion, vehicle.wheels, vehicle.spec.shape.wheelRadius, underRoof);
     if (cityPlace && view === scene) {
       const { props, traffic, events, surprises, city, races, rivals, police, hiddenCars, repairShops } = cityPlace;
       props.render(chase.camera);
       if (stepped) traffic.render();
-      rivals.render(alpha);
-      police.render(alpha);
+      rivals.render(alpha, weather.night);
+      police.render(alpha, weather.night);
       events.render(seconds);
       surprises.render(chase.camera.position, seconds);
       city.render(chase.camera.position, seconds);
@@ -1168,7 +1198,8 @@ async function boot(): Promise<void> {
       damage.conditionOf(vehicle.spec.id), wallet.balance, wallet.sessionEarned,
       fines.sessionTotal, fines.lifetimeTotal, damage.repairs,
       cityPlace?.police.enabled ?? true,
-      weather.night,
+      `${weather.phaseName} ${weather.formattedTime}`,
+      !weather.cyclePaused,
       weather.rain,
     );
     map.drawFull(x, z, yaw, cityPlace?.races, cityPlace?.surprises.foundTraps(vehicle.spec.id),
