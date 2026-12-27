@@ -321,12 +321,12 @@ export class Rivals {
     }
   }
 
-  render(alpha: number): void {
+  render(alpha: number, night = false): void {
     if (!this.active) return;
     for (const car of this.cars) {
       _pos.lerpVectors(car.vehicle.prevPosition, car.vehicle.position, alpha);
       _quat.slerpQuaternions(car.vehicle.prevQuaternion, car.vehicle.quaternion, alpha);
-      car.mesh.update(_pos, _quat, car.vehicle.wheels, car.lastBraking);
+      car.mesh.update(_pos, _quat, car.vehicle.wheels, car.lastBraking, night);
     }
   }
 

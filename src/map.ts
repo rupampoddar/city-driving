@@ -49,20 +49,23 @@ const FULL = { x: -1140, z: -1570, size: 2750 };
 const BASE_SCALE = 0.85; // pixels per metre
 type Outline = readonly (readonly [number, number])[];
 const COLORS = {
-  land: "#3a4147",
-  water: "#4d8ea8",
-  street: "#aab2b6",
-  ring: "#c9cfd0",
-  building: "#525b62",
-  green: "#5d8051",
-  alpine: "#4e6d45",
-  sand: "#cdb98a",
-  dirt: "#c2a273",
-  yard: "#6b7073",
+  land: "#222933",
+  water: "#173752",
+  street: "#495869",
+  streetEdge: "#313c48",
+  ring: "#7c93ab",
+  ringEdge: "#3b4a5b",
+  building: "#2e3846",
+  green: "#244736",
+  alpine: "#203d33",
+  sand: "#857456",
+  dirt: "#7e684c",
+  yard: "#303944",
   race: "#ffb020",
-  gate: "#28d7c4",
+  gate: "#2ee6d2",
   trap: "#60b8ff",
-  repair: "#28c77f",
+  repair: "#2cd689",
+  taxi: "#ffd43b",
 };
 
 export class CityMap {
@@ -79,7 +82,7 @@ export class CityMap {
     readonly base?: HTMLCanvasElement,
     private readonly routes: readonly Route[] = [desertHighway],
   ) {
-    this.miniSize = mini.clientWidth || 196;
+    this.miniSize = mini.clientWidth || 208;
     this.fullSize = 740;
     this.mini = fit(mini, this.miniSize);
     this.full = fit(full, this.fullSize);
@@ -98,12 +101,21 @@ export class CityMap {
     repairShops: readonly MapRepairMarker[] = [],
     damaged = false,
     police: readonly MapPoliceMarker[] = [],
+    extraMarkers: readonly { x: number; z: number; color: string; pulse?: boolean }[] = [],
   ): void {
     const ctx = this.mini;
     const size = this.miniSize;
     const half = size / 2;
-    this.zoom += (150 + Math.min(speed, 60) * 1.7 - this.zoom) * 0.04;
-    const scale = half / this.zoom;
+    const radius = half - 2;
+    this.zoom += (155 + Math.min(speed, 60) * 1.75 - this.zoom) * 0.04;
+    const scale = (half - 16) / this.zoom;
+
+    ctx.clearRect(0, 0, size, size);
+    ctx.save();
+    // Circular GPS viewport clip
+    ctx.beginPath();
+    ctx.arc(half, half, radius, 0, Math.PI * 2);
+    ctx.clip();
 
     ctx.fillStyle = this.placeKind === "city"
       ? COLORS.green
@@ -111,14 +123,15 @@ export class CityMap {
         ? COLORS.sand
         : COLORS.alpine;
     ctx.fillRect(0, 0, size, size);
+
+    const centerY = half * 1.12;
     ctx.save();
-    ctx.translate(half, half * 1.24); // more road ahead than behind
+    ctx.translate(half, centerY);
     ctx.rotate(-yaw);
     ctx.scale(scale, scale);
     ctx.translate(-x, -z);
     if (this.placeKind === "city" && this.base) {
-      // Sample only the visible cropped square around the player instead of all 3060x3060 px.
-      const pad = this.zoom * 1.7;
+      const pad = this.zoom * 1.85;
       const sx0 = Math.max(0, Math.floor((x - pad - BASE.x) * BASE_SCALE));
       const sy0 = Math.max(0, Math.floor((z - pad - BASE.z) * BASE_SCALE));
       const sx1 = Math.min(this.base.width, Math.ceil((x + pad - BASE.x) * BASE_SCALE));
@@ -147,25 +160,29 @@ export class CityMap {
 
     const sin = Math.sin(-yaw);
     const cos = Math.cos(-yaw);
-    const mark = (p: RacePoint, color: string, pinned: boolean) => {
+    const clampToCircle = (px: number, py: number, rim: number): [number, number, boolean] => {
+      const rx = px - half;
+      const ry = py - half;
+      const dist = Math.hypot(rx, ry);
+      if (dist <= rim) return [px, py, false];
+      return [half + (rx / dist) * rim, half + (ry / dist) * rim, true];
+    };
+    const mark = (p: RacePoint, color: string, pinned: boolean, big = false) => {
       const dx = (p.x - x) * scale;
       const dz = (p.z - z) * scale;
-      let mx = half + dx * cos - dz * sin;
-      let my = half * 1.24 + dx * sin + dz * cos;
-      const inset = 10;
-      const off = mx < inset || my < inset || mx > size - inset || my > size - inset;
+      const rawX = half + dx * cos - dz * sin;
+      const rawY = centerY + dx * sin + dz * cos;
+      const [mx, my, off] = clampToCircle(rawX, rawY, radius - 18);
       if (off && !pinned) return;
-      mx = Math.min(size - inset, Math.max(inset, mx));
-      my = Math.min(size - inset, Math.max(inset, my));
-      dot(ctx, mx, my, off ? 4 : 6, color);
+      dot(ctx, mx, my, off ? 4 : big ? 6.5 : 5.5, color);
     };
     if (races?.phase === "roam") {
       for (const race of RACES) mark(race.start, COLORS.race, true);
-      if (dashTarget) mark(dashTarget, COLORS.gate, true);
+      if (dashTarget) mark(dashTarget, COLORS.gate, true, true);
     } else {
       races?.current?.checkpoints.forEach((p, i) => {
         const next = races.collected.indexOf(false);
-        if (!races.collected[i] && (races.current!.anyOrder || i <= next + 1)) mark(p, COLORS.gate, true);
+        if (!races.collected[i] && (races.current!.anyOrder || i <= next + 1)) mark(p, COLORS.gate, true, true);
       });
       for (const rival of rivals) mark(rival, rival.hex, true);
     }
@@ -173,18 +190,19 @@ export class CityMap {
     for (const shop of repairShops) {
       const dx = (shop.x - x) * scale;
       const dz = (shop.z - z) * scale;
-      let mx = half + dx * cos - dz * sin;
-      let my = half * 1.24 + dx * sin + dz * cos;
-      const inset = 11;
-      const off = mx < inset || my < inset || mx > size - inset || my > size - inset;
+      const rawX = half + dx * cos - dz * sin;
+      const rawY = centerY + dx * sin + dz * cos;
+      const [mx, my, off] = clampToCircle(rawX, rawY, radius - 18);
       if (off && !damaged) continue;
-      mx = Math.min(size - inset, Math.max(inset, mx));
-      my = Math.min(size - inset, Math.max(inset, my));
-      repairBadge(ctx, mx, my, off ? 5 : 6.5);
+      repairBadge(ctx, mx, my, off ? 4.8 : 6);
     }
 
     for (const cop of police) {
       mark(cop, cop.flashBlue ? "#3b9eff" : "#ff3b47", true);
+    }
+
+    for (const m of extraMarkers) {
+      mark(m, m.color, true, m.pulse);
     }
 
     if (this.placeKind === "desert") {
@@ -197,7 +215,66 @@ export class CityMap {
     } else {
       for (const r of this.routes) if (r.length) mark(r[0], COLORS.gate, false);
     }
-    arrow(ctx, half, half * 1.24, 0, 8);
+
+    // Subtle radar vignette + outer compass ring bezel
+    const vig = ctx.createRadialGradient(half, half, radius - 26, half, half, radius);
+    vig.addColorStop(0, "rgba(10, 15, 22, 0)");
+    vig.addColorStop(0.72, "rgba(10, 15, 22, 0.25)");
+    vig.addColorStop(1, "rgba(10, 15, 22, 0.82)");
+    ctx.fillStyle = vig;
+    ctx.fillRect(0, 0, size, size);
+
+    // Subtle compass ticks around the rim
+    ctx.save();
+    ctx.translate(half, half);
+    ctx.rotate(-yaw);
+    for (let deg = 0; deg < 360; deg += 15) {
+      if (deg % 90 === 0) continue;
+      const a = (deg * Math.PI) / 180;
+      const inner = deg % 45 === 0 ? radius - 9 : radius - 6;
+      ctx.beginPath();
+      ctx.moveTo(Math.sin(a) * inner, -Math.cos(a) * inner);
+      ctx.lineTo(Math.sin(a) * (radius - 2), -Math.cos(a) * (radius - 2));
+      ctx.strokeStyle = deg % 45 === 0 ? "rgba(255,255,255,0.42)" : "rgba(255,255,255,0.18)";
+      ctx.lineWidth = deg % 45 === 0 ? 1.5 : 1;
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // Player chevron with soft glow halo
+    ctx.beginPath();
+    ctx.arc(half, centerY, 13, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(46, 230, 210, 0.16)";
+    ctx.fill();
+    arrow(ctx, half, centerY, 0, 8.5);
+
+    // Rotating N / E / S / W cardinal badges along the compass rim
+    const cardinals: readonly [string, number, boolean][] = [
+      ["N", 0, true],
+      ["E", Math.PI / 2, false],
+      ["S", Math.PI, false],
+      ["W", -Math.PI / 2, false],
+    ];
+    const rimR = radius - 11;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    for (const [letter, angle, isNorth] of cardinals) {
+      const a = angle - yaw;
+      const cx = half + Math.sin(a) * rimR;
+      const cy = half - Math.cos(a) * rimR;
+      ctx.beginPath();
+      ctx.arc(cx, cy, isNorth ? 9.2 : 7.8, 0, Math.PI * 2);
+      ctx.fillStyle = isNorth ? "#e5484d" : "rgba(14, 20, 28, 0.86)";
+      ctx.fill();
+      ctx.lineWidth = 1.2;
+      ctx.strokeStyle = isNorth ? "rgba(255,255,255,0.75)" : "rgba(255,255,255,0.22)";
+      ctx.stroke();
+      ctx.font = isNorth ? "800 10px ui-sans-serif, system-ui, sans-serif" : "700 9.5px ui-sans-serif, system-ui, sans-serif";
+      ctx.fillStyle = isNorth ? "#ffffff" : "#cfd8e3";
+      ctx.fillText(letter, cx, cy + 0.5);
+    }
+
+    ctx.restore();
   }
 
   drawFull(
@@ -212,6 +289,7 @@ export class CityMap {
     rivals: readonly MapRivalMarker[] = [],
     repairShops: readonly MapRepairMarker[] = [],
     police: readonly MapPoliceMarker[] = [],
+    extraMarkers: readonly { x: number; z: number; color: string; label?: string }[] = [],
   ): void {
     const ctx = this.full;
     const size = this.fullSize;
@@ -399,9 +477,50 @@ export class CityMap {
       const [mx, my] = to(cop);
       dot(ctx, mx, my, 6.5, cop.flashBlue ? "#3b9eff" : "#ff3b47");
     }
+    for (const m of extraMarkers) {
+      const [mx, my] = to(m);
+      dot(ctx, mx, my, 7, m.color);
+      if (m.label) {
+        ctx.textAlign = "center";
+        label(ctx, m.label, mx, my - 14, "#ffe98a");
+      }
+    }
     const [px, py] = to({ x, z });
     arrow(ctx, px, py, yaw, 10);
+    drawCompassRose(ctx, size - 40, 40);
   }
+}
+
+function drawCompassRose(ctx: CanvasRenderingContext2D, cx: number, cy: number): void {
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.beginPath();
+  ctx.arc(0, 0, 24, 0, Math.PI * 2);
+  ctx.fillStyle = "rgba(14, 20, 28, 0.82)";
+  ctx.fill();
+  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.22)";
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(0, -15);
+  ctx.lineTo(4.5, 0);
+  ctx.lineTo(-4.5, 0);
+  ctx.closePath();
+  ctx.fillStyle = "#e5484d";
+  ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(0, 15);
+  ctx.lineTo(4.5, 0);
+  ctx.lineTo(-4.5, 0);
+  ctx.closePath();
+  ctx.fillStyle = "#8fa0b2";
+  ctx.fill();
+  ctx.font = "800 10px ui-sans-serif, system-ui, sans-serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = "#ffffff";
+  ctx.fillText("N", 0, -18.5);
+  ctx.restore();
 }
 
 function drawRouteLine(ctx: CanvasRenderingContext2D, line: Route, dashed: boolean): void {
@@ -450,14 +569,34 @@ export function* drawCityBase(footprints: Rect[], lawns: Rect[], houses: readonl
   };
   ctx.fillStyle = COLORS.water;
   ctx.fillRect(BASE.x, BASE.z, BASE.size, BASE.size);
-  // Land, with the inner half of a wide outline left showing as beach.
+  // Subtle coastal water shelf contour before land.
   ctx.save();
   trace(COAST);
+  ctx.strokeStyle = "#1e4566";
+  ctx.lineWidth = 42;
+  ctx.lineJoin = "round";
+  ctx.stroke();
   ctx.clip();
   ctx.fillStyle = COLORS.green;
   ctx.fillRect(BASE.x, BASE.z, BASE.size, BASE.size);
+  // Organic blended urban fabric spanning the city core + outer neighborhoods (no harsh pasted square).
+  ctx.fillStyle = COLORS.land;
+  const urbanBlobs: readonly [number, number, number, number][] = [
+    [0, -240, 590, 420],      // Downtown, Old Town, Eastside + Spire edge
+    [-20, 260, 540, 320],     // Riverside, Harbour, Hill Park approach
+    [220, -680, 380, 240],    // Spire District
+    [-460, -640, 250, 190],   // Birch Hollow & North Beach
+    [760, -400, 310, 240],    // Kingswood
+    [720, -100, 240, 190],    // Eastbank Works
+    [1090, 340, 210, 165],    // Port Mason
+  ];
+  for (const [bx, bz, rx, ry] of urbanBlobs) {
+    ctx.beginPath();
+    ctx.ellipse(bx, bz, rx, ry, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
   ctx.strokeStyle = COLORS.sand;
-  ctx.lineWidth = 56;
+  ctx.lineWidth = 50;
   ctx.stroke();
   ctx.restore();
   yield;
@@ -465,7 +604,6 @@ export function* drawCityBase(footprints: Rect[], lawns: Rect[], houses: readonl
     ctx.fillStyle = color;
     ctx.fillRect(r.x0, r.z0, r.x1 - r.x0, r.z1 - r.z0);
   };
-  rect({ x0: -w, z0: -w, x1: w, z1: w }, COLORS.land);
   for (const lawn of lawns) rect(lawn, COLORS.green);
   rect(PARK, COLORS.green);
   rect(HARBOUR, COLORS.yard);
@@ -475,9 +613,17 @@ export function* drawCityBase(footprints: Rect[], lawns: Rect[], houses: readonl
     if (i % 128 === 127) yield;
   }
   ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  // Outer curved roads first.
   for (const road of ROADS) {
+    if (road.inCity) continue;
     ctx.beginPath();
     for (let i = 0; i < road.count; i++) ctx.lineTo(road.x[i], road.z[i]);
+    if (road.kind !== "dirt") {
+      ctx.lineWidth = road.half * 2 + 4;
+      ctx.strokeStyle = road.kind === "highway" ? COLORS.ringEdge : COLORS.streetEdge;
+      ctx.stroke();
+    }
     ctx.lineWidth = road.half * 2;
     ctx.strokeStyle = { highway: COLORS.ring, street: COLORS.street, dirt: COLORS.dirt }[road.kind];
     ctx.stroke();
@@ -489,6 +635,18 @@ export function* drawCityBase(footprints: Rect[], lawns: Rect[], houses: readonl
     ctx.fill();
     if (i % 128 === 127) yield;
   }
+  // City street grid (with softer ring styling so it integrates into outer arterials).
+  for (const [i, e] of EDGES.entries()) {
+    if (i % 128 === 127) yield;
+    const half = e.width / 2;
+    const pad = 2.2;
+    rect(
+      e.axis === "x"
+        ? { x0: e.a.x - half - pad, x1: e.b.x + half + pad, z0: e.a.z - half - pad, z1: e.a.z + half + pad }
+        : { x0: e.a.x - half - pad, x1: e.a.x + half + pad, z0: e.a.z - half - pad, z1: e.b.z + half + pad },
+      e.width > 20 ? COLORS.ringEdge : COLORS.streetEdge,
+    );
+  }
   for (const [i, e] of EDGES.entries()) {
     if (i % 128 === 127) yield;
     const half = e.width / 2;
@@ -498,6 +656,18 @@ export function* drawCityBase(footprints: Rect[], lawns: Rect[], houses: readonl
         : { x0: e.a.x - half, x1: e.a.x + half, z0: e.a.z - half, z1: e.b.z + half },
       e.width > 20 ? COLORS.ring : COLORS.street,
     );
+  }
+  // Diagonal in-city avenues drawn on top so they slice visibly across the grid!
+  for (const road of ROADS) {
+    if (!road.inCity) continue;
+    ctx.beginPath();
+    for (let i = 0; i < road.count; i++) ctx.lineTo(road.x[i], road.z[i]);
+    ctx.lineWidth = road.half * 2 + 3.5;
+    ctx.strokeStyle = COLORS.streetEdge;
+    ctx.stroke();
+    ctx.lineWidth = road.half * 2;
+    ctx.strokeStyle = "#62768c";
+    ctx.stroke();
   }
   ctx.strokeStyle = COLORS.dirt;
   ctx.lineWidth = 9;

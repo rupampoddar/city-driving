@@ -394,13 +394,13 @@ export class Police {
   }
 
   /** Interpolates cruiser meshes and flashes roof lightbars. */
-  render(alpha: number): void {
+  render(alpha: number, night = false): void {
     if (!this.active) return;
     const step = Math.floor(this.clock * 12) % 4;
     for (const c of this.cruisers) {
       _pos.lerpVectors(c.vehicle.prevPosition, c.vehicle.position, alpha);
       _quat.slerpQuaternions(c.vehicle.prevQuaternion, c.vehicle.quaternion, alpha);
-      c.mesh.update(_pos, _quat, c.vehicle.wheels, c.lastBraking);
+      c.mesh.update(_pos, _quat, c.vehicle.wheels, c.lastBraking, night);
       const phase = (step + c.index * 2) % 4;
       c.redLamp.color.setHex(phase === 0 || phase === 1 ? 0xff2b38 : 0x3b0b10);
       c.blueLamp.color.setHex(phase === 2 || phase === 3 ? 0x2e8eff : 0x0b1f3b);

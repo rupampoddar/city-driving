@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import type RAPIER from "@dimforge/rapier3d-compat";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
+import { NIGHT_UNIFORM, RAIN_UNIFORM } from "./geometry";
 
 /**
  * Everything you can knock over.
@@ -164,9 +165,30 @@ const _matrix = new THREE.Matrix4();
 const _position = new THREE.Vector3();
 const _quaternion = new THREE.Quaternion();
 const _one = new THREE.Vector3(1, 1, 1);
+const _lampScale = new THREE.Vector3(1, 1, 1);
 const Y_AXIS = new THREE.Vector3(0, 1, 0);
 const _frustum = new THREE.Frustum();
 const _viewProjection = new THREE.Matrix4();
+
+let lampPoolTexture: THREE.Texture | null = null;
+function getLampPoolTexture(): THREE.Texture {
+  if (lampPoolTexture) return lampPoolTexture;
+  const size = 128;
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = size;
+  const ctx = canvas.getContext("2d")!;
+  const half = size / 2;
+  const g = ctx.createRadialGradient(half, half, 2, half, half, half);
+  g.addColorStop(0, "rgba(255, 224, 152, 0.92)");
+  g.addColorStop(0.28, "rgba(255, 206, 126, 0.56)");
+  g.addColorStop(0.62, "rgba(255, 186, 98, 0.18)");
+  g.addColorStop(1, "rgba(255, 170, 80, 0)");
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, size, size);
+  lampPoolTexture = new THREE.CanvasTexture(canvas);
+  lampPoolTexture.colorSpace = THREE.SRGBColorSpace;
+  return lampPoolTexture;
+}
 
 export class Props {
   /** Pieces knocked from their place this session. */
@@ -179,10 +201,23 @@ export class Props {
   private readonly under = new Set<Prop>();
   /** Bodies restored one step ago so Rapier updates their broadphase AABB before sleeping. */
   private readonly toSleep = new Set<Prop>();
+  /** Nighttime street-lamp emissive bulbs and warm road light pools (0 draw calls by day). */
+  private lampBulbs: THREE.InstancedMesh | null = null;
+  private lampPools: THREE.InstancedMesh | null = null;
+  private lampBulbMat: THREE.MeshBasicMaterial | null = null;
+  private lampPoolMat: THREE.MeshBasicMaterial | null = null;
+  private lampBulbMatrices: Float32Array | null = null;
+  private lampPoolMatrices: Float32Array | null = null;
+  private lampProps: Prop[] = [];
 
   constructor(private readonly world: RAPIER.World) {}
 
-  *build(scene: THREE.Scene, rapier: typeof RAPIER, spawns: PropSpawn[]): Generator<void> {
+  *build(
+    scene: THREE.Scene,
+    rapier: typeof RAPIER,
+    spawns: PropSpawn[],
+    groundAt?: (x: number, z: number) => number,
+  ): Generator<void> {
     const { world } = this;
     const material = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
     for (const kind of Object.keys(KINDS) as PropKind[]) {
@@ -201,6 +236,41 @@ export class Props {
         halfHeight: spec.half[1],
       };
       this.pools.set(kind, pool);
+
+      if (kind === "lamp") {
+        this.lampBulbMat = new THREE.MeshBasicMaterial({
+          color: 0xffe4a8,
+          transparent: true,
+          opacity: 0,
+        });
+        const bulbGeo = new THREE.BoxGeometry(0.36, 0.16, 0.78);
+        this.lampBulbs = new THREE.InstancedMesh(bulbGeo, this.lampBulbMat, mine.length);
+        this.lampBulbs.frustumCulled = false;
+        this.lampBulbs.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+        this.lampBulbs.visible = false;
+        scene.add(this.lampBulbs);
+
+        this.lampPoolMat = new THREE.MeshBasicMaterial({
+          map: getLampPoolTexture(),
+          transparent: true,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+          opacity: 0,
+          polygonOffset: true,
+          polygonOffsetFactor: -3,
+        });
+        const poolGeo = new THREE.PlaneGeometry(23, 23).rotateX(-Math.PI / 2);
+        this.lampPools = new THREE.InstancedMesh(poolGeo, this.lampPoolMat, mine.length);
+        this.lampPools.frustumCulled = false;
+        this.lampPools.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+        this.lampPools.renderOrder = 1;
+        this.lampPools.visible = false;
+        scene.add(this.lampPools);
+
+        this.lampBulbMatrices = new Float32Array(mine.length * 16);
+        this.lampPoolMatrices = new Float32Array(mine.length * 16);
+        this.lampProps = new Array(mine.length);
+      }
 
       for (const [index, spawn] of mine.entries()) {
         if (index % 32 === 0) yield;
@@ -221,6 +291,23 @@ export class Props {
         const prop: Prop = { kind, index, body, home, yaw: spawn.yaw, moved: false };
         this.byHandle.set(body.handle, prop);
         _matrix.compose(home, _quaternion, _one).toArray(pool.matrices, index * 16);
+
+        if (kind === "lamp" && this.lampBulbMatrices && this.lampPoolMatrices) {
+          this.lampProps[index] = prop;
+          // Arm overhangs local -Z by 1.5 m; bulb sits under arm, pool projects onto road ~2.3 m out.
+          const sinY = Math.sin(spawn.yaw);
+          const cosY = Math.cos(spawn.yaw);
+          const bx = spawn.x - sinY * 1.5;
+          const bz = spawn.z - cosY * 1.5;
+          _position.set(bx, home.y + 2.84, bz);
+          _matrix.compose(_position, _quaternion, _one).toArray(this.lampBulbMatrices, index * 16);
+
+          const px = spawn.x - sinY * 3.8;
+          const pz = spawn.z - cosY * 3.8;
+          const py = (groundAt ? groundAt(px, pz) : spawn.y) + 0.07;
+          _position.set(px, py, pz);
+          _matrix.compose(_position, _quaternion, _lampScale).toArray(this.lampPoolMatrices, index * 16);
+        }
       }
     }
   }
@@ -322,6 +409,65 @@ export class Props {
       mesh.instanceMatrix.clearUpdateRanges();
       mesh.instanceMatrix.addUpdateRange(0, shown * 16);
       if (shown > 0) mesh.instanceMatrix.needsUpdate = true;
+    }
+
+    // --- Street lamp glow & warm road light pools (only at dusk/night) -----
+    if (this.lampBulbs && this.lampPools && this.lampBulbMat && this.lampPoolMat && this.lampBulbMatrices && this.lampPoolMatrices) {
+      const nightAmt = NIGHT_UNIFORM.value;
+      if (nightAmt < 0.08) {
+        this.lampBulbs.visible = false;
+        this.lampPools.visible = false;
+        this.lampBulbs.count = 0;
+        this.lampPools.count = 0;
+        return;
+      }
+      const glow = THREE.MathUtils.smoothstep(nightAmt, 0.08, 0.72);
+      this.lampBulbMat.opacity = glow;
+      this.lampPoolMat.opacity = glow * (RAIN_UNIFORM.value > 0.5 ? 0.68 : 0.60);
+
+      const lampPool = this.pools.get("lamp")!;
+      const limit = LAMP_DRAW_DISTANCE * LAMP_DRAW_DISTANCE;
+      const poolLimit = 220 * 220;
+      const bulbOut = this.lampBulbs.instanceMatrix.array as Float32Array;
+      const poolOut = this.lampPools.instanceMatrix.array as Float32Array;
+      let bulbsShown = 0;
+      let poolsShown = 0;
+
+      for (let i = 0; i < lampPool.count; i++) {
+        if (this.lampProps[i]?.moved) continue;
+        const o = i * 16;
+        const x = this.lampBulbMatrices[o + 12];
+        const y = this.lampBulbMatrices[o + 13];
+        const z = this.lampBulbMatrices[o + 14];
+        const d2 = (x - cx) ** 2 + (y - cy) ** 2 + (z - cz) ** 2;
+        if (d2 > limit) continue;
+        let inside = true;
+        for (let k = 0; k < 4 && inside; k++) {
+          const { normal, constant } = planes[k];
+          inside = normal.x * x + normal.y * y + normal.z * z + constant > -9.5;
+        }
+        if (!inside) continue;
+
+        const bTo = bulbsShown++ * 16;
+        for (let k = 0; k < 16; k++) bulbOut[bTo + k] = this.lampBulbMatrices[o + k];
+
+        if (d2 < poolLimit) {
+          const pTo = poolsShown++ * 16;
+          for (let k = 0; k < 16; k++) poolOut[pTo + k] = this.lampPoolMatrices[o + k];
+        }
+      }
+
+      this.lampBulbs.count = bulbsShown;
+      this.lampBulbs.visible = bulbsShown > 0;
+      this.lampBulbs.instanceMatrix.clearUpdateRanges();
+      this.lampBulbs.instanceMatrix.addUpdateRange(0, bulbsShown * 16);
+      if (bulbsShown > 0) this.lampBulbs.instanceMatrix.needsUpdate = true;
+
+      this.lampPools.count = poolsShown;
+      this.lampPools.visible = poolsShown > 0;
+      this.lampPools.instanceMatrix.clearUpdateRanges();
+      this.lampPools.instanceMatrix.addUpdateRange(0, poolsShown * 16);
+      if (poolsShown > 0) this.lampPools.instanceMatrix.needsUpdate = true;
     }
   }
 

@@ -24,6 +24,7 @@ import { DamageTracker, HoodSmoke } from "./damage";
 import { Fines } from "./fines";
 import { Wallet } from "./wallet";
 import { Weather } from "./weather";
+import { TrafficRuleTracker, loadGameMode, persistGameMode, type GameMode } from "./rules";
 import { RACES, type RaceDef } from "./races";
 import type { EventKind } from "./events";
 import { HAZE_FAR, HAZE_NEAR, SUN_DIRECTION } from "./city/geometry";
@@ -195,6 +196,8 @@ async function boot(): Promise<void> {
   const fines = new Fines();
   const wallet = new Wallet();
   const weather = new Weather();
+  let gameMode: GameMode = loadGameMode();
+  const rules = new TrafficRuleTracker();
   player.add(weather.rainMesh, weather.headlightMesh);
   weather.applyScene(scene, place.kind);
   weather.applyScene(tunnelScene, "tunnel");
@@ -205,15 +208,20 @@ async function boot(): Promise<void> {
   const input = new Input();
   const audio = new CarAudio();
   const ui = new GameUi();
+  const refreshStatus = () => ui.status(gameMode === "chill" ? 100 : damage.conditionOf(vehicle.spec.id), wallet.balance, gameMode);
   wallet.onChange = (event) => {
     ui.money(event);
-    ui.status(damage.conditionOf(vehicle.spec.id), wallet.balance);
+    refreshStatus();
     if (event.kind === "earn") audio.earn();
   };
   fines.onFine = (event) => {
     audio.fine();
     wallet.breakCleanStreak();
+    rules.onInfraction();
     wallet.spend(event.amount, event.label, "fine");
+  };
+  rules.onReward = (reward) => {
+    wallet.earn(reward.amount, reward.label);
   };
   function* makeMap(p: ActivePlace): Generator<void, CityMap> {
     return p.kind === "city" ? yield* p.makeMap(ui.mini, ui.full) : new CityMap(ui.mini, ui.full, p.kind);
@@ -256,6 +264,7 @@ async function boot(): Promise<void> {
     skidMarks.lift();
     hoodSmoke.clear();
     fines.resetTransient();
+    rules.reset();
     cityPlace?.traffic.clear(vehicle.position, 7 + vehicle.spec.shape.reach[1]);
     chase.snap();
     airborne = null;
@@ -263,14 +272,21 @@ async function boot(): Promise<void> {
     cityPlace?.surprises.resetTransient();
   }
 
+  function mountTaxiSign(spec: CarSpec): void {
+    if (!cityPlace) return;
+    cityPlace.taxi.mountOnCar(spec.id);
+    carMesh.attachRoof(cityPlace.taxi.roofSign);
+  }
+
   /** Points everything that cares about the car at the one you are in now. */
   function settleInto(spec: CarSpec): void {
     carMesh.root.visible = false;
     carMesh = meshFor(spec);
     carMesh.root.visible = true;
-    carMesh.setDamage(damage.damageOf(spec.id) / 100);
+    mountTaxiSign(spec);
+    carMesh.setDamage(gameMode === "chill" ? 0 : damage.damageOf(spec.id) / 100);
     // Pose it now: while paused, no frame comes along to do it.
-    carMesh.update(vehicle.position, vehicle.quaternion, vehicle.wheels, vehicle.telemetry.brake > 0.05);
+    carMesh.update(vehicle.position, vehicle.quaternion, vehicle.wheels, vehicle.telemetry.brake > 0.05, weather.night);
     skidMarks.lift();
     hoodSmoke.clear();
     chase.rig = spec.camera;
@@ -285,7 +301,7 @@ async function boot(): Promise<void> {
     });
     ui.garage(garage.owned, spec, cityPlace?.hiddenCars.hints());
     if (cityPlace) ui.discoveries(cityPlace.surprises.summary());
-    ui.status(damage.conditionOf(spec.id), wallet.balance);
+    refreshStatus();
     cityPlace?.surprises.resetTransient();
   }
 
@@ -489,10 +505,47 @@ async function boot(): Promise<void> {
     pauseOverlay.classList.toggle("hidden", !stopped || ui.mapOpen);
     wake();
   });
+  function bindCityTaxi(): void {
+    if (!cityPlace) return;
+    cityPlace.taxi.onEvent = (ev) => {
+      if (ev.kind === "pickup") {
+        audio.chime([523, 659, 784], 0.06, 0.14);
+        ui.toast(ev.title, ev.detail);
+      } else if (ev.kind === "dropoff") {
+        audio.chime([587, 784, 1046], 0.06, 0.16);
+        if (ev.payout) wallet.earn(ev.payout, "Taxi fare");
+        ui.toast(ev.title, ev.detail);
+      } else if (ev.kind === "bump") {
+        ui.toast(ev.title, ev.detail);
+      }
+    };
+    mountTaxiSign(vehicle.spec);
+  }
+  bindCityTaxi();
+
+  function toggleTaxi(): void {
+    if (!cityPlace) {
+      ui.toast("Taxi service", "Taxi jobs are available inside the city.");
+      return;
+    }
+    if (cityPlace.races.phase !== "roam") {
+      ui.toast("Finish race first", "Exit the race to start taxi duty.");
+      return;
+    }
+    const on = cityPlace.taxi.toggle(vehicle.position);
+    mountTaxiSign(vehicle.spec);
+    if (!on) ui.taxi(null);
+    if (ui.mapOpen) drawFullMap(vehicle.position.x, vehicle.position.z, headingYaw());
+    ui.toast(on ? "Taxi duty on" : "Taxi duty off", on ? "Head to the yellow pickup ring on your GPS." : "Magnetic TAXI sign stowed.");
+  }
+  ui.onToggleTaxi = toggleTaxi;
+  input.onPress("KeyJ", toggleTaxi);
+
   function soundHorn(): void {
     audio.horn(0.18, vehicle.spec.voice.horn);
     hornUntil = simSeconds + 1;
     if (cityPlace?.races.phase === "roam") {
+      cityPlace.taxi.onHonk(vehicle.position);
       if (!cityPlace.events.acceptDash(probe)) {
         cityPlace.surprises.onHorn(vehicle.position, vehicle.telemetry.speed, true);
       }
@@ -500,8 +553,40 @@ async function boot(): Promise<void> {
   }
   input.onPress("KeyH", soundHorn);
   input.onPress("KeyV", switchCar);
+  function setGameMode(next: GameMode): void {
+    gameMode = next;
+    persistGameMode(next);
+    if (next === "chill") {
+      fines.heat = 0;
+      fines.resetTransient();
+      cityPlace?.police.clear();
+      carMesh.setDamage(0);
+      hoodSmoke.clear();
+      if (cityPlace) ui.police(cityPlace.police.status);
+    } else {
+      carMesh.setDamage(damage.damageOf(vehicle.spec.id) / 100);
+    }
+    refreshStatus();
+    if (ui.mapOpen) drawFullMap(vehicle.position.x, vehicle.position.z, headingYaw());
+  }
+  function toggleMode(): void {
+    const next: GameMode = gameMode === "chill" ? "rules" : "chill";
+    setGameMode(next);
+    ui.toast(
+      next === "chill" ? "Chill mode" : "City Rules mode",
+      next === "chill"
+        ? "No fines, no police, no damage — taxi & traffic bonuses active."
+        : "Fines, police chases and car damage active.",
+    );
+  }
+  ui.onToggleMode = toggleMode;
+  input.onPress("KeyK", toggleMode);
   function togglePolice(): void {
     if (!cityPlace) return;
+    if (gameMode === "chill") {
+      ui.toast("Chill mode active", "Switch to City Rules (K) to enable police chases.");
+      return;
+    }
     const on = cityPlace.police.toggle();
     if (!on) {
       fines.heat = 0;
@@ -513,20 +598,28 @@ async function boot(): Promise<void> {
   ui.onTogglePolice = togglePolice;
   input.onPress("KeyL", togglePolice);
   function toggleNight(): void {
-    const night = weather.toggleNight();
+    const { label, time } = weather.cycleTimeOfDay();
     weather.applyScene(scene, place.kind);
     weather.applyScene(tunnelScene, "tunnel");
+    cityPlace?.traffic.render();
     if (ui.mapOpen) drawFullMap(vehicle.position.x, vehicle.position.z, headingYaw());
-    ui.toast(night ? "Night" : "Day", night ? "Headlights and city lights on." : "Daylight restored.");
+    ui.toast(`${label} · ${time}`, weather.night ? "Street lamps and headlights on." : "Sky updated.");
+  }
+  function toggleCycle(): void {
+    const running = weather.toggleCycle();
+    if (ui.mapOpen) drawFullMap(vehicle.position.x, vehicle.position.z, headingYaw());
+    ui.toast(running ? "Day-night cycle on" : "Time paused", running ? `${weather.phaseName} · ${weather.formattedTime}` : `Held at ${weather.formattedTime}`);
   }
   function toggleRain(): void {
     const rain = weather.toggleRain();
     weather.applyScene(scene, place.kind);
     weather.applyScene(tunnelScene, "tunnel");
+    cityPlace?.traffic.render();
     if (ui.mapOpen) drawFullMap(vehicle.position.x, vehicle.position.z, headingYaw());
     ui.toast(rain ? "Rain" : "Clear weather", rain ? "Wet roads — slightly looser grip." : "Dry tarmac.");
   }
   ui.onToggleNight = toggleNight;
+  ui.onToggleCycle = toggleCycle;
   ui.onToggleRain = toggleRain;
   input.onPress("KeyT", toggleNight);
   input.onPress("KeyU", toggleRain);
@@ -649,7 +742,8 @@ async function boot(): Promise<void> {
     cityPlace?.city.step(FIXED_DT);
     const salty = place.kind === "desert" && onSalt(vehicle.position.x, vehicle.position.z);
     const grip = (salty ? 0.78 : 1) * (weather.rain ? 0.88 : 1);
-    vehicle.update(held ? HOLD : state, FIXED_DT, grip, damage.engineScale(vehicle.spec.id));
+    const engineScale = gameMode === "chill" ? 1 : damage.engineScale(vehicle.spec.id);
+    vehicle.update(held ? HOLD : state, FIXED_DT, grip, engineScale);
     probe.heading.set(0, 0, -1).applyQuaternion(vehicle.quaternion).setY(0).normalize();
     let carHits = 0;
     const inTunnelPre = cityPlace?.city.hiddenTunnels.inside(vehicle.position.x, vehicle.position.y, vehicle.position.z) !== null;
@@ -658,7 +752,11 @@ async function boot(): Promise<void> {
       if (races.phase !== "roam") {
         rivals.preStep(FIXED_DT, races.phase, vehicle.position, races.collected.filter(Boolean).length, traffic, city.drawbridge);
       }
-      police.preStep(FIXED_DT, roaming, fines.heat, vehicle.position, velocity, inTunnelPre, traffic, city.drawbridge);
+      if (gameMode === "rules") {
+        police.preStep(FIXED_DT, roaming, fines.heat, vehicle.position, velocity, inTunnelPre, traffic, city.drawbridge);
+      } else if (police.active) {
+        police.clear();
+      }
       events.step(FIXED_DT, roaming, probe, traffic, city.drawbridge);
       const otherCars = police.active ? [...rivals.probes(), ...police.probes()] : rivals.probes();
       carHits = traffic.step(FIXED_DT, probe, events.hazard(), otherCars);
@@ -669,7 +767,7 @@ async function boot(): Promise<void> {
     vehicle.syncTransform();
     if (cityPlace) {
       if (cityPlace.races.phase !== "roam") cityPlace.rivals.postStep(FIXED_DT, cityPlace.races.phase);
-      cityPlace.police.postStep(FIXED_DT, vehicle.position, cityPlace.traffic);
+      if (gameMode === "rules") cityPlace.police.postStep(FIXED_DT, vehicle.position, cityPlace.traffic);
     }
     const after = vehicle.body.linvel();
     velocity.set(after.x, after.y, after.z);
@@ -680,13 +778,19 @@ async function boot(): Promise<void> {
     if (jolt > 1.1) {
       audio.crash(jolt / 9);
       chase.jolt(Math.min(1, jolt / 10));
-      const impact = damage.onImpact(vehicle.spec.id, jolt, simSeconds);
-      if (impact.added > 0) {
+      if (jolt > 2.2) {
         wallet.breakCleanStreak();
-        carMesh.setDamage(impact.damage / 100);
-        ui.status(damage.conditionOf(vehicle.spec.id), wallet.balance);
-        if (impact.warnedLow && roaming) {
-          ui.toast("Car battered", "Roll through any green Repair bay on your map.");
+        rules.onInfraction();
+        cityPlace?.taxi.onImpact(jolt, simSeconds);
+      }
+      if (gameMode === "rules") {
+        const impact = damage.onImpact(vehicle.spec.id, jolt, simSeconds);
+        if (impact.added > 0) {
+          carMesh.setDamage(impact.damage / 100);
+          refreshStatus();
+          if (impact.warnedLow && roaming) {
+            ui.toast("Car battered", "Roll through any green Repair bay on your map.");
+          }
         }
       }
     }
@@ -705,6 +809,7 @@ async function boot(): Promise<void> {
         events.slipOutFromUnder(vehicle.body.collider(0));
       }
       races.step(FIXED_DT, vehicle.position, vehicle.quaternion);
+      cityPlace.taxi.step(FIXED_DT, roaming, vehicle.position, vehicle.telemetry.speed);
       hiddenCars.step(vehicle.position, vehicle.spec.shape.reach[1]);
       surprises.step(
         FIXED_DT,
@@ -725,7 +830,7 @@ async function boot(): Promise<void> {
         if (fixed >= 1) {
           const cost = Math.max(15, Math.round(fixed * 0.8));
           const { paid, full } = wallet.spend(cost, "Repair", "repair");
-          ui.status(100, wallet.balance);
+          refreshStatus();
           audio.repair();
           ui.toast(
             "Repaired",
@@ -734,7 +839,7 @@ async function boot(): Promise<void> {
               : `${bay.shop.name} — on the house · back to 100%.`,
           );
         } else {
-          ui.status(100, wallet.balance);
+          refreshStatus();
           audio.shopBell();
           ui.toast(bay.shop.name, "Already spotless.");
         }
@@ -742,18 +847,38 @@ async function boot(): Promise<void> {
     }
 
     const inHiddenTunnel = cityPlace?.city.hiddenTunnels.step(vehicle.position) ?? null;
-    fines.step(
+    if (carHits > 0 || propHits > 0 || pedDodges > 0) {
+      rules.onInfraction();
+      wallet.breakCleanStreak();
+    }
+    if (gameMode === "rules") {
+      fines.step(
+        FIXED_DT,
+        simSeconds,
+        roaming,
+        vehicle.position,
+        velocity,
+        vehicle.telemetry.wheelsOnGround,
+        inHiddenTunnel !== null,
+        cityPlace?.traffic,
+        carHits,
+        propHits,
+        pedDodges,
+      );
+    }
+    const roadForRules = roadNear(vehicle.position.x, vehicle.position.z);
+    rules.step(
       FIXED_DT,
       simSeconds,
       roaming,
       vehicle.position,
       velocity,
+      probe.heading,
       vehicle.telemetry.wheelsOnGround,
+      roadForRules.distance,
+      roadForRules.half,
       inHiddenTunnel !== null,
       cityPlace?.traffic,
-      carHits,
-      propHits,
-      pedDodges,
     );
     wallet.stepCleanDrive(FIXED_DT, roaming, vehicle.telemetry.speed, vehicle.telemetry.wheelsOnGround);
 
@@ -879,16 +1004,43 @@ async function boot(): Promise<void> {
       get races() { return cityPlace!.races; },
       get rivals() { return cityPlace?.rivals; },
       get police() { return cityPlace?.police; },
+      get taxi() { return cityPlace?.taxi; },
+      toggleTaxi,
+      mode: {
+        get current() { return gameMode; },
+        set: setGameMode,
+        toggle: toggleMode,
+      },
+      rules: {
+        get redLightStops() { return rules.redLightStops; },
+        get safeCruises() { return rules.safeCruises; },
+        get laneBonuses() { return rules.laneBonuses; },
+      },
       togglePolice,
       weather: {
         get night() { return weather.night; },
+        get nightLevel() { return weather.nightLevel; },
         get rain() { return weather.rain; },
+        get timeHours() { return weather.timeHours; },
+        get dayNumber() { return weather.dayNumber; },
+        get phaseName() { return weather.phaseName; },
+        get formattedTime() { return weather.formattedTime; },
+        get formattedDate() { return weather.formattedDate; },
+        get cyclePaused() { return weather.cyclePaused; },
         set: (night: boolean, rain: boolean) => {
           weather.set(night, rain);
           weather.applyScene(scene, place.kind);
           weather.applyScene(tunnelScene, "tunnel");
+          cityPlace?.traffic.render();
+        },
+        setTime: (hours: number, day?: number) => {
+          weather.setTime(hours, day);
+          weather.applyScene(scene, place.kind);
+          weather.applyScene(tunnelScene, "tunnel");
+          cityPlace?.traffic.render();
         },
         toggleNight,
+        toggleCycle,
         toggleRain,
       },
       get hiddenCars() { return cityPlace!.hiddenCars; },
@@ -904,20 +1056,20 @@ async function boot(): Promise<void> {
         get smokeCount() { return hoodSmoke.mesh.count; },
         set: (n: number) => {
           damage.set(vehicle.spec.id, n);
-          carMesh.setDamage(damage.damageOf(vehicle.spec.id) / 100);
-          ui.status(damage.conditionOf(vehicle.spec.id), wallet.balance);
+          carMesh.setDamage(gameMode === "chill" ? 0 : damage.damageOf(vehicle.spec.id) / 100);
+          refreshStatus();
         },
         repair: () => {
           const prev = damage.repair(vehicle.spec.id);
           carMesh.setDamage(0);
-          ui.status(100, wallet.balance);
+          refreshStatus();
           return prev;
         },
         reset: () => {
           damage.resetAll();
           carMesh.setDamage(0);
           hoodSmoke.clear();
-          ui.status(100, wallet.balance);
+          refreshStatus();
         },
       },
       fines: {
@@ -929,7 +1081,7 @@ async function boot(): Promise<void> {
         reset: () => {
           fines.resetSession();
           ui.clearFeed();
-          ui.status(damage.conditionOf(vehicle.spec.id), wallet.balance);
+          refreshStatus();
         },
       },
       wallet: {
@@ -940,12 +1092,12 @@ async function boot(): Promise<void> {
         earn: (amount: number, label = "Bonus") => wallet.earn(amount, label),
         set: (amount: number) => {
           wallet.set(amount);
-          ui.status(damage.conditionOf(vehicle.spec.id), wallet.balance);
+          refreshStatus();
         },
         reset: (amount = 500) => {
           wallet.resetSession(amount);
           ui.clearFeed();
-          ui.status(damage.conditionOf(vehicle.spec.id), wallet.balance);
+          refreshStatus();
         },
       },
       backOnTheRoad,
@@ -1038,6 +1190,7 @@ async function boot(): Promise<void> {
   let last = performance.now();
   let lastRender = 0;
   let lastMiniDraw = 0;
+  let lastSkyApply = 0;
   let slowFrames = 0;
   let fastFrames = 0;
   let drawTick = 0;
@@ -1062,21 +1215,28 @@ async function boot(): Promise<void> {
     const seconds = simSeconds + alpha * FIXED_DT;
 
     carMesh.update(position, quaternion, vehicle.wheels, vehicle.telemetry.brake > 0.05, weather.night);
-    hoodSmoke.update(dt, position, quaternion, velocity, vehicle.spec, damage.damageOf(vehicle.spec.id));
+    hoodSmoke.update(dt, position, quaternion, velocity, vehicle.spec, gameMode === "chill" ? 0 : damage.damageOf(vehicle.spec.id));
     chase.update(position, quaternion, velocity, vehicle.telemetry, dt);
     const view = renderScene();
     const underRoof = view === tunnelScene || Boolean(cityPlace?.city.hiddenTunnels.inside(position.x, position.y, position.z));
+    weather.stepTime(dt);
+    const nowSky = performance.now();
+    if (!weather.cyclePaused && nowSky - lastSkyApply >= 160) {
+      lastSkyApply = nowSky;
+      weather.applyScene(scene, place.kind);
+    }
     weather.update(dt, chase.camera.position, position, quaternion, vehicle.wheels, vehicle.spec.shape.wheelRadius, underRoof);
     if (cityPlace && view === scene) {
       const { props, traffic, events, surprises, city, races, rivals, police, hiddenCars, repairShops } = cityPlace;
       props.render(chase.camera);
       if (stepped) traffic.render();
-      rivals.render(alpha);
-      police.render(alpha);
+      rivals.render(alpha, weather.night);
+      police.render(alpha, weather.night);
       events.render(seconds);
       surprises.render(chase.camera.position, seconds);
       city.render(chase.camera.position, seconds);
       repairShops.render(dt);
+      cityPlace.taxi.render(dt);
       races.render(seconds, chase.camera.position);
       hiddenCars.render(seconds, chase.camera.position);
       ghost.update(races.seconds);
@@ -1097,7 +1257,9 @@ async function boot(): Promise<void> {
     }
 
     const yaw = headingYaw();
-    ui.drive(vehicle.telemetry.speed, vehicle.telemetry.gear);
+    ui.drive(vehicle.telemetry.speed, vehicle.telemetry.gear, vehicle.telemetry.rpm);
+    ui.heading(yaw);
+    ui.clock(weather.formattedTime, weather.phaseName, weather.formattedDate, weather.rain);
     // Redraw the minimap at ~20 Hz (smooth to the eye, low CPU).
     const nowMs = performance.now();
     drawTick++;
@@ -1107,8 +1269,9 @@ async function boot(): Promise<void> {
         position.x, position.z, yaw, vehicle.telemetry.speed,
         cityPlace?.races, cityPlace?.events.dashTarget,
         cityPlace?.city.hiddenTunnels.foundTunnels(), cityPlace?.rivals.mapMarkers(),
-        cityPlace?.repairShops.markers, damage.damageOf(vehicle.spec.id) >= 40,
+        cityPlace?.repairShops.markers, gameMode === "rules" && damage.damageOf(vehicle.spec.id) >= 40,
         cityPlace?.police.mapMarkers(),
+        cityPlace?.taxi.mapMarkers() ?? [],
       );
     }
     if (ui.mapOpen && mapDirty) drawFullMap(position.x, position.z, yaw);
@@ -1153,8 +1316,12 @@ async function boot(): Promise<void> {
         : cityPlace.rivals.standings(vehicle.position, cityPlace.races.collected, cityPlace.races.result?.seconds ?? null);
       ui.race(cityPlace.races, aim, cityPlace.hiddenCars, cityPlace.events.dashOffer, standings);
       ui.police(cityPlace.police.status);
+      const showTaxi = cityPlace.races.phase === "roam" && cityPlace.police.status.phase === "idle";
+      chase.camera.getWorldDirection(forward);
+      ui.taxi(showTaxi ? cityPlace.taxi.status(position, forward) : null);
     } else {
       ui.police({ enabled: false, phase: "idle", escapeProgress: 0, bustProgress: 0, spotted: false, nearestDistance: null });
+      ui.taxi(null);
     }
     if (!introGone && simSeconds > 14) {
       introGone = true;
@@ -1167,14 +1334,19 @@ async function boot(): Promise<void> {
     ui.record(
       damage.conditionOf(vehicle.spec.id), wallet.balance, wallet.sessionEarned,
       fines.sessionTotal, fines.lifetimeTotal, damage.repairs,
+      gameMode,
       cityPlace?.police.enabled ?? true,
-      weather.night,
+      `${weather.phaseName} ${weather.formattedTime}`,
+      !weather.cyclePaused,
       weather.rain,
+      cityPlace?.taxi.onDuty ?? false,
+      cityPlace?.taxi.completedRides ?? 0,
     );
     map.drawFull(x, z, yaw, cityPlace?.races, cityPlace?.surprises.foundTraps(vehicle.spec.id),
       cityPlace?.surprises.foundJumps(vehicle.spec.id), cityPlace?.events.dashTarget,
       cityPlace?.city.hiddenTunnels.foundTunnels(), cityPlace?.rivals.mapMarkers(),
-      cityPlace?.repairShops.markers, cityPlace?.police.mapMarkers());
+      cityPlace?.repairShops.markers, cityPlace?.police.mapMarkers(),
+      cityPlace?.taxi.mapMarkers() ?? []);
   }
 
   function cancelBuild(): void {
@@ -1257,14 +1429,19 @@ async function boot(): Promise<void> {
     if (player.parent !== tunnelScene) mountShared(scene, place.kind);
     if (cityPlace) {
       bindCity(cityPlace);
+      bindCityTaxi();
       cityPlace.races.car = vehicle.spec;
       cityPlace.pedestrians.reach = vehicle.spec.shape.reach;
+    } else {
+      if (old.kind === "city") old.taxi.stopDuty();
+      ui.taxi(null);
     }
     const lo = Math.min(corridor.startCoord, corridor.endCoord);
     const hi = Math.max(corridor.startCoord, corridor.endCoord);
     skidMarks.keepTunnel(corridor.axis, lo, hi);
     hoodSmoke.clear();
     fines.resetTransient();
+    rules.reset();
     streetName = corridor.roadName;
     airborne = null;
     saltRun = drift = trapSide = 0;
