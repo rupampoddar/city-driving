@@ -23,8 +23,22 @@ export class GameUi {
 
   private readonly speed = $("speed-value");
   private readonly gear = $("gear");
+  private readonly speedArc = document.getElementById("speed-arc") as unknown as SVGPathElement;
+  private readonly rpmArc = document.getElementById("rpm-arc") as unknown as SVGPathElement;
+  private readonly speedNeedle = document.getElementById("speed-needle") as unknown as SVGGElement;
   private readonly street = $("street");
   private readonly district = $("district");
+  private readonly headingBadge = $("heading-badge");
+  private readonly clockDot = $("clock-dot");
+  private readonly clockTime = $("clock-time");
+  private readonly clockPhase = $("clock-phase");
+  private readonly clockDate = $("clock-date");
+  private readonly speedArcLen: number;
+  private readonly rpmArcLen: number;
+  private lastKmh = -1;
+  private lastRpmBucket = -1;
+  private lastHeading = "";
+  private lastClockKey = "";
   private readonly prompt = $("prompt");
   private readonly raceBar = $("race-bar");
   private readonly raceTime = $("race-time");
@@ -55,6 +69,11 @@ export class GameUi {
   private toastTimer = 0;
   private countTimer = 0;
 
+  constructor() {
+    this.speedArcLen = initSpeedometerDial();
+    this.rpmArcLen = initRpmDial();
+  }
+
   get mapOpen(): boolean {
     return !this.mapPanel.hidden;
   }
@@ -67,9 +86,57 @@ export class GameUi {
     this.intro.classList.add("gone");
   }
 
-  drive(speed: number, gear: number): void {
-    text(this.speed, String(Math.round(speed * 3.6)));
+  drive(speed: number, gear: number, rpm = 900): void {
+    const kmh = Math.max(0, speed * 3.6);
+    const rounded = Math.round(kmh);
+    text(this.speed, String(rounded));
     text(this.gear, gear === -1 ? "R" : String(gear));
+
+    const kmhQuant = Math.round(kmh * 2);
+    if (kmhQuant !== this.lastKmh) {
+      this.lastKmh = kmhQuant;
+      const frac = Math.min(1, kmh / 220);
+      this.speedArc.style.strokeDashoffset = String(this.speedArcLen * (1 - frac));
+      this.speedArc.style.stroke = kmh > 160 ? "#ff5c6c" : kmh > 105 ? "#ffb020" : "#2ee6d2";
+      const deg = -120 + frac * 240;
+      this.speedNeedle.setAttribute("transform", `rotate(${deg.toFixed(1)} 90 90)`);
+    }
+
+    const rpmBucket = Math.round(Math.min(1, Math.max(0, rpm / 8000)) * 60);
+    if (rpmBucket !== this.lastRpmBucket) {
+      this.lastRpmBucket = rpmBucket;
+      const frac = rpmBucket / 60;
+      this.rpmArc.style.strokeDashoffset = String(this.rpmArcLen * (1 - frac));
+      this.rpmArc.style.stroke = frac > 0.84 ? "#ff4f5a" : "#ffb020";
+    }
+  }
+
+  heading(yaw: number): void {
+    const deg = (((yaw * 180) / Math.PI) % 360 + 360) % 360;
+    const dirs = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"] as const;
+    const label = dirs[Math.round(deg / 45) % 8];
+    if (label !== this.lastHeading) {
+      this.lastHeading = label;
+      text(this.headingBadge, label);
+    }
+  }
+
+  clock(time: string, phase: string, date: string, rain: boolean): void {
+    const key = `${time}|${phase}|${date}|${rain ? 1 : 0}`;
+    if (key === this.lastClockKey) return;
+    this.lastClockKey = key;
+    text(this.clockTime, time);
+    text(this.clockPhase, rain ? `${phase} · Rain` : phase);
+    text(this.clockDate, date);
+    const dotColor = rain
+      ? "#6cb8ff"
+      : phase === "Night" || phase === "Dusk"
+        ? "#8ba8ff"
+        : phase === "Sunset" || phase === "Dawn"
+          ? "#ff965a"
+          : "#ffd166";
+    this.clockDot.style.background = dotColor;
+    this.clockDot.style.boxShadow = `0 0 10px ${dotColor}`;
   }
 
   place(street: string, district: string): void {
@@ -293,6 +360,9 @@ export class GameUi {
     rainBtn.textContent = rain ? "Rain (U)" : "Dry (U)";
     rainBtn.addEventListener("click", () => this.onToggleRain?.());
     const wrap = document.createElement("span");
+    wrap.className = "btn-row";
+    cycleBtn.style.marginLeft = "0";
+    rainBtn.style.marginLeft = "0";
     wrap.append(skyRow.lastElementChild!, cycleBtn, rainBtn);
     skyRow.append(wrap);
     $("record").replaceChildren(...items);
@@ -390,4 +460,73 @@ export class GameUi {
 
 function text(el: HTMLElement, value: string): void {
   if (el.textContent !== value) el.textContent = value;
+}
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+function describeArc(cx: number, cy: number, r: number, startDeg: number, endDeg: number): string {
+  const rad = (d: number) => ((d - 90) * Math.PI) / 180;
+  const x0 = cx + r * Math.cos(rad(startDeg));
+  const y0 = cy + r * Math.sin(rad(startDeg));
+  const x1 = cx + r * Math.cos(rad(endDeg));
+  const y1 = cy + r * Math.sin(rad(endDeg));
+  const large = endDeg - startDeg > 180 ? 1 : 0;
+  return `M ${x0.toFixed(2)} ${y0.toFixed(2)} A ${r} ${r} 0 ${large} 1 ${x1.toFixed(2)} ${y1.toFixed(2)}`;
+}
+
+function initSpeedometerDial(): number {
+  const d = describeArc(90, 90, 68, -120, 120);
+  const track = document.getElementById("speed-track") as unknown as SVGPathElement;
+  const arc = document.getElementById("speed-arc") as unknown as SVGPathElement;
+  track.setAttribute("d", d);
+  arc.setAttribute("d", d);
+  const len = (240 / 360) * 2 * Math.PI * 68;
+  arc.style.strokeDasharray = String(len);
+  arc.style.strokeDashoffset = String(len);
+
+  const ticks = document.getElementById("speedo-ticks")!;
+  const frag = document.createDocumentFragment();
+  for (let kmh = 0; kmh <= 220; kmh += 10) {
+    const major = kmh % 20 === 0;
+    const deg = -120 + (kmh / 220) * 240;
+    const rad = ((deg - 90) * Math.PI) / 180;
+    const rOuter = 61;
+    const rInner = major ? 53 : 56.5;
+    const line = document.createElementNS(SVG_NS, "line");
+    line.setAttribute("x1", (90 + rInner * Math.cos(rad)).toFixed(1));
+    line.setAttribute("y1", (90 + rInner * Math.sin(rad)).toFixed(1));
+    line.setAttribute("x2", (90 + rOuter * Math.cos(rad)).toFixed(1));
+    line.setAttribute("y2", (90 + rOuter * Math.sin(rad)).toFixed(1));
+    line.setAttribute("stroke", kmh >= 180 ? "rgba(255,92,108,0.85)" : major ? "rgba(235,243,250,0.72)" : "rgba(235,243,250,0.28)");
+    line.setAttribute("stroke-width", major ? "2" : "1.2");
+    line.setAttribute("stroke-linecap", "round");
+    frag.append(line);
+
+    if (kmh % 40 === 0) {
+      const rTxt = 43.5;
+      const lbl = document.createElementNS(SVG_NS, "text");
+      lbl.setAttribute("x", (90 + rTxt * Math.cos(rad)).toFixed(1));
+      lbl.setAttribute("y", (90 + rTxt * Math.sin(rad) + 3.2).toFixed(1));
+      lbl.setAttribute("text-anchor", "middle");
+      lbl.setAttribute("fill", kmh >= 160 ? "#ff8b94" : "#9db0bf");
+      lbl.setAttribute("font-size", "9.5");
+      lbl.setAttribute("font-weight", "700");
+      lbl.textContent = String(kmh);
+      frag.append(lbl);
+    }
+  }
+  ticks.replaceChildren(frag);
+  return len;
+}
+
+function initRpmDial(): number {
+  const d = describeArc(90, 90, 79, -120, 120);
+  const track = document.getElementById("rpm-track") as unknown as SVGPathElement;
+  const arc = document.getElementById("rpm-arc") as unknown as SVGPathElement;
+  track.setAttribute("d", d);
+  arc.setAttribute("d", d);
+  const len = (240 / 360) * 2 * Math.PI * 79;
+  arc.style.strokeDasharray = String(len);
+  arc.style.strokeDashoffset = String(len);
+  return len;
 }

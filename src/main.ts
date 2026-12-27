@@ -1127,7 +1127,9 @@ async function boot(): Promise<void> {
     }
 
     const yaw = headingYaw();
-    ui.drive(vehicle.telemetry.speed, vehicle.telemetry.gear);
+    ui.drive(vehicle.telemetry.speed, vehicle.telemetry.gear, vehicle.telemetry.rpm);
+    ui.heading(yaw);
+    ui.clock(weather.formattedTime, weather.phaseName, weather.formattedDate, weather.rain);
     // Redraw the minimap at ~20 Hz (smooth to the eye, low CPU).
     const nowMs = performance.now();
     drawTick++;
