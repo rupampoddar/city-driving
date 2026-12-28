@@ -304,6 +304,7 @@ export class CityMap {
   ): void {
     const ctx = this.full;
     const size = this.fullSize;
+    taken.length = 0;
     let bounds: { x: number; z: number; size: number };
     if (this.placeKind === "city") {
       const eastOut = x > FULL.x + FULL.size;
@@ -760,7 +761,22 @@ function arrow(ctx: CanvasRenderingContext2D, x: number, y: number, yaw: number,
   ctx.restore();
 }
 
+/** Where words already sit on the map being drawn. */
+const taken: { x0: number; y0: number; x1: number; y1: number }[] = [];
+
+/** Writes a name, moving it up or down a little if another is in the way. */
 function label(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, color: string): void {
+  const w = ctx.measureText(text).width;
+  const left = ctx.textAlign === "right" ? x - w : ctx.textAlign === "left" ? x : x - w / 2;
+  const top = ctx.textBaseline === "middle" ? y - 7 : y - 11;
+  const at = (dy: number) => ({ x0: left - 3, y0: top + dy, x1: left + w + 3, y1: top + dy + 14 });
+  const free = (dy: number) => {
+    const b = at(dy);
+    return taken.every((t) => b.x1 < t.x0 || b.x0 > t.x1 || b.y1 < t.y0 || b.y0 > t.y1);
+  };
+  const shift = [0, -9, 9, -16, 16, -26, 26, -34, 34, -44, 44].find(free) ?? 0;
+  taken.push(at(shift));
+  y += shift;
   ctx.lineWidth = 4;
   ctx.lineJoin = "round";
   ctx.strokeStyle = "rgba(20, 25, 29, 0.85)";

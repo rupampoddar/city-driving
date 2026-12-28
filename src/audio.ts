@@ -7,7 +7,7 @@ import type { VehicleTelemetry } from "./vehicle";
  * Everything you hear, made in code: no sound files at all.
  *
  * The engine and the tyres run in an audio worklet (`car-worklet.ts`). Road and
- * wind are hiss put through filters, kept faint so it never sounds like static. One-off
+ * wind are a deep roar with no hiss in it: anything brighter sounds like static. One-off
  * sounds (crashes, horns, chimes) are built when they happen.
  */
 
@@ -29,8 +29,9 @@ export class CarAudio {
   private tyres: AudioWorkletNode | null = null;
   private master!: GainNode;
   private noise!: AudioBuffer;
+  /** Noise with the top taken off, for the road and the wind. */
+  private roar!: AudioBuffer;
   private rumble!: NoiseLayer;
-  private hiss!: NoiseLayer;
   private wind!: NoiseLayer;
   private rainLayer!: NoiseLayer;
   private sirenA: OscillatorNode | null = null;
@@ -97,9 +98,19 @@ export class CarAudio {
     const channel = this.noise.getChannelData(0);
     for (let i = 0; i < channel.length; i++) channel[i] = Math.random() * 2 - 1;
 
-    this.rumble = this.layer("lowpass", 160, 0.5);
-    this.hiss = this.layer("bandpass", 850, 0.5);
-    this.wind = this.layer("bandpass", 420, 0.45);
+    // Brown noise, faded over its own seam so the loop has no click.
+    const seam = ctx.sampleRate;
+    const walk = new Float32Array(ctx.sampleRate * 7);
+    for (let i = 1; i < walk.length; i++) walk[i] = walk[i - 1] * 0.985 + (Math.random() * 2 - 1) * 0.14;
+    this.roar = ctx.createBuffer(1, walk.length - seam, ctx.sampleRate);
+    const deep = this.roar.getChannelData(0);
+    for (let i = 0; i < deep.length; i++) {
+      const t = Math.min(1, i / seam);
+      deep[i] = walk[i] * Math.sqrt(t) + (t < 1 ? walk[deep.length + i] * Math.sqrt(1 - t) : 0);
+    }
+
+    this.rumble = this.layer("lowpass", 90, 0.6, this.roar);
+    this.wind = this.layer("lowpass", 160, 0.4, this.roar);
     this.rainLayer = this.layer("bandpass", 1150, 0.35);
     this.startSiren(ctx);
 
@@ -182,11 +193,11 @@ export class CarAudio {
     }
   }
 
-  /** A silent, endless hiss through one filter, ready to be turned up. */
-  private layer(type: BiquadFilterType, frequency: number, q: number): NoiseLayer {
+  /** Silent, endless noise through one filter, ready to be turned up. */
+  private layer(type: BiquadFilterType, frequency: number, q: number, buffer = this.noise): NoiseLayer {
     const ctx = this.context!;
     const source = ctx.createBufferSource();
-    source.buffer = this.noise;
+    source.buffer = buffer;
     source.loop = true;
     const filter = ctx.createBiquadFilter();
     filter.type = type;
@@ -439,20 +450,11 @@ export class CarAudio {
     this.chime([523, 659, 784], 0.075, 0.14);
   }
 
-  /** Subtle muted two-tone ticket chirp for traffic fines. */
+  /** One dull stamp for a traffic fine. */
   fine(): void {
     const ctx = this.context;
     if (!ctx || ctx.state !== "running") return;
-    this.ring(420, 390, 0.08, 0.09, 0);
-    this.ring(310, 290, 0.09, 0.12, 0.09);
-  }
-
-  /** Crisp light ascending two-note register tap when earning cash. */
-  earn(): void {
-    const ctx = this.context;
-    if (!ctx || ctx.state !== "running") return;
-    this.ring(660, 680, 0.06, 0.08, 0);
-    this.ring(990, 1010, 0.075, 0.14, 0.07);
+    this.ring(196, 150, 0.14, 0.12);
   }
 
   /** Warm low-mid fountain arpeggio. */
@@ -552,9 +554,8 @@ export class CarAudio {
     const pace = Math.min(1, speed / 42);
     // Wind comes and goes a little, or it turns into plain static.
     const gust = 1 + 0.18 * Math.sin(now * 0.9) + 0.12 * Math.sin(now * 2.3 + 1);
-    this.set(this.rumble, pace * 0.3 * grounded, 110 + pace * 130);
-    this.set(this.hiss, pace * pace * 0.018 * grounded, 600 + pace * 300);
-    this.set(this.wind, pace * pace * 0.075 * gust, 240 + pace * 260 * gust);
+    this.set(this.rumble, pace * 0.2 * grounded, 80 + pace * 60);
+    this.set(this.wind, pace * pace * 0.09 * gust, 130 + pace * 110 * gust);
 
     const slip = Math.min(1, Math.max(0, (telemetry.slip - 0.3) / 0.5)) * Math.min(1, speed / 6);
     // Only a car going sideways is heard. The brake key is all or nothing, so every

@@ -11,17 +11,17 @@ import {
   SKY_ZENITH_UNIFORM,
   SUN_DIR_UNIFORM,
 } from "./city/geometry";
-import type { WheelState } from "./vehicle";
+import { setHeadlights } from "./city/night-lights";
 import type { PlaceKind } from "./places/route";
 
 /**
  * Dynamic time-of-day, calendar clock, sky atmosphere, night & rain.
  *
- * Kept lightweight with zero dynamic point lights:
+ * Kept lightweight:
  * - Continuous 24-hour clock progressing automatically (12 real min = 24h),
  *   smoothly blending Dawn → Morning → Noon → Afternoon → Sunset → Dusk → Night.
  * - Shared sky/cloud/window uniforms update in real time across City, Desert & Highcrest.
- * - Painted twin-beam headlight pools projected flat onto the road ahead.
+ * - Lamps and headlights are worked out in the shaders (see `city/night-lights.ts`).
  * - Single wrapped LineSegments rain mesh around the camera.
  */
 
@@ -64,30 +64,30 @@ interface SkyStop {
 const STOPS: readonly SkyStop[] = [
   {
     hour: 0.0,
-    horizon: new THREE.Color(0x132038),
-    zenith: new THREE.Color(0x050a18),
+    horizon: new THREE.Color(0x223a66),
+    zenith: new THREE.Color(0x081230),
     glow: new THREE.Color(0x1c2f4f),
     glowAmt: 0.0,
-    sunColor: new THREE.Color(0x90b4e8),
-    sunIntensity: 0.62,
-    hemiSky: new THREE.Color(0x3a5b8c),
-    hemiGround: new THREE.Color(0x1a2232),
-    hemiIntensity: 0.85,
-    hillTint: new THREE.Color(0x1d2d44),
+    sunColor: new THREE.Color(0xa6c2ff),
+    sunIntensity: 0.95,
+    hemiSky: new THREE.Color(0x6a8cd6),
+    hemiGround: new THREE.Color(0x3a4666),
+    hemiIntensity: 1.1,
+    hillTint: new THREE.Color(0x2c4468),
     night: 1.0,
   },
   {
     hour: 4.8,
-    horizon: new THREE.Color(0x1c2842),
-    zenith: new THREE.Color(0x070d1e),
+    horizon: new THREE.Color(0x2a3c68),
+    zenith: new THREE.Color(0x0a1534),
     glow: new THREE.Color(0x6e4254),
     glowAmt: 0.15,
-    sunColor: new THREE.Color(0x94b2de),
-    sunIntensity: 0.58,
-    hemiSky: new THREE.Color(0x3f5880),
-    hemiGround: new THREE.Color(0x1e2533),
-    hemiIntensity: 0.85,
-    hillTint: new THREE.Color(0x233146),
+    sunColor: new THREE.Color(0xa8c0f4),
+    sunIntensity: 0.92,
+    hemiSky: new THREE.Color(0x6c88c8),
+    hemiGround: new THREE.Color(0x3c4662),
+    hemiIntensity: 1.1,
+    hillTint: new THREE.Color(0x324766),
     night: 0.92,
   },
   {
@@ -162,56 +162,51 @@ const STOPS: readonly SkyStop[] = [
   },
   {
     hour: 19.8, // Blue-hour Dusk
-    horizon: new THREE.Color(0x2d3a5c),
-    zenith: new THREE.Color(0x0c152b),
+    horizon: new THREE.Color(0x3c4e80),
+    zenith: new THREE.Color(0x111f44),
     glow: new THREE.Color(0x9a4a52),
     glowAmt: 0.32,
-    sunColor: new THREE.Color(0x88a8d9),
-    sunIntensity: 0.72,
-    hemiSky: new THREE.Color(0x466292),
-    hemiGround: new THREE.Color(0x232a38),
-    hemiIntensity: 0.95,
-    hillTint: new THREE.Color(0x32405a),
+    sunColor: new THREE.Color(0xa2bcf2),
+    sunIntensity: 1.0,
+    hemiSky: new THREE.Color(0x6f8cc8),
+    hemiGround: new THREE.Color(0x424b64),
+    hemiIntensity: 1.15,
+    hillTint: new THREE.Color(0x3f5276),
     night: 0.85,
   },
   {
     hour: 21.5, // Deep Night
-    horizon: new THREE.Color(0x132038),
-    zenith: new THREE.Color(0x050a18),
+    horizon: new THREE.Color(0x223a66),
+    zenith: new THREE.Color(0x081230),
     glow: new THREE.Color(0x1c2f4f),
     glowAmt: 0.0,
-    sunColor: new THREE.Color(0x90b4e8),
-    sunIntensity: 0.62,
-    hemiSky: new THREE.Color(0x3a5b8c),
-    hemiGround: new THREE.Color(0x1a2232),
-    hemiIntensity: 0.85,
-    hillTint: new THREE.Color(0x1d2d44),
+    sunColor: new THREE.Color(0xa6c2ff),
+    sunIntensity: 0.95,
+    hemiSky: new THREE.Color(0x6a8cd6),
+    hemiGround: new THREE.Color(0x3a4666),
+    hemiIntensity: 1.1,
+    hillTint: new THREE.Color(0x2c4468),
     night: 1.0,
   },
   {
     hour: 24.0,
-    horizon: new THREE.Color(0x132038),
-    zenith: new THREE.Color(0x050a18),
+    horizon: new THREE.Color(0x223a66),
+    zenith: new THREE.Color(0x081230),
     glow: new THREE.Color(0x1c2f4f),
     glowAmt: 0.0,
-    sunColor: new THREE.Color(0x90b4e8),
-    sunIntensity: 0.62,
-    hemiSky: new THREE.Color(0x3a5b8c),
-    hemiGround: new THREE.Color(0x1a2232),
-    hemiIntensity: 0.85,
-    hillTint: new THREE.Color(0x1d2d44),
+    sunColor: new THREE.Color(0xa6c2ff),
+    sunIntensity: 0.95,
+    hemiSky: new THREE.Color(0x6a8cd6),
+    hemiGround: new THREE.Color(0x3a4666),
+    hemiIntensity: 1.1,
+    hillTint: new THREE.Color(0x2c4468),
     night: 1.0,
   },
 ];
 
-const _avgPoint = new THREE.Vector3();
-const _avgNormal = new THREE.Vector3();
 const _fwd = new THREE.Vector3();
 const _right = new THREE.Vector3();
-const _back = new THREE.Vector3();
-const _down = new THREE.Vector3();
-const _attach = new THREE.Vector3();
-const _wheelCenter = new THREE.Vector3();
+const _nose = new THREE.Vector3();
 
 const _horizon = new THREE.Color();
 const _zenith = new THREE.Color();
@@ -222,13 +217,13 @@ const _hemiGround = new THREE.Color();
 const _hillTint = new THREE.Color();
 const _rainHorizonDay = new THREE.Color(0x7c8e9b);
 const _rainZenithDay = new THREE.Color(0x52626e);
-const _rainHorizonNight = new THREE.Color(0x0c1421);
-const _rainZenithNight = new THREE.Color(0x04070e);
+const _rainHorizonNight = new THREE.Color(0x16233a);
+const _rainZenithNight = new THREE.Color(0x080f1e);
 const _overcastSun = new THREE.Color(0xdbe4ed);
 const _rainHemiSkyDay = new THREE.Color(0x94a7b8);
 const _rainHemiGroundDay = new THREE.Color(0x555f68);
 const _rainHillDay = new THREE.Color(0x8899a6);
-const _rainHillNight = new THREE.Color(0x152030);
+const _rainHillNight = new THREE.Color(0x20304a);
 const _desertWarm = new THREE.Color(0xe6c8a8);
 const _mountainCrisp = new THREE.Color(0xcde2f2);
 const _sunVec = new THREE.Vector3();
@@ -247,23 +242,18 @@ export class Weather {
   rain: boolean;
 
   readonly rainMesh: THREE.LineSegments;
-  readonly headlightMesh: THREE.Mesh;
-  /** Single shadow-free SpotLight so headlights genuinely illuminate 3D cars, buildings & props ahead. */
-  readonly headlightSpot: THREE.SpotLight;
-  readonly headlightTarget: THREE.Object3D;
 
   private readonly drops: Float32Array;
   private readonly linePositions: Float32Array;
-  private readonly poolRestLocal: Float32Array;
-  private readonly headlightMat: THREE.MeshBasicMaterial;
   private readonly rainMat: THREE.LineBasicMaterial;
   private readonly baseDateMs: number;
   private persistTimer = 0;
 
   constructor() {
-    const savedHour = Number(readStorage(TIME_KEY));
+    // Number(null) is 0, which would start a new player at midnight.
+    const savedHour = Number(readStorage(TIME_KEY) ?? NaN);
     this.timeHours = Number.isFinite(savedHour) && savedHour >= 0 && savedHour < 24 ? savedHour : 9.25;
-    const savedDay = Number(readStorage(DAY_KEY));
+    const savedDay = Number(readStorage(DAY_KEY) ?? NaN);
     this.dayNumber = Number.isFinite(savedDay) && savedDay >= 1 ? Math.floor(savedDay) : 1;
     this.cyclePaused = readStorage(CYCLE_KEY) === "1";
     this.rain = readStorage(RAIN_KEY) === "1";
@@ -295,34 +285,6 @@ export class Weather {
     this.rainMesh.frustumCulled = false;
     this.rainMesh.renderOrder = 4;
     this.rainMesh.visible = false;
-
-    // --- Painted terrain-conforming headlight pools (0 real light sources, 1 draw call) ---
-    const poolGeo = new THREE.PlaneGeometry(16.5, 38, 6, 12).rotateX(-Math.PI / 2);
-    poolGeo.translate(0, 0, -21.2);
-    const poolPos = poolGeo.getAttribute("position") as THREE.BufferAttribute;
-    this.poolRestLocal = Float32Array.from(poolPos.array as Float32Array);
-    poolPos.setUsage(THREE.DynamicDrawUsage);
-    this.headlightMat = new THREE.MeshBasicMaterial({
-      map: makeHeadlightTexture(),
-      transparent: true,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      opacity: 0.78,
-      polygonOffset: true,
-      polygonOffsetFactor: -4,
-      polygonOffsetUnits: -4,
-    });
-    this.headlightMesh = new THREE.Mesh(poolGeo, this.headlightMat);
-    this.headlightMesh.frustumCulled = false;
-    this.headlightMesh.renderOrder = 2;
-    this.headlightMesh.visible = false;
-
-    // --- Real SpotLight (no shadow map: 0 extra draw calls, genuinely lights 3D traffic/buildings/props) ---
-    this.headlightSpot = new THREE.SpotLight(0xfff1d4, 0, 58, 0.58, 0.72, 1.5);
-    this.headlightSpot.castShadow = false;
-    this.headlightSpot.visible = false;
-    this.headlightTarget = new THREE.Object3D();
-    this.headlightSpot.target = this.headlightTarget;
   }
 
   /** Smooth 0..1 night intensity (0 = daytime, 1 = full night). */
@@ -540,16 +502,15 @@ export class Weather {
     this.rainMat.opacity = s.night > 0.5 ? 0.54 : 0.58;
   }
 
-  /** Updates rain streaks and the car's terrain-conforming painted headlight pool each rendered frame. */
+  /** Moves the rain and the car's headlights along, each rendered frame. */
   update(
     dt: number,
     cameraPos: THREE.Vector3,
     carPos: THREE.Vector3,
     carQuat: THREE.Quaternion,
-    wheels: readonly WheelState[],
-    wheelRadius: number,
+    /** From the middle of the car to its headlights. */
+    noseLength: number,
     inTunnel: boolean,
-    groundHeight?: (x: number, z: number) => number,
   ): void {
     // --- Rain streaks around camera ---
     if (!this.rain || inTunnel) {
@@ -591,84 +552,12 @@ export class Weather {
       attr.needsUpdate = true;
     }
 
-    // --- Painted terrain-conforming headlight pool + real 3D SpotLight ---
-    const nightAmt = NIGHT_UNIFORM.value;
-    const showLights = nightAmt > 0.14 || this.rain || inTunnel;
-    if (!showLights) {
-      this.headlightMesh.visible = false;
-      this.headlightSpot.visible = false;
-      this.headlightSpot.intensity = 0;
-      return;
-    }
-    _avgPoint.set(0, 0, 0);
-    _avgNormal.set(0, 0, 0);
-    _down.set(0, -1, 0).applyQuaternion(carQuat);
-    let contacts = 0;
-    for (const w of wheels) {
-      if (!w.contact) continue;
-      _attach.copy(w.local).applyQuaternion(carQuat).add(carPos);
-      _wheelCenter.copy(_attach).addScaledVector(_down, w.droop);
-      _avgPoint.addScaledVector(_down, wheelRadius).add(_wheelCenter);
-      _avgNormal.add(w.normal);
-      contacts++;
-    }
-    if (contacts === 0) {
-      this.headlightMesh.visible = false;
-      this.headlightSpot.visible = false;
-      this.headlightSpot.intensity = 0;
-      return;
-    }
-    _avgPoint.multiplyScalar(1 / contacts);
-    _avgNormal.multiplyScalar(1 / contacts).normalize();
-
-    this.headlightMesh.visible = true;
-    const strength = Math.max(
-      nightAmt * (this.rain ? 1.0 : 0.95),
-      inTunnel ? 0.55 : 0,
-      this.rain ? 0.25 : 0,
-    );
-    // Keep the road pool soft so the real SpotLight does the 3D illumination without blowing out asphalt or white cars.
-    this.headlightMat.opacity = strength * 0.34;
+    // --- Headlights ---
+    const strength = Math.max(NIGHT_UNIFORM.value > 0.14 ? NIGHT_UNIFORM.value : 0, inTunnel ? 0.55 : 0, this.rain ? 0.3 : 0);
     _fwd.set(0, 0, -1).applyQuaternion(carQuat);
-    _fwd.addScaledVector(_avgNormal, -_fwd.dot(_avgNormal)).normalize();
-    _right.copy(_fwd).cross(_avgNormal).normalize();
-    _back.copy(_fwd).negate();
-
-    // Position the SpotLight right at the car's front nose shining forward and slightly downward.
-    this.headlightSpot.visible = true;
-    this.headlightSpot.intensity = strength * 34;
-    this.headlightSpot.position.copy(carPos).addScaledVector(_fwd, 1.9).addScaledVector(_avgNormal, 0.45);
-    this.headlightTarget.position.copy(this.headlightSpot.position).addScaledVector(_fwd, 26).addScaledVector(_avgNormal, -1.6);
-    this.headlightTarget.updateMatrixWorld();
-
-    // Conform every subdivided grid vertex directly to the road/hill surface ahead
-    // so the beam flows smoothly uphill, downhill, and over crests without clipping.
-    this.headlightMesh.position.set(0, 0, 0);
-    this.headlightMesh.quaternion.identity();
-    const posAttr = this.headlightMesh.geometry.getAttribute("position") as THREE.BufferAttribute;
-    const arr = posAttr.array as Float32Array;
-    const rest = this.poolRestLocal;
-    const useTerrain = Boolean(groundHeight) && !inTunnel;
-    for (let i = 0; i < posAttr.count; i++) {
-      const o = i * 3;
-      const lx = rest[o];
-      const lz = rest[o + 2];
-      const wx = _avgPoint.x + _right.x * lx + _back.x * lz;
-      const wy = _avgPoint.y + _right.y * lx + _back.y * lz;
-      const wz = _avgPoint.z + _right.z * lx + _back.z * lz;
-      let y = wy + 0.11;
-      if (useTerrain && groundHeight) {
-        const gy = groundHeight(wx, wz);
-        if (Number.isFinite(gy)) {
-          // Lift cleanly above draped country road surfaces (LIFT = 0.035) and paint (0.047).
-          y = THREE.MathUtils.clamp(gy, wy - 4.2, wy + 4.2) + 0.14;
-        }
-      }
-      arr[o] = wx;
-      arr[o + 1] = y;
-      arr[o + 2] = wz;
-    }
-    posAttr.needsUpdate = true;
+    _right.set(1, 0, 0).applyQuaternion(carQuat);
+    _nose.copy(carPos).addScaledVector(_fwd, noseLength - 0.4);
+    setHeadlights(_nose, _fwd, _right, strength * 2.3);
   }
 }
 

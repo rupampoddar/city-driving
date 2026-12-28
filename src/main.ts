@@ -52,6 +52,8 @@ import {
 } from "./places/route";
 import type { PlayerProbe } from "./city/traffic";
 import { districtAt } from "./city/layout";
+import { measureView, view } from "./screen";
+import { installNightLights, lampsOff, setTunnelLight } from "./city/night-lights";
 import { LAND_EAST, LAND_NORTH, areaAt, nearestAnyRoad, nearestRoadIncludingClimb } from "./city/roads";
 
 /**
@@ -98,7 +100,7 @@ async function boot(): Promise<void> {
     });
     r.outputColorSpace = THREE.SRGBColorSpace;
     r.setPixelRatio(basePixelRatio * renderScale);
-    r.setSize(innerWidth, innerHeight);
+    r.setSize(view.width, view.height);
     document.body.append(r.domElement);
     return r;
   };
@@ -106,6 +108,7 @@ async function boot(): Promise<void> {
   let renderer = createRenderer();
 
   // --- World ---------------------------------------------------------------
+  installNightLights();
   const garage = new Garage();
   const player = new THREE.Group();
   const corridorVisuals = Object.fromEntries(
@@ -200,13 +203,13 @@ async function boot(): Promise<void> {
   const weather = new Weather();
   let gameMode: GameMode = loadGameMode();
   const rules = new TrafficRuleTracker();
-  player.add(weather.rainMesh, weather.headlightMesh, weather.headlightSpot, weather.headlightTarget);
+  player.add(weather.rainMesh);
   weather.applyScene(scene, place.kind);
   weather.applyScene(tunnelScene, "tunnel");
   const ghost = new GhostReplay();
   ghost.addTo(player);
 
-  const chase = new ChaseCamera(innerWidth / innerHeight);
+  const chase = new ChaseCamera(view.width / view.height);
   const input = new Input();
   const audio = new CarAudio();
   const ui = new GameUi();
@@ -214,7 +217,6 @@ async function boot(): Promise<void> {
   wallet.onChange = (event) => {
     ui.money(event);
     refreshStatus();
-    if (event.kind === "earn") audio.earn();
   };
   fines.onFine = (event) => {
     audio.fine();
@@ -510,8 +512,11 @@ async function boot(): Promise<void> {
   };
   input.onPress("KeyM", toggleMapPanel);
 
+  let touchReady = false;
   const touch = new TouchControls(input, {
-    onEnable: () => map.resize(),
+    onEnable: () => touchReady && onViewportResize(),
+    onDisable: () => onViewportResize(),
+    onNoFullscreen: () => ui.toast("Add to Home Screen", "In the Share menu. It opens full screen from there."),
     onFirstGesture: () => {
       audio.start();
       bumpActivity();
@@ -671,7 +676,8 @@ async function boot(): Promise<void> {
   ui.onToggleRain = toggleRain;
   input.onPress("KeyT", toggleNight);
   input.onPress("KeyU", toggleRain);
-  input.onPress("KeyC", () => chase.cycleMode());
+  const CAMERA_NAMES = { chase: "Behind the car", seat: "Driver's seat", hood: "Bonnet", side: "From the side" };
+  input.onPress("KeyC", () => ui.toast(CAMERA_NAMES[chase.cycleMode()]));
   input.onPress("KeyN", () => ui.toast(audio.toggleMute() ? "Sound off" : "Sound on"));
   input.onPress("KeyP", () => {
     paused = !paused;
@@ -744,12 +750,15 @@ async function boot(): Promise<void> {
   const onViewportResize = () => {
     basePixelRatio = effectivePixelRatio(preset);
     renderer.setPixelRatio(basePixelRatio * renderScale);
-    renderer.setSize(innerWidth, innerHeight);
-    chase.resize(innerWidth / innerHeight);
+    measureView(touch.active);
+    renderer.setSize(view.width, view.height);
+    chase.resize(view.width / view.height);
     map.resize();
     if (stopped && !ui.mapOpen) renderer.render(renderScene(), chase.camera);
   };
   addEventListener("resize", onViewportResize);
+  touchReady = true;
+  onViewportResize();
   addEventListener("orientationchange", () => setTimeout(onViewportResize, 120));
 
   // --- Simulation ----------------------------------------------------------
@@ -1270,16 +1279,22 @@ async function boot(): Promise<void> {
     carMesh.update(position, quaternion, vehicle.wheels, vehicle.telemetry.brake > 0.05, weather.night);
     hoodSmoke.update(dt, position, quaternion, velocity, vehicle.spec, gameMode === "chill" ? 0 : damage.damageOf(vehicle.spec.id));
     chase.update(position, quaternion, velocity, vehicle.telemetry, dt);
+    const { steerAngle, rpm, speed } = vehicle.telemetry;
+    carMesh.sitInside(chase.mode === "seat", steerAngle, rpm, speed, dt);
     const view = renderScene();
-    const underRoof = view === tunnelScene || Boolean(cityPlace?.city.hiddenTunnels.inside(position.x, position.y, position.z));
+    const along = activeCorridor && (activeCorridor.axis === "x" ? position.x : position.z);
+    const inCorridor = activeCorridor !== undefined && along !== undefined
+      && (along - activeCorridor.startCoord) * (along - activeCorridor.endCoord) < 0;
+    setTunnelLight(inCorridor, dt);
+    const underRoof = view === tunnelScene || inCorridor || Boolean(cityPlace?.city.hiddenTunnels.inside(position.x, position.y, position.z));
     weather.stepTime(dt);
     const nowSky = performance.now();
     if (!weather.cyclePaused && nowSky - lastSkyApply >= 160) {
       lastSkyApply = nowSky;
       weather.applyScene(scene, place.kind);
     }
-    const sampleGround = (gx: number, gz: number) => place.heightAt(gx, gz, position.y);
-    weather.update(dt, chase.camera.position, position, quaternion, vehicle.wheels, vehicle.spec.shape.wheelRadius, underRoof, sampleGround);
+    weather.update(dt, chase.camera.position, position, quaternion, vehicle.spec.shape.reach[1], underRoof);
+    if (!cityPlace || view !== scene) lampsOff();
     if (cityPlace && view === scene) {
       const { props, traffic, events, surprises, city, races, rivals, police, hiddenCars, repairShops } = cityPlace;
       props.render(chase.camera);
@@ -1311,7 +1326,7 @@ async function boot(): Promise<void> {
     }
 
     const yaw = headingYaw();
-    ui.drive(vehicle.telemetry.speed, vehicle.telemetry.gear, vehicle.telemetry.rpm);
+    ui.drive(vehicle.telemetry.speed);
     ui.heading(yaw);
     ui.clock(weather.formattedTime, weather.phaseName, weather.formattedDate, weather.rain);
     touch.syncQuickButtons(cityPlace?.taxi.onDuty ?? false, garage.owned.length);

@@ -56,6 +56,8 @@ export interface CameraRig {
   look: number;
   /** Driver's-eye camera, as body-space [y, z]. */
   hood: readonly [number, number];
+  /** The driver's eyes, as body-space [x, y, z]. */
+  seat: readonly [number, number, number];
 }
 
 export interface CarSpec {
@@ -105,7 +107,7 @@ const HATCHBACK: CarSpec = {
     finalDrive: 3.7,
   },
   tuning: DEFAULT_TUNING,
-  camera: { distance: 7.2, height: 2.75, look: 1.1, hood: [0.74, -0.4] },
+  camera: { distance: 7.2, height: 2.75, look: 1.1, hood: [0.74, -0.4], seat: [-0.36, 0.6, 0.24] },
   voice: VOICES.hatchback,
   shadow: [2.9, 5.2],
   build: buildHatchback,
@@ -161,7 +163,7 @@ const MUSCLE: CarSpec = {
     drag: 1.28,
     downforce: 0.9,
   },
-  camera: { distance: 7.7, height: 2.75, look: 1.05, hood: [0.72, -0.3] },
+  camera: { distance: 7.7, height: 2.75, look: 1.05, hood: [0.72, -0.3], seat: [-0.37, 0.575, 0.54] },
   voice: VOICES.muscle,
   shadow: [3.1, 5.9],
   build: buildMuscleCar,
@@ -216,7 +218,7 @@ const OFF_ROADER: CarSpec = {
     drag: 1.9,
     downforce: 0.7,
   },
-  camera: { distance: 7.9, height: 3.2, look: 1.35, hood: [1.02, -0.2] },
+  camera: { distance: 7.9, height: 3.2, look: 1.35, hood: [1.02, -0.2], seat: [-0.4, 0.87, 0.16] },
   voice: VOICES.offroader,
   shadow: [3.2, 5.4],
   build: buildOffRoader,
@@ -271,7 +273,7 @@ const BUS: CarSpec = {
     drag: 14,
     downforce: 0,
   },
-  camera: { distance: 14.5, height: 5.4, look: 2, hood: [1.1, -5.35] },
+  camera: { distance: 14.5, height: 5.4, look: 2, hood: [1.1, -5.35], seat: [-0.62, 1.32, -4.05] },
   voice: VOICES.bus,
   shadow: [4, 12.4],
   build: buildBus,
@@ -325,7 +327,7 @@ const SOFA: CarSpec = {
     drag: 0.75,
     downforce: 0.3,
   },
-  camera: { distance: 5.6, height: 2.35, look: 0.95, hood: [0.98, 0.25] },
+  camera: { distance: 5.6, height: 2.35, look: 0.95, hood: [0.98, 0.25], seat: [-0.02, 0.9, 0.72] },
   voice: VOICES.sofa,
   shadow: [2.7, 3.7],
   build: buildSofa,

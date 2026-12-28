@@ -224,6 +224,8 @@ export class EngineSynth {
     this.silencer2.lowpass(cut * 1.7, 0.6);
 
     // Each puff takes a fixed time plus a share of the cycle.
+    // Air noise belongs to a slow, labouring engine. At high revs it turns to static.
+    const rasp = 0.2 - 0.15 * revs;
     const perSecond = target / 120;
     const width = Math.min(0.5, 0.045 + voice.puff * perSecond);
     // Puffs come further apart at idle, so each has to count for more.
@@ -256,14 +258,14 @@ export class EngineSynth {
         if (t >= width) continue;
         const x = t / width;
         // Opens sharply, tails off gently, and rushes as it goes.
-        const puff = 17.5 * x * (1 - x) ** 6 * strength[c] * push * (1 + hiss * 0.22 * this.load);
+        const puff = 17.5 * x * (1 - x) ** 6 * strength[c] * push * (1 + hiss * rasp * this.load);
         if (firing[c][1] === 0) left += puff;
         else right += puff;
       }
 
       this.pop *= popFade;
       const bang = this.pop * (0.7 + 0.6 * hiss);
-      const breath = this.intake.run(hiss * (0.25 + left + right)) * voice.intake * this.load * this.load * (0.35 + 0.65 * revs);
+      const breath = this.intake.run(hiss * (0.25 + left + right)) * voice.intake * this.load * this.load * (0.35 - 0.23 * revs);
       this.knock *= knockFade;
       const rattle = voice.knock === 0 ? 0 : this.rattle.run(hiss * this.knock) * voice.knock * (0.6 + 0.4 * this.load);
 

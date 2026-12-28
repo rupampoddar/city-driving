@@ -164,15 +164,14 @@ export interface MountainRoadDef {
   readonly route: Route;
   readonly half: number;
   readonly guard: boolean;
-  readonly guide: boolean;
 }
 
 export const MOUNTAIN_ROADS: readonly MountainRoadDef[] = [
-  { name: "Highcrest Freeway", route: mountainFreeway, half: TUNNEL_HALF, guard: true, guide: true },
-  { name: "Pine Ridge Pass", route: mountainPass, half: PASS_HALF, guard: true, guide: true },
-  { name: "Terrace Way", route: terraceStreet, half: 6, guard: false, guide: false },
-  { name: "Lakefront Road", route: lakeLoop, half: 6, guard: false, guide: false },
-  { name: "Belltower Lane", route: overlookSpur, half: 5.5, guard: false, guide: false },
+  { name: "Highcrest Freeway", route: mountainFreeway, half: TUNNEL_HALF, guard: true },
+  { name: "Pine Ridge Pass", route: mountainPass, half: PASS_HALF, guard: true },
+  { name: "Terrace Way", route: terraceStreet, half: 6, guard: false },
+  { name: "Lakefront Road", route: lakeLoop, half: 6, guard: false },
+  { name: "Belltower Lane", route: overlookSpur, half: 5.5, guard: false },
 ];
 
 export const mountainMarkers = [

@@ -46,7 +46,7 @@ function isGfxName(value: unknown): value is GfxName {
 export function isMobileDevice(): boolean {
   if (typeof window === "undefined") return false;
   if (import.meta.env.DEV && new URLSearchParams(location.search).get("mobile") === "1") return true;
-  return window.matchMedia?.("(pointer: coarse)").matches || (navigator.maxTouchPoints > 0 && window.innerWidth <= 1024);
+  return window.matchMedia?.("(pointer: coarse)").matches || (navigator.maxTouchPoints > 0 && window.innerWidth <= 1024 && !window.matchMedia?.("(pointer: fine)").matches);
 }
 
 export function effectivePixelRatio(preset: GfxPreset): number {

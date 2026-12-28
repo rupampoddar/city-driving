@@ -1,5 +1,6 @@
 import type { Input, InputState } from "./input";
 import { isMobileDevice } from "./graphics";
+import { isFullscreen, shareAlong, toggleFullscreen } from "./screen";
 
 /**
  * Multi-touch driving controls and mobile HUD interactions.
@@ -32,10 +33,13 @@ function persistSteerMode(mode: TouchSteerMode): void {
 
 export interface TouchCallbacks {
   onEnable?: () => void;
+  onDisable?: () => void;
   onFirstGesture: () => void;
   onMapToggle: () => void;
   onPromptTap: () => void;
   onResumeTap: () => void;
+  /** The browser can't show a page full screen. */
+  onNoFullscreen: () => void;
 }
 
 export class TouchControls {
@@ -59,6 +63,7 @@ export class TouchControls {
   private gasPointers = new Set<number>();
   private brakePointers = new Set<number>();
   private driftPointers = new Set<number>();
+  private keyboardIntro: string | null = null;
 
   constructor(
     private readonly input: Input,
@@ -82,8 +87,9 @@ export class TouchControls {
     if (isMobileDevice()) {
       this.enable();
     } else {
-      // Enable lazily if a hybrid touch-laptop or tablet receives a touch event.
-      addEventListener("touchstart", () => this.enable(), { once: true, passive: true });
+      // A touchscreen laptop: whichever you used last, the screen or the keys, decides.
+      addEventListener("touchstart", () => this.enable(), { passive: true });
+      addEventListener("keydown", () => this.disable());
     }
 
     this.bindSteering();
@@ -104,10 +110,21 @@ export class TouchControls {
     document.body.classList.add("touch-mode");
     const intro = document.getElementById("intro");
     if (intro) {
+      this.keyboardIntro ??= intro.innerHTML;
       intro.innerHTML =
-        "<span>Steer on left</span><span>Gas &amp; Brake on right</span><span>Tap GPS for map &amp; menu</span>";
+        "<span>Tap the small map for the big one</span>";
     }
     this.callbacks.onEnable?.();
+  }
+
+  private disable(): void {
+    if (!this.active) return;
+    this.active = false;
+    this.clearHeld();
+    document.body.classList.remove("touch-mode");
+    const intro = document.getElementById("intro");
+    if (intro && this.keyboardIntro !== null) intro.innerHTML = this.keyboardIntro;
+    this.callbacks.onDisable?.();
   }
 
   toggleSteerMode(): TouchSteerMode {
@@ -148,10 +165,10 @@ export class TouchControls {
   }
 
   private bindSteering(): void {
-    const updateSteerFromX = (clientX: number) => {
+    const updateSteer = (e: PointerEvent) => {
       const rect = this.steerZone.getBoundingClientRect();
       if (rect.width <= 0) return;
-      const norm = ((clientX - rect.left) / rect.width) * 2 - 1; // -1 .. +1
+      const norm = shareAlong(rect, e) * 2 - 1; // -1 .. +1
       if (this.steerMode === "slider") {
         const clamped = Math.max(-1, Math.min(1, norm));
         // Tiny center deadzone so holding dead-straight feels rock solid.
@@ -177,13 +194,13 @@ export class TouchControls {
       try {
         this.steerZone.setPointerCapture(e.pointerId);
       } catch {}
-      updateSteerFromX(e.clientX);
+      updateSteer(e);
     };
 
     const onMove = (e: PointerEvent) => {
       if (e.pointerId !== this.steerPointerId) return;
       e.preventDefault();
-      updateSteerFromX(e.clientX);
+      updateSteer(e);
     };
 
     const onEnd = (e: PointerEvent) => {
@@ -243,6 +260,26 @@ export class TouchControls {
         fn();
       });
     };
+
+    const tray = document.getElementById("touch-tray")!;
+    const menu = document.getElementById("touch-menu")!;
+    const full = document.getElementById("touch-full")!;
+    const openTray = (open: boolean) => {
+      tray.hidden = !open;
+      menu.setAttribute("aria-expanded", String(open));
+      menu.textContent = open ? "Close" : "Menu";
+    };
+    tap("touch-menu", () => openTray(tray.hidden !== false));
+    // These are done once; the camera, horn and car buttons stay for another tap.
+    for (const id of ["touch-map", "touch-taxi", "touch-reset"]) tap(id, () => openTray(false));
+    tap("touch-full", () => {
+      void toggleFullscreen().then((ok) => {
+        if (!ok) this.callbacks.onNoFullscreen();
+      });
+    });
+    const syncFull = () => (full.hidden = isFullscreen());
+    document.addEventListener("fullscreenchange", syncFull);
+    syncFull();
 
     tap("touch-cam", () => this.input.trigger("KeyC"));
     tap("touch-horn", () => this.input.trigger("KeyH"));

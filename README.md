@@ -2,7 +2,9 @@
 
 An open city to drive around in, in the browser. No menu and no timer: you start on a street and go. Races are places on the map that you pull up to when you feel like it, and four more cars are hidden around the city for you to find.
 
-**[Play it in your browser](https://rupampoddar.github.io/city-driving/)** (needs a keyboard or a gamepad)
+**[Play it in your browser](https://rupampoddar.github.io/city-driving/)** (keyboard, gamepad or touchscreen)
+
+On a phone, hold it sideways. The corner button beside Menu goes full screen; on an iPhone, add the page to your Home Screen instead.
 
 ![Driving down Grand Street in the city](docs/screenshot.jpg)
 
@@ -28,7 +30,10 @@ pnpm dev          # http://localhost:5180
 | `V` | switch between the cars you have found |
 | `Esc` | leave a race |
 | `M` | map and controls |
-| `H` / `C` / `N` / `G` / `P` | horn, camera, sound, graphics quality, pause |
+| `C` | camera: behind the car, driver's seat, bonnet, side |
+| `T` / `U` | time of day, rain |
+| `J` / `K` / `L` | taxi job, Chill or City Rules, police |
+| `H` / `N` / `G` / `P` | horn, sound, graphics quality, pause |
 | `F1` | developer panels: live car tuning, performance, telemetry |
 | Gamepad | stick steers, triggers drive, A is the handbrake |
 
@@ -64,12 +69,14 @@ Defined in `src/races.ts`. Two are any-order checkpoint races and two are fixed 
 - `main.ts`: boot, input, the fixed 60 Hz `step`, and the frame loop.
 - `cars.ts`: every car's size, handling, gears and camera. Start here to add or change one.
 - `engine-synth.ts`: how each car's engine sounds, one puff of exhaust at a time. `tyre-synth.ts` does the same for sliding tyres. Both run on the browser's audio thread (`car-worklet.ts`).
+- `screen.ts`: keeps the game wide on phones, even held upright, and handles full screen. `touch.ts` has the on-screen buttons.
 - `audio.ts`: road, wind, crashes and horns, and how loud everything is.
-- `car-models.ts`: builds each car's shape. `car-mesh.ts` draws it.
+- `car-body.ts`: stretches a smooth body over cross-sections and fits a cabin on it. `car-models.ts` uses it for every car, traffic included; `car-interior.ts` builds the view from the driver's seat; `car-mesh.ts` draws them.
 - `vehicle.ts`: raycast car (suspension, tyres, gearbox) that can become any car in `cars.ts`. `tuning.ts` holds the default handling and the `F1` sliders.
 - `hidden-cars.ts`: where the cars are hidden (spoilers), and which ones you have.
 - `city/city.ts`: builds the city. `geometry.ts` has the façade shader and the baked shadows.
 - `city/roads.ts`: the shoreline, the lie of the land and the curved roads, as plain data. `land.ts` fits the ground to the roads; `country.ts` adds road surfaces, the bridge, houses, trees and the lighthouse.
+- `city/night-lights.ts`: street lamps, headlights and reflections, added to every lit material, so a car under a lamp is lit by it.
 - `city/traffic.ts`: cars follow lanes as kinematic bodies and become dynamic just before you touch one.
 - `city/props.ts`: breakable street furniture. Bodies sleep until hit and restore themselves when you are far away.
 - `city/pedestrians.ts`: they always dive clear; you cannot hit anyone.
