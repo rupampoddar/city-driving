@@ -18,6 +18,7 @@ export class Input {
 
   private readonly keys = new Set<string>();
   private readonly onceHandlers = new Map<string, () => void>();
+  private touch: InputState | null = null;
   /** While true, `sample()` returns zeros. Used by the menu so a held key
    *  that started the countdown does not lurch the car the moment it begins. */
   private muted = false;
@@ -52,6 +53,16 @@ export class Input {
     this.onceHandlers.set(code, handler);
   }
 
+  /** Fires a registered one-shot action programmatically (used by touch buttons). */
+  trigger(code: string): void {
+    this.onceHandlers.get(code)?.();
+  }
+
+  /** Binds live touch driving state sampled alongside keyboard and gamepad. */
+  setTouchSource(source: InputState | null): void {
+    this.touch = source;
+  }
+
   isDown(code: string): boolean {
     return this.keys.has(code);
   }
@@ -84,6 +95,17 @@ export class Input {
     s.brake = held("KeyS", "ArrowDown");
     s.handbrake = held("Space");
     s.analog = false;
+
+    const t = this.touch;
+    if (t && (t.steer !== 0 || t.throttle > 0 || t.brake > 0 || t.handbrake > 0)) {
+      if (t.steer !== 0) {
+        s.steer = t.steer;
+        s.analog = t.analog;
+      }
+      s.throttle = Math.max(s.throttle, t.throttle);
+      s.brake = Math.max(s.brake, t.brake);
+      s.handbrake = Math.max(s.handbrake, t.handbrake);
+    }
 
     const pad = this.firstPad();
     if (pad) {

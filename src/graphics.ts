@@ -43,6 +43,17 @@ function isGfxName(value: unknown): value is GfxName {
   return value === "low" || value === "balanced" || value === "high";
 }
 
+export function isMobileDevice(): boolean {
+  if (typeof window === "undefined") return false;
+  if (import.meta.env.DEV && new URLSearchParams(location.search).get("mobile") === "1") return true;
+  return window.matchMedia?.("(pointer: coarse)").matches || (navigator.maxTouchPoints > 0 && window.innerWidth <= 1024);
+}
+
+export function effectivePixelRatio(preset: GfxPreset): number {
+  const cap = isMobileDevice() ? Math.min(preset.maxPixelRatio, 1.25) : preset.maxPixelRatio;
+  return Math.min(devicePixelRatio || 1, cap);
+}
+
 export function loadGfx(): GfxName {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);

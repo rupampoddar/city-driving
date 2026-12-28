@@ -69,9 +69,10 @@ const COLORS = {
 };
 
 export class CityMap {
-  private readonly mini: CanvasRenderingContext2D;
+  private readonly miniEl: HTMLCanvasElement;
+  private mini: CanvasRenderingContext2D;
   private readonly full: CanvasRenderingContext2D;
-  private readonly miniSize: number;
+  private miniSize: number;
   private readonly fullSize: number;
   private zoom = 150;
 
@@ -82,10 +83,20 @@ export class CityMap {
     readonly base?: HTMLCanvasElement,
     private readonly routes: readonly Route[] = [desertHighway],
   ) {
+    this.miniEl = mini;
     this.miniSize = mini.clientWidth || 208;
     this.fullSize = 740;
     this.mini = fit(mini, this.miniSize);
     this.full = fit(full, this.fullSize);
+  }
+
+  /** Resizes the circular GPS backing canvas when viewport or orientation changes. */
+  resize(): void {
+    const next = this.miniEl.clientWidth;
+    if (next > 0 && Math.abs(next - this.miniSize) >= 2) {
+      this.miniSize = next;
+      this.mini = fit(this.miniEl, this.miniSize);
+    }
   }
 
   /** `yaw` 0 is north; positive turns east. */

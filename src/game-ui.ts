@@ -79,6 +79,10 @@ export class GameUi {
   onToggleNight?: () => void;
   onToggleCycle?: () => void;
   onToggleRain?: () => void;
+  onToggleGfx?: () => void;
+  onToggleSound?: () => void;
+  onToggleSteer?: () => void;
+  onSelectCar?: (car: CarSpec) => void;
   private promptId = "";
   private toastTimer = 0;
   private countTimer = 0;
@@ -334,11 +338,24 @@ export class GameUi {
     this.dismissIntro();
     const driving = status.phase === "driving";
     this.taxiBar.classList.toggle("driving", driving);
+    const touch = document.body.classList.contains("touch-mode");
     text(this.taxiTag, driving ? "DROP-OFF" : "TAXI PICKUP");
     text(this.taxiDest, status.targetName);
-    text(this.taxiSub, driving ? `${status.targetDistrict} · Slow down in green ring` : `${status.targetDistrict} · Pull up or honk H`);
+    text(
+      this.taxiSub,
+      driving
+        ? `${status.targetDistrict} · Slow down in green ring`
+        : `${status.targetDistrict} · ${touch ? "Pull up or tap Horn" : "Pull up or honk H"}`,
+    );
     text(this.taxiDist, `${Math.max(10, Math.round(status.distance / 10) * 10)} m`);
-    text(this.taxiFare, driving ? `Fare $${status.estimatedFare} · Tip +$${status.tip}` : `Rides: ${status.completedRides} · J off`);
+    text(
+      this.taxiFare,
+      driving
+        ? `Fare $${status.estimatedFare} · Tip +$${status.tip}`
+        : touch
+          ? `Rides: ${status.completedRides}`
+          : `Rides: ${status.completedRides} · J off`,
+    );
     this.taxiArrow.style.transform = `rotate(${status.bearing}rad)`;
   }
 
@@ -357,6 +374,9 @@ export class GameUi {
     rain: boolean,
     taxiOnDuty: boolean,
     taxiRides: number,
+    gfxLabel: string,
+    soundMuted: boolean,
+    touchSteerMode: string | null,
   ): void {
     const items: HTMLLIElement[] = [];
     const add = (label: string, value: string) => {
@@ -381,14 +401,14 @@ export class GameUi {
     const chill = mode === "chill";
     addToggle(
       "Mode",
-      chill ? "Chill · No fines/police/damage (K)" : "City Rules · Full rules (K)",
+      chill ? "Chill · No fines/police/damage" : "City Rules · Full rules",
       chill,
       () => this.onToggleMode?.(),
     );
     add("Cash", `$${Math.round(cash)}${sessionEarned > 0 ? ` · +$${sessionEarned} earned` : ""}`);
     addToggle(
       "Taxi driver",
-      taxiOnDuty ? `On duty · ${taxiRides} rides (J)` : `Off duty · ${taxiRides} rides (J)`,
+      taxiOnDuty ? `On duty · ${taxiRides} rides` : `Off duty · ${taxiRides} rides`,
       taxiOnDuty,
       () => this.onToggleTaxi?.(),
     );
@@ -398,7 +418,7 @@ export class GameUi {
       add("Repairs", String(repairs));
       addToggle("Police", policeEnabled ? "On (L)" : "Off (L)", policeEnabled, () => this.onTogglePolice?.());
     }
-    addToggle("Time & sky", `${timeLabel} (T)`, !cycleRunning, () => this.onToggleNight?.());
+    addToggle("Time & sky", `${timeLabel}`, !cycleRunning, () => this.onToggleNight?.());
     const skyRow = items[items.length - 1];
     const cycleBtn = document.createElement("button");
     cycleBtn.type = "button";
@@ -408,12 +428,34 @@ export class GameUi {
     const rainBtn = document.createElement("button");
     rainBtn.type = "button";
     rainBtn.className = `toggle-btn${rain ? " on" : ""}`;
-    rainBtn.textContent = rain ? "Rain (U)" : "Dry (U)";
+    rainBtn.textContent = rain ? "Rain" : "Dry";
     rainBtn.addEventListener("click", () => this.onToggleRain?.());
     const wrap = document.createElement("span");
     wrap.className = "btn-row";
     wrap.append(skyRow.lastElementChild!, cycleBtn, rainBtn);
     skyRow.append(wrap);
+
+    // Settings row: Graphics, Sound, and Touch Steering mode (when on mobile)
+    addToggle("Settings", `Gfx: ${gfxLabel}`, false, () => this.onToggleGfx?.());
+    const setRow = items[items.length - 1];
+    const sndBtn = document.createElement("button");
+    sndBtn.type = "button";
+    sndBtn.className = `toggle-btn${!soundMuted ? " on" : ""}`;
+    sndBtn.textContent = soundMuted ? "Sound off" : "Sound on";
+    sndBtn.addEventListener("click", () => this.onToggleSound?.());
+    const setWrap = document.createElement("span");
+    setWrap.className = "btn-row";
+    setWrap.append(setRow.lastElementChild!, sndBtn);
+    if (touchSteerMode) {
+      const steerBtn = document.createElement("button");
+      steerBtn.type = "button";
+      steerBtn.className = "toggle-btn on";
+      steerBtn.textContent = touchSteerMode === "slider" ? "Steer: Slider" : "Steer: Buttons";
+      steerBtn.addEventListener("click", () => this.onToggleSteer?.());
+      setWrap.append(steerBtn);
+    }
+    setRow.append(setWrap);
+
     $("record").replaceChildren(...items);
   }
 
@@ -422,9 +464,13 @@ export class GameUi {
     $("owned").replaceChildren(
       ...owned.map((car) => {
         const row = document.createElement("li");
+        row.className = `car-pick${car === driving ? " active" : ""}`;
         const name = document.createElement("b");
         name.textContent = car.name;
         row.append(name, car === driving ? "You're in it" : car.blurb);
+        if (car !== driving) {
+          row.addEventListener("click", () => this.onSelectCar?.(car));
+        }
         return row;
       }),
     );
