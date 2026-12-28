@@ -14,14 +14,21 @@ import type { VehicleTelemetry } from "./vehicle";
  * Yaw here uses the same convention as the car: forward is (sin y, 0, -cos y).
  */
 
-export type CameraMode = "chase" | "hood" | "side";
-const MODES: CameraMode[] = ["chase", "hood", "side"];
+export type CameraMode = "chase" | "seat" | "hood" | "side";
+const MODES: CameraMode[] = ["chase", "seat", "hood", "side"];
 
 const BASE_FOV = 62;
-const MAX_FOV = 78;
+const MAX_FOV = 70;
+/** Close enough to see the dashboard; anything further out keeps the depth buffer sharp. */
+const NEAR = 0.35;
+const NEAR_INSIDE = 0.12;
+/** Share of the camera's lag at speed that is made up for. The rest is the car pulling away. */
+const KEEP_UP = 0.8;
 
 const _desired = new THREE.Vector3();
 const _offset = new THREE.Vector3();
+const _glance = new THREE.Quaternion();
+const UP = new THREE.Vector3(0, 1, 0);
 const _lookAt = new THREE.Vector3();
 const _fwd = new THREE.Vector3();
 const _flatVelocity = new THREE.Vector3();
@@ -37,14 +44,18 @@ export class ChaseCamera {
   sightline: (from: THREE.Vector3, to: THREE.Vector3) => number = () => 1;
 
   private shake = 0;
+  /** How far the driver looks into the corner, radians. */
+  private glance = 0;
   /** Eased camera position before any pull-in for obstacles. */
   private readonly eased = new THREE.Vector3();
   private readonly smoothedTarget = new THREE.Vector3();
+  /** Where the car was last frame. */
+  private readonly last = new THREE.Vector3();
   private yaw = 0;
   private initialised = false;
 
   constructor(aspect: number) {
-    this.camera = new THREE.PerspectiveCamera(BASE_FOV, aspect, 0.35, VIEW_DISTANCE);
+    this.camera = new THREE.PerspectiveCamera(BASE_FOV, aspect, NEAR, VIEW_DISTANCE);
   }
 
   shift(dx: number, dz: number): void {
@@ -54,6 +65,8 @@ export class ChaseCamera {
     this.eased.z += dz;
     this.smoothedTarget.x += dx;
     this.smoothedTarget.z += dz;
+    this.last.x += dx;
+    this.last.z += dz;
   }
 
   /** Kick from an impact, 0..1. */
@@ -79,6 +92,22 @@ export class ChaseCamera {
     telemetry: VehicleTelemetry,
     dt: number,
   ): void {
+    const near = this.mode === "seat" ? NEAR_INSIDE : NEAR;
+    if (this.camera.near !== near) {
+      this.camera.near = near;
+      this.camera.updateProjectionMatrix();
+    }
+
+    if (this.mode === "seat") {
+      this.glance += (telemetry.steerAngle * 0.35 - this.glance) * smoothing(5, dt);
+      this.camera.quaternion.copy(quaternion).multiply(_glance.setFromAxisAngle(UP, -this.glance));
+      this.camera.position.copy(position).add(_offset.set(...this.rig.seat).applyQuaternion(quaternion));
+      this.camera.position.y += (Math.random() - 0.5) * this.shake * 0.06;
+      this.shake *= Math.exp(-dt * 9);
+      this.setSpeedFov(telemetry.speed * 0.5);
+      return;
+    }
+
     // Three.js cameras already look down -Z, which is also the car's forward, so
     // bolting the camera to the chassis rotation just works.
     if (this.mode === "hood") {
@@ -114,6 +143,7 @@ export class ChaseCamera {
     if (!this.initialised) {
       this.yaw = targetYaw;
       this.smoothedTarget.copy(position);
+      this.last.copy(position);
       this.eased
         .copy(position)
         .add(_offset.set(-Math.sin(targetYaw), 0, Math.cos(targetYaw)).multiplyScalar(this.rig.distance))
@@ -127,13 +157,16 @@ export class ChaseCamera {
 
     // Pull back and rise slightly with speed; both read as acceleration.
     const speedFactor = clamp01(telemetry.speed / 60);
-    const distance = this.rig.distance + speedFactor * 1.6;
-    const height = this.rig.height + speedFactor * 0.5;
+    const distance = this.rig.distance + speedFactor;
+    const height = this.rig.height + speedFactor * 0.35;
 
     _offset.set(-Math.sin(this.yaw) * distance, height, Math.cos(this.yaw) * distance);
     _desired.copy(position).add(_offset);
 
     this.smoothedTarget.lerp(position, smoothing(9, dt));
+    this.eased.x += (position.x - this.last.x) * KEEP_UP;
+    this.eased.z += (position.z - this.last.z) * KEEP_UP;
+    this.last.copy(position);
     this.eased.lerp(_desired, smoothing(7.5, dt));
     this.camera.position.copy(this.eased);
 

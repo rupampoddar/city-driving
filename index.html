@@ -225,6 +225,8 @@
         pointer-events: auto; cursor: pointer;
       }
       #prompt.car { border-top-color: var(--gate); }
+      /* On taxi duty the directions stay on top, so the card sits under them. */
+      #taxi-bar:not([hidden]) ~ #prompt { top: 88px; }
       #prompt h2, #result h2 { margin: 0; font-size: 22px; font-weight: 720; }
       #prompt p { margin: 4px 0 13px; color: var(--dim); }
       #prompt .foot { display: flex; justify-content: space-between; gap: 16px; font-weight: 600; }

@@ -1,3 +1,4 @@
+import { ROAD_PAINT } from "./night-lights";
 import { CIRCLE, CLEARINGS, LIGHTHOUSE, TOWER_PLAZA, TUNNEL } from "./plan";
 import { buildingCorners, cleared, type BuildingLook, type PlacedBuilding } from "./edits";
 import { NORTH_TOWERS, towerHeight } from "./towers";
@@ -218,11 +219,10 @@ export class Country {
       if (++marked % 16 === 0) yield;
       if (!open(s) || !open(s + gap)) continue;
       // One dash to every gap's length; unbroken lines take it in two halves, to follow the curve.
-      for (const c of wide ? [-6.08, 5.92] : [-0.08]) this.strip(this.paint, road, s, s + 3, c, c + 0.16, PAINT, lift);
-      if (!wide) continue;
+      for (const c of wide ? [-6.1, 5.9] : [-0.12]) this.strip(this.paint, road, s, s + 4, c, c + (wide ? 0.2 : 0.24), wide ? PAINT : PAINT_YELLOW, lift);
       for (const half of [s, s + gap / 2]) {
-        for (const c of [-0.35, 0.17]) this.strip(this.paint, road, half, half + gap / 2, c, c + 0.18, PAINT_YELLOW, lift);
-        for (const c of [-road.half + 0.5, road.half - 0.65]) this.strip(this.paint, road, half, half + gap / 2, c, c + 0.15, PAINT, lift);
+        if (wide) for (const c of [-0.35, 0.17]) this.strip(this.paint, road, half, half + gap / 2, c, c + 0.18, PAINT_YELLOW, lift);
+        for (const c of [-road.half + 0.5, road.half - 0.65]) this.strip(this.paint, road, half, half + gap / 2, c, c + 0.18, PAINT, lift);
       }
     }
   }
@@ -628,11 +628,12 @@ export class Country {
       const material = new THREE.MeshLambertMaterial({
         vertexColors: true, polygonOffset: true, polygonOffsetFactor: offset, polygonOffsetUnits: offset * 2,
       });
+      if (tiles === this.paint) material.defines = ROAD_PAINT;
       shaded(material);
       for (const batch of tiles.values()) {
         const mesh = new THREE.Mesh(batch.build(), material);
         mesh.geometry.computeBoundingSphere();
-        this.details.push({ mesh, range: tiles === this.paint ? 110 : 240 });
+        this.details.push({ mesh, range: tiles === this.paint ? 170 : 240 });
         scene.add(mesh);
         yield;
       }

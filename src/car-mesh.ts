@@ -1,6 +1,7 @@
 import * as THREE from "three";
-import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
-import { paint } from "./car-models";
+import { buildWheel } from "./car-body";
+import { CarInterior } from "./car-interior";
+import { GLASS } from "./city/night-lights";
 import { restingDroop, type CarId, type CarSpec } from "./cars";
 import type { WheelState } from "./vehicle";
 
@@ -47,6 +48,7 @@ export class CarMesh {
   readonly root = new THREE.Group();
   readonly shadow: THREE.Mesh;
   paintColor: number | null = null;
+  private readonly id: CarId;
   private damageLevel = 0;
   private readonly chassis = new THREE.Group();
   private readonly bodyGeometry: THREE.BufferGeometry;
@@ -58,9 +60,12 @@ export class CarMesh {
   private readonly wheelCenters: THREE.Vector3[] = [];
   private readonly brakeLights: THREE.MeshBasicMaterial;
   private readonly wheelRadius: number;
+  /** Built the first time someone sits in it. */
+  private interior: CarInterior | null = null;
 
   /** A ghost is a see-through copy in one pale colour, so it never reads as a real car. */
   constructor(spec: CarSpec, ghost = false) {
+    this.id = spec.id;
     const model = spec.build();
     this.bodyGeometry = model.body;
     const material = ghost
@@ -81,10 +86,12 @@ export class CarMesh {
       ? material
       : new THREE.MeshPhongMaterial({
           color: 0x162938,
-          shininess: 185,
-          specular: new THREE.Color(0xc8dff2),
+          // A window is one flat pane: a sharper highlight would flash all of it white.
+          shininess: 40,
+          specular: new THREE.Color(0x5a6872),
           emissive: new THREE.Color(0x060e16),
         });
+    if (!ghost) glassMaterial.defines = { ...glassMaterial.defines, ...GLASS };
     this.brakeLights = new THREE.MeshBasicMaterial({ color: 0x3d0a06 });
     this.chassis.add(new THREE.Mesh(model.body, material));
     if (model.glass) this.chassis.add(new THREE.Mesh(model.glass, glassMaterial));
@@ -132,31 +139,7 @@ export class CarMesh {
 
     const { wheelRadius, wheelWidth } = spec.shape;
     this.wheelRadius = wheelRadius;
-    // Detailed alloy wheel: rubber tyre, dark inner barrel, metallic brake rotor,
-    // outer alloy rim lip, 5-spoke star and centre cap (1 draw call per wheel).
-    const r = wheelRadius;
-    const w = wheelWidth;
-    const rimR = r * 0.66;
-    const wheelParts: THREE.BufferGeometry[] = [
-      paint(new THREE.CylinderGeometry(r, r, w, 18).rotateZ(Math.PI / 2), 0x191c21),
-      paint(new THREE.CylinderGeometry(rimR, rimR, w + 0.012, 16).rotateZ(Math.PI / 2), 0x262b33),
-      paint(new THREE.CylinderGeometry(rimR * 0.72, rimR * 0.72, w * 0.52, 14).rotateZ(Math.PI / 2), 0x767f8a),
-      paint(new THREE.CylinderGeometry(rimR * 0.24, rimR * 0.24, w + 0.036, 10).rotateZ(Math.PI / 2), model.hub),
-    ];
-    for (const sx of [-1, 1]) {
-      const lip = new THREE.TorusGeometry(rimR * 0.94, r * 0.065, 6, 16).rotateY(Math.PI / 2);
-      lip.translate(sx * (w * 0.49), 0, 0);
-      wheelParts.push(paint(lip, model.hub));
-    }
-    const spokeThick = r * 0.13;
-    const spokeLen = rimR * 1.82;
-    for (let s = 0; s < 5; s++) {
-      const angle = (s / 5) * Math.PI;
-      wheelParts.push(
-        paint(new THREE.BoxGeometry(w + 0.024, spokeLen, spokeThick).rotateX(angle), model.hub),
-      );
-    }
-    const wheelGeometry = mergeGeometries(wheelParts);
+    const wheelGeometry = buildWheel(wheelRadius, wheelWidth, model.hub);
     for (let i = 0; i < 4; i++) {
       const wheel = new THREE.Mesh(wheelGeometry, wheelMaterial);
       this.wheelMeshes.push(wheel);
@@ -213,6 +196,17 @@ export class CarMesh {
 
     this.brakeLights.color.setHex(braking ? 0xff3b2f : night ? 0x991b14 : 0x3d0a06);
     this.updateShadow(position, quaternion, wheels);
+  }
+
+  /** Shows the cabin from the driver's seat, or puts it away. */
+  sitInside(inside: boolean, steer = 0, rpm = 0, speed = 0, dt = 0): void {
+    if (inside && !this.interior) {
+      this.interior = new CarInterior(this.id);
+      this.chassis.add(this.interior.root);
+    }
+    if (!this.interior) return;
+    this.interior.root.visible = inside;
+    if (inside) this.interior.update(steer, rpm, speed, dt);
   }
 
   /** Attaches an accessory (such as a roof lightbar) that moves and tilts with the chassis. */

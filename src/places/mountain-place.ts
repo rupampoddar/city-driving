@@ -17,6 +17,7 @@ import {
   type Chalet,
 } from "./mountain-features";
 import { M_DX, M_DZ, M_GRID_X, M_GRID_Z, alpineHeight, mountainGroundHeight } from "./mountain-ground";
+import { LIT_WINDOWS } from "../city/night-lights";
 import { buildCorridorColliders, buildStrip, corridorPortal, roadSign } from "./highway";
 import { Place } from "./place";
 import {
@@ -95,7 +96,6 @@ export class MountainPlace extends Place {
       yield* buildStrip(this, rapier, def.route, {
         openFrom: def.guard ? def.route.length - 6 : 0,
         half: def.half,
-        guide: def.guide,
         crossing: !def.guard,
         startNormal,
       });
@@ -215,7 +215,9 @@ export class MountainPlace extends Place {
       );
       if (idx % 6 === 5) yield;
     }
-    this.scene.add(new THREE.Mesh(batch.build(), new THREE.MeshLambertMaterial({ vertexColors: true })));
+    const facades = new THREE.MeshLambertMaterial({ vertexColors: true });
+    facades.defines = LIT_WINDOWS;
+    this.scene.add(new THREE.Mesh(batch.build(), facades));
   }
 
   private buildLandmarks(rapier: typeof RAPIER): void {
@@ -307,7 +309,9 @@ export class MountainPlace extends Place {
     // Panorama Overlook jump ramp pointing north-west over the upper terrace.
     this.buildOverlookRamp(rapier, batch);
 
-    this.scene.add(new THREE.Mesh(batch.build(), new THREE.MeshLambertMaterial({ vertexColors: true })));
+    const facades = new THREE.MeshLambertMaterial({ vertexColors: true });
+    facades.defines = LIT_WINDOWS;
+    this.scene.add(new THREE.Mesh(batch.build(), facades));
   }
 
   private buildOverlookRamp(rapier: typeof RAPIER, batch: Batch): void {

@@ -2,6 +2,7 @@ import * as THREE from "three";
 import type RAPIER from "@dimforge/rapier3d-compat";
 import { FIRST_CAR, type CarSpec } from "./cars";
 import { CarMesh } from "./car-mesh";
+import { ROOF_MOUNT } from "./taxi";
 import { EDGES, NODES, clamp, makeRandom, type Edge, type Node } from "./city/layout";
 import { nearestAnyRoad } from "./city/roads";
 import type { Drawbridge } from "./city/drawbridge";
@@ -598,18 +599,18 @@ function buildLightbar(spec: CarSpec): {
   blueLamp: THREE.MeshBasicMaterial;
 } {
   const group = new THREE.Group();
-  const roofY = spec.shape.half[1] + 0.08;
+  const [, roofY, roofZ] = ROOF_MOUNT[spec.id];
   const bar = new THREE.Mesh(
     new THREE.BoxGeometry(1.16, 0.12, 0.24),
     new THREE.MeshLambertMaterial({ color: 0x20252b }),
   );
-  bar.position.set(0, roofY, 0.05);
+  bar.position.set(0, roofY, roofZ);
   const redLamp = new THREE.MeshBasicMaterial({ color: 0xff2b38 });
   const blueLamp = new THREE.MeshBasicMaterial({ color: 0x2e8eff });
   const red = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.16, 0.28), redLamp);
-  red.position.set(-0.32, roofY + 0.05, 0.05);
+  red.position.set(-0.32, roofY + 0.05, roofZ);
   const blue = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.16, 0.28), blueLamp);
-  blue.position.set(0.32, roofY + 0.05, 0.05);
+  blue.position.set(0.32, roofY + 0.05, roofZ);
   group.add(bar, red, blue);
   return { group, redLamp, blueLamp };
 }

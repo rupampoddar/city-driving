@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import type RAPIER from "@dimforge/rapier3d-compat";
 import type { GroundCut, Land } from "../city/land";
+import { ROAD_STRIP } from "../city/night-lights";
 import { Batch } from "../city/geometry";
 import { LAND_EAST, LAND_NORTH, ROADS, bareHeight, clearOfRoads, roadAt, type Road } from "../city/roads";
 import type { Place } from "./place";
@@ -294,6 +295,7 @@ export function buildApron(place: Place, land: Land, apron: Route, half = TUNNEL
   const material = new THREE.MeshLambertMaterial({
     vertexColors: true, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4,
   });
+  material.defines = ROAD_STRIP;
   place.scene.add(new THREE.Mesh(asphalt.build(), material), new THREE.Mesh(paint.build(), material));
 }
 
@@ -359,6 +361,7 @@ export function* buildStrip(
   const material = enclosed
     ? (visuals && new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide }))
     : new THREE.MeshLambertMaterial({ vertexColors: true, polygonOffset: crossing, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
+  if (material instanceof THREE.MeshLambertMaterial) material.defines = ROAD_STRIP;
   const point = (i: number, offset: number, up: number): XYZ => {
     const p = route[i], [nx, nz] = across(route, i, startNormal, endNormal);
     const x = p.x + nx * offset, z = p.z + nz * offset;

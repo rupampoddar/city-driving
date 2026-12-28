@@ -4,6 +4,7 @@ import { FIRST_CAR, type CarSpec } from "./cars";
 import { CarMesh } from "./car-mesh";
 import { CLIMB } from "./city/hill";
 import { EDGES, NODES, makeRandom, type Edge, type Node } from "./city/layout";
+import { AVENUES } from "./city/plan";
 import { nearestAnyRoad } from "./city/roads";
 import type { Drawbridge } from "./city/drawbridge";
 import type { PedestrianHazard } from "./city/pedestrians";
@@ -71,6 +72,8 @@ interface RivalCar {
   pathIndex: number;
   finishTime: number | null;
   stuckSeconds: number;
+  /** Held at the raised drawbridge, which is not the same as being stuck. */
+  waiting: boolean;
   upendedSeconds: number;
   resets: number;
   mistakeTimer: number;
@@ -126,6 +129,7 @@ export class Rivals {
         pathIndex: 0,
         finishTime: null,
         stuckSeconds: 0,
+        waiting: false,
         upendedSeconds: 0,
         resets: 0,
         mistakeTimer: 0,
@@ -310,7 +314,7 @@ export class Rivals {
       // Stuck / flipped / water recovery so no rival ever gets stuck for good.
       const upright = 1 - 2 * (car.vehicle.quaternion.x ** 2 + car.vehicle.quaternion.z ** 2);
       const speed = car.vehicle.telemetry.speed;
-      car.stuckSeconds = speed < 1.3 ? car.stuckSeconds + dt : 0;
+      car.stuckSeconds = speed < 1.3 && !car.waiting ? car.stuckSeconds + dt : 0;
       car.upendedSeconds = upright < 0.35 && speed < 4 ? car.upendedSeconds + dt : 0;
       const wet = this.isWater(p.x, p.y, p.z);
       const fallen = p.y < this.heightAt(p.x, p.z) - 10;
@@ -468,10 +472,14 @@ export class Rivals {
     if (Math.abs(error) > 0.55) want = Math.min(want, 11.5);
     if (Math.abs(error) > 1.1) want = Math.min(want, 7.5);
 
+    car.waiting = false;
     // Drawbridge check: brake before the gap if the leaves are raised.
     if (Math.abs(p.x) < 16 && Math.abs(p.z - 10) < 58 && drawbridge.raised) {
       const movingToward = (p.z < 10 && car.heading.z > 0.3) || (p.z > 10 && car.heading.z < -0.3);
-      if (movingToward && Math.abs(p.z - 10) > 22) want = 0;
+      if (movingToward && Math.abs(p.z - 10) > 22) {
+        want = 0;
+        car.waiting = true;
+      }
     }
 
     // Obstacle avoidance: steer gently around traffic, other rivals, and the player.
@@ -533,7 +541,17 @@ export class Rivals {
 
     const inGrid = (x: number, z: number) => Math.abs(x) <= 545 && Math.abs(z) <= 545;
     if (inGrid(pos.x, pos.z) && inGrid(target.x, target.z)) {
-      car.path = gridPath(pos.x, pos.z, target.x, target.z, car.edgeWeights, car.profile.laneBias);
+      // Still on a bridge: the next leg can only start from the far bank, never with a U-turn on the deck.
+      const deck = Math.abs(pos.z - 10) < 56 ? AVENUES.find((a) => Math.abs(a.at - pos.x) < a.width / 2 + 3) : undefined;
+      if (deck) {
+        const bank = car.heading.z > 0 ? 70 : -50;
+        const rest = gridPath(deck.at, bank, target.x, target.z, car.edgeWeights, car.profile.laneBias);
+        // The first street corner is the end of the bridge itself; twice would hide the turn after it.
+        if (rest.length > 1 && Math.hypot(rest[0].x - deck.at, rest[0].z - bank) < 8) rest.shift();
+        car.path = [{ x: deck.at, z: bank }, ...rest];
+      } else {
+        car.path = gridPath(pos.x, pos.z, target.x, target.z, car.edgeWeights, car.profile.laneBias);
+      }
       car.pathIndex = 0;
       return;
     }

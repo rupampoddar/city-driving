@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { WORLD_HALF } from "./layout";
+import { addNightLights } from "./night-lights";
 
 /**
  * Batched geometry and the shared "sun".
@@ -159,7 +160,9 @@ export function receiveBakedShadow(material: THREE.Material, texture: THREE.Text
   material.userData.bakedShadow = texture;
   material.customProgramCacheKey = () => `shade${half}`;
   material.onBeforeCompile = (shader) => {
+    addNightLights(shader);
     shader.uniforms.uShade = { value: texture };
+    shader.uniforms.uShadeNight = NIGHT_UNIFORM;
     shader.vertexShader = shader.vertexShader
       .replace("#include <common>", "#include <common>\nvarying vec2 vShadeUv;")
       .replace(
@@ -168,8 +171,8 @@ export function receiveBakedShadow(material: THREE.Material, texture: THREE.Text
         vShadeUv = (modelMatrix * vec4(position, 1.0)).xz / ${(half * 2).toFixed(1)} + 0.5;`,
       );
     shader.fragmentShader = shader.fragmentShader
-      .replace("#include <common>", "#include <common>\nvarying vec2 vShadeUv;\nuniform sampler2D uShade;")
-      .replace("#include <color_fragment>", "#include <color_fragment>\ndiffuseColor.rgb *= texture2D(uShade, vShadeUv).rgb;");
+      .replace("#include <common>", "#include <common>\nvarying vec2 vShadeUv;\nuniform sampler2D uShade;\nuniform float uShadeNight;")
+      .replace("#include <color_fragment>", "#include <color_fragment>\n// The moon casts far softer shadows than the sun.\ndiffuseColor.rgb *= mix(texture2D(uShade, vShadeUv).rgb, vec3(1.0), uShadeNight * 0.75);");
   };
 }
 
@@ -184,6 +187,7 @@ export const STYLE = { plain: 0, punched: 1, curtain: 2, corrugated: 3, mega: 4 
 export function makeFacadeMaterial(): THREE.MeshLambertMaterial {
   const material = new THREE.MeshLambertMaterial({ color: 0xffffff });
   material.onBeforeCompile = (shader) => {
+    addNightLights(shader);
     shader.uniforms.uNight = NIGHT_UNIFORM;
     shader.vertexShader = shader.vertexShader
       .replace(

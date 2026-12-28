@@ -32,6 +32,7 @@ function persistSteerMode(mode: TouchSteerMode): void {
 
 export interface TouchCallbacks {
   onEnable?: () => void;
+  onDisable?: () => void;
   onFirstGesture: () => void;
   onMapToggle: () => void;
   onPromptTap: () => void;
@@ -59,6 +60,7 @@ export class TouchControls {
   private gasPointers = new Set<number>();
   private brakePointers = new Set<number>();
   private driftPointers = new Set<number>();
+  private keyboardIntro: string | null = null;
 
   constructor(
     private readonly input: Input,
@@ -82,8 +84,9 @@ export class TouchControls {
     if (isMobileDevice()) {
       this.enable();
     } else {
-      // Enable lazily if a hybrid touch-laptop or tablet receives a touch event.
-      addEventListener("touchstart", () => this.enable(), { once: true, passive: true });
+      // A touchscreen laptop: whichever you used last, the screen or the keys, decides.
+      addEventListener("touchstart", () => this.enable(), { passive: true });
+      addEventListener("keydown", () => this.disable());
     }
 
     this.bindSteering();
@@ -104,10 +107,21 @@ export class TouchControls {
     document.body.classList.add("touch-mode");
     const intro = document.getElementById("intro");
     if (intro) {
+      this.keyboardIntro ??= intro.innerHTML;
       intro.innerHTML =
         "<span>Steer on left</span><span>Gas &amp; Brake on right</span><span>Tap GPS for map &amp; menu</span>";
     }
     this.callbacks.onEnable?.();
+  }
+
+  private disable(): void {
+    if (!this.active) return;
+    this.active = false;
+    this.clearHeld();
+    document.body.classList.remove("touch-mode");
+    const intro = document.getElementById("intro");
+    if (intro && this.keyboardIntro !== null) intro.innerHTML = this.keyboardIntro;
+    this.callbacks.onDisable?.();
   }
 
   toggleSteerMode(): TouchSteerMode {

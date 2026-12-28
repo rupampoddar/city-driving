@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import type RAPIER from "@dimforge/rapier3d-compat";
+import { ROAD_PAINT } from "./night-lights";
 import {
   AVENUES,
   BLOCKS,
@@ -797,12 +798,14 @@ export class City {
         mark(a0, a1, -0.35, -0.17, PAINT_YELLOW);
         mark(a0, a1, 0.17, 0.35, PAINT_YELLOW);
         for (let a = a0; a < a1 - 3; a += 9) {
-          mark(a, a + 3, -6.08, -5.92, PAINT);
-          mark(a, a + 3, 5.92, 6.08, PAINT);
+          mark(a, a + 3.6, -6.1, -5.9, PAINT);
+          mark(a, a + 3.6, 5.9, 6.1, PAINT);
         }
       } else {
-        for (let a = a0; a < a1 - 2.5; a += 7) mark(a, a + 2.8, -0.09, 0.09, PAINT);
+        for (let a = a0; a < a1 - 3; a += 8) mark(a, a + 4, -0.12, 0.12, PAINT_YELLOW);
       }
+      // Both edges, so the width of the road reads at speed and in the dark.
+      for (const side of [-1, 1]) mark(a0, a1, side * (half - 0.8) - 0.1, side * (half - 0.8) + 0.1, PAINT);
       if (edge.bridge) continue;
       // Zebra crossings and stop lines at junctions.
       const ends: [number, number, number][] = [];
@@ -980,6 +983,7 @@ export class City {
       polygonOffsetFactor: -2,
       polygonOffsetUnits: -2,
     });
+    paint.defines = ROAD_PAINT;
     receiveBakedShadow(paint, shade);
     this.scene.add(new THREE.Mesh(this.paint.build(), paint));
     yield;

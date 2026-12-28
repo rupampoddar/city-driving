@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { EDGES, districtAt } from "./city/layout";
-import { districtName } from "./city/plan";
+import { AVENUES, CROSS_STREETS, districtName, type District } from "./city/plan";
 import type { CarId } from "./cars";
 
 /**
@@ -53,36 +53,25 @@ export interface TaxiEvent {
   readonly payout?: number;
 }
 
-const ROOF_MOUNT: Record<CarId, readonly [number, number, number]> = {
-  hatchback: [0, 0.82, 0.45],
-  muscle: [0, 0.77, 0.56],
-  offroader: [0, 1.12, 0.18],
-  bus: [0, 2.24, -2.2],
+export const ROOF_MOUNT: Record<CarId, readonly [number, number, number]> = {
+  hatchback: [0, 0.85, 0.45],
+  muscle: [0, 0.79, 0.5],
+  offroader: [0, 1.14, 0.12],
+  bus: [0, 2.07, -2.2],
   sofa: [0, 0.74, 1.08],
 };
 
-const STOP_NAMES = [
-  "Central Plaza",
-  "Metro Station",
-  "Civic Square",
-  "Market Corner",
-  "Coffee Row",
-  "Harbour Gate",
-  "Quayside Walk",
-  "Riverfront Terrace",
-  "Old Town Arch",
-  "Clocktower Lane",
-  "Eastside Arcade",
-  "Arts Quarter",
-  "Hill Park Gate",
-  "Botanical Steps",
-  "Grand Hotel",
-  "Business Center",
-  "Library Steps",
-  "Cinema Row",
-  "Waterfront Pier",
-  "City Hall",
-] as const;
+const MAX_STOPS = 20;
+
+/** Landmarks to stop at in each district; a district with more stops than names uses its streets. */
+const STOP_NAMES: Record<District, readonly string[]> = {
+  Downtown: ["City Hall", "Grand Hotel", "Central Plaza", "Metro Station", "Library Steps", "Cinema Row", "Business Center"],
+  "Old Town": ["Old Town Arch", "Clocktower Lane", "Market Corner", "Coffee Row"],
+  Eastside: ["Eastside Arcade", "Arts Quarter", "Corner Bakery", "Music Hall"],
+  Riverside: ["Riverfront Terrace", "Quayside Walk", "Waterfront Pier", "Boat Club"],
+  Harbour: ["Harbour Gate", "Fish Market", "Customs House", "Dock Canteen"],
+  "Hill Park": ["Hill Park Gate", "Botanical Steps", "Bandstand", "Rose Garden"],
+};
 
 export class TaxiService {
   phase: TaxiPhase = "off";
@@ -394,10 +383,10 @@ export class TaxiService {
 function buildCityStops(heightAt: (x: number, z: number) => number): TaxiStop[] {
   const candidates = EDGES.filter((e) => !e.bridge && e.traffic && Math.hypot(e.b.x - e.a.x, e.b.z - e.a.z) >= 85);
   const picked: TaxiStop[] = [];
-  const step = Math.max(1, Math.floor(candidates.length / STOP_NAMES.length));
-  let nameIdx = 0;
+  const step = Math.max(1, Math.floor(candidates.length / MAX_STOPS));
+  const named = new Map<District, number>();
 
-  for (let i = 0; i < candidates.length && nameIdx < STOP_NAMES.length; i += step) {
+  for (let i = 0; i < candidates.length && picked.length < MAX_STOPS; i += step) {
     const e = candidates[i];
     const mx = (e.a.x + e.b.x) * 0.5;
     const mz = (e.a.z + e.b.z) * 0.5;
@@ -412,8 +401,11 @@ function buildCityStops(heightAt: (x: number, z: number) => number): TaxiStop[] 
     const y = heightAt(x, z);
     const yaw = e.axis === "z" ? -Math.PI / 2 : Math.PI;
     const dId = districtAt(x, z);
+    const nth = named.get(dId) ?? 0;
+    named.set(dId, nth + 1);
+    const street = e.axis === "z" ? AVENUES.find((s) => s.at === e.a.x) : CROSS_STREETS.find((s) => s.at === e.a.z);
     picked.push({
-      name: STOP_NAMES[nameIdx++],
+      name: STOP_NAMES[dId][nth] ?? street?.name ?? districtName(dId),
       district: districtName(dId),
       x,
       y,
