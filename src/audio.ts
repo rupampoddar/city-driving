@@ -61,9 +61,18 @@ export class CarAudio {
     this.engine?.port.postMessage(voice);
   }
 
+  get isMuted(): boolean {
+    return this.muted;
+  }
+
   /** Must be called from a user gesture — browsers block audio otherwise. */
   start(): void {
-    if (this.started) return;
+    if (this.started) {
+      if (this.context && this.context.state === "suspended" && !this.muted && !this.ducked) {
+        void this.context.resume();
+      }
+      return;
+    }
     const Ctor = window.AudioContext ?? (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     if (!Ctor) return;
 

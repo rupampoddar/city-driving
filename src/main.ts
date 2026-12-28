@@ -5,6 +5,7 @@ import {
   GFX_ORDER,
   GFX_PRESETS,
   buildGfxPanel,
+  effectivePixelRatio,
   loadGfx,
   persistGfx,
   type GfxName,
@@ -17,6 +18,7 @@ import { ChaseCamera } from "./chase-camera";
 import { CarAudio } from "./audio";
 import { Hud, type FrameStats } from "./hud";
 import { Input, type InputState } from "./input";
+import { TouchControls } from "./touch";
 import { buildTuningPanel, loadTuning, type Tuning } from "./tuning";
 import { GhostReplay } from "./ghost";
 import { GameUi } from "./game-ui";
@@ -85,7 +87,7 @@ async function boot(): Promise<void> {
   // --- Renderer ------------------------------------------------------------
   let gfxName = loadGfx();
   let preset = GFX_PRESETS[gfxName];
-  let basePixelRatio = Math.min(devicePixelRatio, preset.maxPixelRatio);
+  let basePixelRatio = effectivePixelRatio(preset);
   let renderScale = preset.scale;
 
   const createRenderer = (): THREE.WebGLRenderer => {
@@ -496,15 +498,61 @@ async function boot(): Promise<void> {
     } else if (cityPlace?.races.phase !== "roam") leaveRace();
     else cityPlace.events.leaveDash();
   });
-  input.onPress("KeyM", () => {
+  const toggleMapPanel = () => {
     ui.toggleMap();
     if (ui.mapOpen) {
+      touch.clearHeld();
       mapDirty = true;
       drawFullMap(vehicle.position.x, vehicle.position.z, headingYaw());
     }
     pauseOverlay.classList.toggle("hidden", !stopped || ui.mapOpen);
     wake();
+  };
+  input.onPress("KeyM", toggleMapPanel);
+
+  const touch = new TouchControls(input, {
+    onEnable: () => map.resize(),
+    onFirstGesture: () => {
+      audio.start();
+      bumpActivity();
+    },
+    onMapToggle: toggleMapPanel,
+    onPromptTap: () => {
+      if (cityPlace?.events.dashOffer && !cityPlace.races.nearby && !cityPlace.hiddenCars.nearby) {
+        soundHorn();
+      } else {
+        input.trigger("KeyE");
+      }
+    },
+    onResumeTap: () => {
+      paused = false;
+      bumpActivity();
+    },
   });
+  ui.onToggleGfx = () => {
+    applyGfx(GFX_ORDER[(GFX_ORDER.indexOf(gfxName) + 1) % GFX_ORDER.length]);
+    if (ui.mapOpen) drawFullMap(vehicle.position.x, vehicle.position.z, headingYaw());
+    ui.toast(`${preset.label} graphics`);
+  };
+  ui.onToggleSound = () => {
+    const muted = audio.toggleMute();
+    if (ui.mapOpen) drawFullMap(vehicle.position.x, vehicle.position.z, headingYaw());
+    ui.toast(muted ? "Sound off" : "Sound on");
+  };
+  ui.onToggleSteer = () => {
+    const next = touch.toggleSteerMode();
+    if (ui.mapOpen) drawFullMap(vehicle.position.x, vehicle.position.z, headingYaw());
+    ui.toast(next === "slider" ? "Steering slider" : "Steering buttons");
+  };
+  ui.onSelectCar = (spec) => {
+    if (cityPlace && cityPlace.races.phase !== "roam") return;
+    vehicle.become(spec, tuningFor(spec));
+    vehicle.place({ x: vehicle.position.x, y: place.heightAt(vehicle.position.x, vehicle.position.z, vehicle.position.y) + spec.rideHeight, z: vehicle.position.z }, headingYaw());
+    settleInto(spec);
+    garage.remember(spec);
+    if (ui.mapOpen) drawFullMap(vehicle.position.x, vehicle.position.z, headingYaw());
+    ui.toast(spec.name);
+  };
   function bindCityTaxi(): void {
     if (!cityPlace) return;
     cityPlace.taxi.onEvent = (ev) => {
@@ -639,7 +687,7 @@ async function boot(): Promise<void> {
     gfxName = name;
     preset = GFX_PRESETS[name];
     persistGfx(name);
-    basePixelRatio = Math.min(devicePixelRatio, preset.maxPixelRatio);
+    basePixelRatio = effectivePixelRatio(preset);
     renderScale = preset.scale;
     slowFrames = 0;
     fastFrames = 0;
@@ -690,15 +738,19 @@ async function boot(): Promise<void> {
     }
   });
   const startAudio = () => audio.start();
-  addEventListener("keydown", startAudio, { once: true });
-  addEventListener("pointerdown", startAudio, { once: true });
-  addEventListener("resize", () => {
-    basePixelRatio = Math.min(devicePixelRatio, preset.maxPixelRatio);
+  addEventListener("keydown", startAudio);
+  addEventListener("pointerdown", startAudio);
+  addEventListener("touchstart", startAudio, { passive: true });
+  const onViewportResize = () => {
+    basePixelRatio = effectivePixelRatio(preset);
     renderer.setPixelRatio(basePixelRatio * renderScale);
     renderer.setSize(innerWidth, innerHeight);
     chase.resize(innerWidth / innerHeight);
+    map.resize();
     if (stopped && !ui.mapOpen) renderer.render(renderScene(), chase.camera);
-  });
+  };
+  addEventListener("resize", onViewportResize);
+  addEventListener("orientationchange", () => setTimeout(onViewportResize, 120));
 
   // --- Simulation ----------------------------------------------------------
   let simSeconds = 0;
@@ -1005,6 +1057,7 @@ async function boot(): Promise<void> {
       get rivals() { return cityPlace?.rivals; },
       get police() { return cityPlace?.police; },
       get taxi() { return cityPlace?.taxi; },
+      touch,
       toggleTaxi,
       mode: {
         get current() { return gameMode; },
@@ -1261,6 +1314,7 @@ async function boot(): Promise<void> {
     ui.drive(vehicle.telemetry.speed, vehicle.telemetry.gear, vehicle.telemetry.rpm);
     ui.heading(yaw);
     ui.clock(weather.formattedTime, weather.phaseName, weather.formattedDate, weather.rain);
+    touch.syncQuickButtons(cityPlace?.taxi.onDuty ?? false, garage.owned.length);
     // Redraw the minimap at ~20 Hz (smooth to the eye, low CPU).
     const nowMs = performance.now();
     drawTick++;
@@ -1342,6 +1396,9 @@ async function boot(): Promise<void> {
       weather.rain,
       cityPlace?.taxi.onDuty ?? false,
       cityPlace?.taxi.completedRides ?? 0,
+      preset.label,
+      audio.isMuted,
+      touch.active ? touch.steerMode : null,
     );
     map.drawFull(x, z, yaw, cityPlace?.races, cityPlace?.surprises.foundTraps(vehicle.spec.id),
       cityPlace?.surprises.foundJumps(vehicle.spec.id), cityPlace?.events.dashTarget,
