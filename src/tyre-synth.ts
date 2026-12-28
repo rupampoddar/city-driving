@@ -4,30 +4,30 @@ import { Biquad } from "./engine-synth";
  * Tyres sliding on tarmac.
  *
  * Rubber stretches, lets go and grabs again, over and over, and never twice the
- * same way. Too regular and it whistles like a toy; no pattern at all and it
- * hisses like a radio between stations. This sits in between: four patches of
- * rubber, each with its own unsteady rhythm, heard through the tyre's hollow body.
+ * same way. Too regular and it whistles like a toy; any hiss mixed in and it
+ * sounds like a radio between stations. So there is no noise in here at all, only
+ * uneven grabbing: a low, rubbery scrub rather than a squeal.
  *
  * Plain maths, like `engine-synth.ts`. `process` must not allocate.
  */
 
 /** Grabs per second when a slide starts, and how many more in a full one. */
-const RATE = 290;
-const CLIMB = 170;
+const RATE = 150;
+const CLIMB = 70;
 /** How far one grab strays from the next. Lower and it starts to whistle. */
-const STRAY = 0.2;
-/** Grit thrown up as the rubber lets go. Higher and it starts to hiss. */
-const GRIT = 1.5;
+const STRAY = 0.09;
 /** Where the tyre's body rings: [Hz, sharpness, loudness]. */
 const BODY = [
-  [620, 1.2, 1],
-  [1150, 1.6, 0.8],
-  [1900, 1.8, 0.3],
+  [310, 1.1, 1],
+  [560, 1.4, 0.75],
+  [980, 1.8, 0.22],
 ] as const;
-const LEVEL = 0.46;
+/** Takes the edge off each grab, in Hz. */
+const SOFTEN = 1500;
+const LEVEL = 0.3;
 
 /** Each patch of rubber keeps its own time. */
-const PATCHES = [1, 1.14, 0.87, 1.33] as const;
+const PATCHES = [1, 1.02, 0.67, 1.5] as const;
 /** The share of each grab spent stretching; the rest is letting go. */
 const STRETCH = 0.8;
 
@@ -37,12 +37,15 @@ export class TyreSynth {
   private readonly wobble = [1, 1, 1, 1];
   private readonly bite = [1, 1, 1, 1];
   private readonly body: Biquad[];
+  private readonly soften: Biquad;
   private swell = 0.8;
   private swellTo = 0.8;
   private slide = 0;
 
   constructor(sampleRate: number) {
     this.sampleRate = sampleRate;
+    this.soften = new Biquad(sampleRate);
+    this.soften.lowpass(SOFTEN, 0.7);
     this.body = BODY.map(([hz, sharpness]) => {
       const filter = new Biquad(sampleRate);
       filter.bandpass(hz, sharpness);
@@ -65,7 +68,6 @@ export class TyreSynth {
       this.slide += (slide - this.slide) * ease;
       this.swell += (this.swellTo - this.swell) * swellEase;
       const rate = (RATE + CLIMB * this.slide) * (0.7 + 0.3 * pace);
-      const hiss = Math.random() * 2 - 1;
 
       let rubber = 0;
       for (let p = 0; p < PATCHES.length; p++) {
@@ -73,17 +75,17 @@ export class TyreSynth {
         if (phase[p] >= 1) {
           phase[p] -= 1;
           wobble[p] = 1 + (Math.random() * 2 - 1) * STRAY;
-          bite[p] = 0.35 + Math.random() * 0.65;
+          bite[p] = 0.6 + Math.random() * 0.4;
         }
         const t = phase[p];
         const letGo = t < STRETCH ? 0 : (t - STRETCH) / (1 - STRETCH);
         const pull = t < STRETCH ? t / STRETCH : 1 - letGo;
-        rubber += (pull - 0.5 + hiss * GRIT * letGo * (1 - letGo) * 2) * bite[p];
+        rubber += (pull - 0.5) * bite[p];
       }
 
       let sum = 0;
       for (let b = 0; b < body.length; b++) sum += body[b].run(rubber) * BODY[b][2];
-      out[i] = Math.tanh(sum * 0.9) * this.swell * this.slide * LEVEL;
+      out[i] = this.soften.run(Math.tanh(sum * 0.9)) * this.swell * this.slide * LEVEL;
     }
   }
 }

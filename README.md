@@ -4,6 +4,8 @@ An open city to drive around in, in the browser. No menu and no timer: you start
 
 **[Play it in your browser](https://rupampoddar.github.io/city-driving/)** (keyboard, gamepad or touchscreen)
 
+On a phone, hold it sideways. The corner button beside Menu goes full screen; on an iPhone, add the page to your Home Screen instead.
+
 ![Driving down Grand Street in the city](docs/screenshot.jpg)
 
 Built with three.js and Rapier. There are no models, textures or sound files: everything is generated in code.
@@ -67,6 +69,7 @@ Defined in `src/races.ts`. Two are any-order checkpoint races and two are fixed 
 - `main.ts`: boot, input, the fixed 60 Hz `step`, and the frame loop.
 - `cars.ts`: every car's size, handling, gears and camera. Start here to add or change one.
 - `engine-synth.ts`: how each car's engine sounds, one puff of exhaust at a time. `tyre-synth.ts` does the same for sliding tyres. Both run on the browser's audio thread (`car-worklet.ts`).
+- `screen.ts`: keeps the game wide on phones, even held upright, and handles full screen. `touch.ts` has the on-screen buttons.
 - `audio.ts`: road, wind, crashes and horns, and how loud everything is.
 - `car-body.ts`: stretches a smooth body over cross-sections and fits a cabin on it. `car-models.ts` uses it for every car, traffic included; `car-interior.ts` builds the view from the driver's seat; `car-mesh.ts` draws them.
 - `vehicle.ts`: raycast car (suspension, tyres, gearbox) that can become any car in `cars.ts`. `tuning.ts` holds the default handling and the `F1` sliders.

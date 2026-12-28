@@ -1,0 +1,11 @@
+{
+  "name": "City Driving",
+  "short_name": "City Driving",
+  "start_url": "./",
+  "scope": "./",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#1a2024",
+  "theme_color": "#141c24",
+  "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
+}

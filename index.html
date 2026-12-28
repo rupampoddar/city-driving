@@ -8,7 +8,8 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <title>City Driving</title>
-    <link rel="icon" href="data:," />
+    <link rel="icon" href="icon.svg" type="image/svg+xml" />
+    <link rel="manifest" href="manifest.webmanifest" />
     <style>
       :root {
         color-scheme: dark;
@@ -21,7 +22,9 @@
         --gate: #28d7c4;
         --ok: #7ee787; --warn: #e3b341; --bad: #ff7b72;
         --panel: rgba(13, 17, 23, 0.85);
-        --edge: max(18px, env(safe-area-inset-left));
+        --w: 100vw; --h: 100vh;
+        --safe-top: env(safe-area-inset-top, 0px); --safe-right: env(safe-area-inset-right, 0px);
+        --safe-bottom: env(safe-area-inset-bottom, 0px); --safe-left: env(safe-area-inset-left, 0px);
       }
       * { box-sizing: border-box; }
       [hidden], .hidden { display: none !important; }
@@ -31,6 +34,13 @@
         color: var(--text);
         user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
         -webkit-tap-highlight-color: transparent; touch-action: none;
+      }
+      /* A phone held upright: the page lies on its side, its left edge at the top of the phone. */
+      body.sideways {
+        position: fixed; top: 0; left: 0; width: var(--w); height: var(--h);
+        transform-origin: 0 0; transform: translateX(var(--h)) rotate(90deg);
+        --safe-left: env(safe-area-inset-top, 0px); --safe-right: env(safe-area-inset-bottom, 0px);
+        --safe-top: env(safe-area-inset-right, 0px); --safe-bottom: env(safe-area-inset-left, 0px);
       }
       canvas { display: block; }
       body > canvas { width: 100%; height: 100%; }
@@ -43,7 +53,7 @@
       /* ---- Driving ------------------------------------------------------- */
       #game-ui { position: fixed; inset: 0; pointer-events: none; z-index: 2; }
       #clock-pill {
-        position: absolute; top: 18px; left: var(--edge);
+        position: absolute; top: 18px; left: max(18px, var(--safe-left));
         display: flex; align-items: center; gap: 10px; padding: 8px 14px; border-radius: 11px;
         background: rgba(14, 19, 26, 0.84); border: 1px solid rgba(255, 255, 255, 0.14);
         backdrop-filter: blur(8px); box-shadow: 0 4px 18px rgba(0, 0, 0, 0.34);
@@ -58,7 +68,7 @@
       #clock-date { color: var(--dim); font-size: 12px; font-weight: 560; }
       #clock-pill .sep { width: 1px; height: 14px; background: var(--line); }
 
-      #place { position: absolute; left: var(--edge); bottom: 18px; width: 212px; display: flex; flex-direction: column; align-items: center; }
+      #place { position: absolute; left: max(18px, var(--safe-left)); bottom: 18px; width: 212px; display: flex; flex-direction: column; align-items: center; }
       #minimap {
         width: 208px; height: 208px; border-radius: 50%;
         border: 3px solid rgba(226, 234, 244, 0.24);
@@ -81,61 +91,36 @@
       }
 
       #speed {
-        position: absolute; right: max(20px, env(safe-area-inset-right)); bottom: 18px;
-        width: 176px; height: 176px; border-radius: 50%;
-        background: radial-gradient(circle at 50% 42%, rgba(24, 31, 41, 0.9), rgba(11, 15, 21, 0.92));
-        border: 2px solid rgba(226, 234, 244, 0.18);
-        backdrop-filter: blur(8px);
-        box-shadow: 0 8px 28px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.1);
-        display: grid; place-items: center;
+        position: absolute; right: max(20px, var(--safe-right)); bottom: 18px;
+        width: 140px; height: 140px; border-radius: 50%;
+        background: rgba(14, 19, 26, 0.84); border: 1px solid rgba(255, 255, 255, 0.14);
+        backdrop-filter: blur(8px); box-shadow: 0 8px 28px rgba(0, 0, 0, 0.4);
+        display: grid; place-content: center; justify-items: center;
       }
-      #speedo-svg { width: 172px; height: 172px; overflow: visible; }
-      #speed-center {
-        position: absolute; inset: 0; display: flex; flex-direction: column;
-        align-items: center; justify-content: center; padding-top: 22px; pointer-events: none;
-      }
+      #speed svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+      #speed-arc { transition: stroke-dasharray 0.08s linear; }
       #speed-value {
-        font-size: 40px; font-weight: 780; line-height: 0.96; letter-spacing: -0.03em;
-        font-variant-numeric: tabular-nums; color: #f6f8fa;
-        text-shadow: 0 2px 10px rgba(0, 0, 0, 0.65);
+        font-size: 46px; font-weight: 740; line-height: 1; letter-spacing: -0.03em;
+        font-variant-numeric: tabular-nums;
       }
-      #speed-meta { display: flex; align-items: center; gap: 6px; margin-top: 4px; }
-      #speed-unit { font-size: 11px; font-weight: 680; letter-spacing: 0.06em; text-transform: uppercase; color: #9db0bf; }
-      #gear {
-        display: inline-grid; place-items: center; min-width: 24px; height: 22px; padding: 0 6px;
-        font-size: 12px; font-weight: 780; border-radius: 6px;
-        background: rgba(46, 230, 210, 0.18); border: 1px solid rgba(46, 230, 210, 0.45); color: #7af5e8;
-      }
+      #speed-unit { font-size: 13px; font-weight: 600; color: #9db0bf; }
 
       #status-wrap {
-        position: absolute; top: 18px; right: max(20px, env(safe-area-inset-right));
+        position: absolute; top: 18px; right: max(20px, var(--safe-right));
         display: flex; flex-direction: column; align-items: flex-end; gap: 7px;
       }
       #status {
-        display: flex; align-items: center; gap: 12px; padding: 8px 13px; border-radius: 11px;
+        display: flex; align-items: center; gap: 10px; padding: 8px 14px; border-radius: 11px;
         background: rgba(14, 19, 26, 0.84); border: 1px solid rgba(255, 255, 255, 0.14);
-        backdrop-filter: blur(8px); box-shadow: 0 4px 18px rgba(0, 0, 0, 0.34); font-size: 13px; font-weight: 650;
+        backdrop-filter: blur(8px); box-shadow: 0 4px 18px rgba(0, 0, 0, 0.34); font-size: 13px;
       }
-      #mode-badge {
-        padding: 2px 8px; border-radius: 6px; font-size: 11.5px; font-weight: 740; letter-spacing: 0.02em;
-        background: rgba(46, 230, 210, 0.16); color: #7af5e8; border: 1px solid rgba(46, 230, 210, 0.32);
-      }
-      #mode-badge.rules {
-        background: rgba(255, 176, 32, 0.16); color: #ffd478; border-color: rgba(255, 176, 32, 0.35);
-      }
-      #cond-box { display: flex; align-items: center; gap: 8px; }
-      #cond-bar {
-        width: 68px; height: 7px; border-radius: 99px; background: rgba(255, 255, 255, 0.14);
-        overflow: hidden;
-      }
-      #cond-fill {
-        height: 100%; width: 100%; border-radius: 99px; background: var(--ok);
-        transition: width 0.2s, background-color 0.2s;
-      }
-      #cond-value { font-variant-numeric: tabular-nums; min-width: 34px; text-align: right; }
-      #status .sep { width: 1px; height: 15px; background: var(--line); }
-      #cash-box { display: flex; align-items: baseline; gap: 6px; color: var(--dim); }
-      #cash-value { color: var(--ok); font-variant-numeric: tabular-nums; font-size: 14px; font-weight: 720; }
+      #mode-dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; background: #2ee6d2; box-shadow: 0 0 10px rgba(46, 230, 210, 0.6); }
+      #mode-dot.rules { background: #ffb020; box-shadow: 0 0 10px rgba(255, 176, 32, 0.6); }
+      #mode-name, #cond-value { color: #d6e2ec; font-weight: 620; font-variant-numeric: tabular-nums; }
+      #cond-value.worn { color: var(--warn); }
+      #cond-value.bad { color: var(--bad); }
+      #status .sep { width: 1px; height: 14px; background: var(--line); }
+      #cash-value { font-variant-numeric: tabular-nums; font-size: 14px; font-weight: 740; letter-spacing: 0.01em; }
       #cash-value.low { color: #ffad66; }
       #money-feed {
         display: flex; flex-direction: column; align-items: flex-end; gap: 5px;
@@ -203,10 +188,11 @@
       #intro {
         position: absolute; left: 50%; top: 18px; transform: translateX(-50%); width: max-content;
         padding: 11px 18px; border-radius: 10px; background: var(--ink);
-        display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 18px; max-width: calc(100vw - 36px);
+        display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 18px; max-width: calc(var(--w) - 36px);
         transition: opacity 0.6s;
       }
       #intro.gone { opacity: 0; }
+      @media (max-width: 1400px) { body:not(.touch-mode) #intro { top: 70px; } }
 
       #toast {
         position: absolute; top: 19%; left: 50%; transform: translate(-50%, -10px);
@@ -221,7 +207,7 @@
       .card { background: var(--ink); border-radius: 12px; box-shadow: 0 10px 34px rgba(0, 0, 0, 0.35); }
       #prompt {
         position: absolute; left: 50%; top: 18px; transform: translateX(-50%);
-        width: min(430px, calc(100vw - 40px)); padding: 16px 20px 17px; border-top: 4px solid var(--race);
+        width: min(430px, calc(var(--w) - 40px)); padding: 16px 20px 17px; border-top: 4px solid var(--race);
         pointer-events: auto; cursor: pointer;
       }
       #prompt.car { border-top-color: var(--gate); }
@@ -253,7 +239,7 @@
 
       #result {
         position: absolute; top: 50%; left: 50%; transform: translate(-50%, -54%);
-        width: min(440px, calc(100vw - 40px)); padding: 24px 28px 22px; text-align: center;
+        width: min(440px, calc(var(--w) - 40px)); padding: 24px 28px 22px; text-align: center;
       }
       #result-place { font-size: 16px; font-weight: 700; color: var(--race); margin-top: 2px; }
       #result-time { font-size: 60px; font-weight: 770; letter-spacing: -0.03em; line-height: 1.12; font-variant-numeric: tabular-nums; }
@@ -292,7 +278,7 @@
         background: rgba(11, 15, 22, 0.88); backdrop-filter: blur(10px);
       }
       #map-close {
-        position: fixed; top: max(14px, env(safe-area-inset-top)); right: max(16px, env(safe-area-inset-right));
+        position: fixed; top: max(14px, var(--safe-top)); right: max(16px, var(--safe-right));
         z-index: 6; font: inherit; font-size: 14px; font-weight: 720; color: var(--text);
         padding: 7px 14px; border-radius: 9px; background: rgba(22, 30, 40, 0.92);
         border: 1px solid rgba(255, 255, 255, 0.24); cursor: pointer; pointer-events: auto;
@@ -301,7 +287,7 @@
       #owned li.car-pick:hover { background: rgba(255, 255, 255, 0.08); }
       #owned li.car-pick.active { background: rgba(46, 230, 210, 0.14); }
       #map-panel .sheet { display: flex; gap: 22px; align-items: center; padding: 10px 16px; }
-      #fullmap { width: min(660px, 84vh, 52vw); height: auto; aspect-ratio: 1; border-radius: 14px; border: 2px solid rgba(226, 234, 244, 0.22); box-shadow: 0 14px 40px rgba(0, 0, 0, 0.55); }
+      #fullmap { width: min(660px, calc(var(--h) * 0.84), calc(var(--w) * 0.52)); height: auto; aspect-ratio: 1; border-radius: 14px; border: 2px solid rgba(226, 234, 244, 0.22); box-shadow: 0 14px 40px rgba(0, 0, 0, 0.55); }
       #map-panel h2 { margin: 6px 0 3px; font-size: 14px; font-weight: 720; letter-spacing: 0.01em; color: #dbe6f0; }
       #map-panel h2:first-child { margin-top: 0; }
       #map-panel .side { width: 390px; font-size: 12.5px; line-height: 1.3; }
@@ -331,23 +317,26 @@
       body.touch-mode #touch-controls { display: block; }
 
       #touch-actions {
-        position: absolute; top: calc(max(10px, env(safe-area-inset-top)) + 42px);
-        right: max(10px, env(safe-area-inset-right));
-        display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; max-width: 240px;
+        position: absolute; top: calc(max(10px, var(--safe-top)) + 40px);
+        right: max(10px, var(--safe-right));
+        display: flex; justify-content: flex-end; gap: 6px;
       }
+      #touch-tray { position: absolute; top: calc(100% + 6px); right: 0; width: max-content; display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
       .t-act {
         pointer-events: auto; touch-action: manipulation; font: inherit;
         font-size: 12px; font-weight: 720; color: #edf3f8;
-        padding: 7px 11px; border-radius: 9px; min-height: 34px;
+        padding: 0 12px; border-radius: 10px; min-height: 44px; min-width: 44px;
         background: rgba(14, 19, 26, 0.78); border: 1px solid rgba(255, 255, 255, 0.18);
         backdrop-filter: blur(6px); box-shadow: 0 3px 12px rgba(0, 0, 0, 0.35);
       }
+      #touch-full svg { display: block; margin: auto; }
+      #touch-menu[aria-expanded="true"] { background: rgba(255, 255, 255, 0.24); }
       .t-act:active { background: rgba(255, 255, 255, 0.22); transform: scale(0.96); }
       .t-act.active-taxi { background: rgba(255, 212, 59, 0.28); border-color: rgba(255, 212, 59, 0.72); color: #ffe788; }
 
       #touch-steer {
-        position: absolute; left: max(14px, env(safe-area-inset-left));
-        bottom: max(14px, env(safe-area-inset-bottom));
+        position: absolute; left: max(14px, var(--safe-left));
+        bottom: max(14px, var(--safe-bottom));
         display: flex; gap: 10px; pointer-events: auto; touch-action: none;
       }
       .t-steer-btn {
@@ -380,8 +369,8 @@
       #touch-steer.slider-mode #touch-slider { display: flex; }
 
       #touch-pedals {
-        position: absolute; right: max(14px, env(safe-area-inset-right));
-        bottom: max(14px, env(safe-area-inset-bottom));
+        position: absolute; right: max(14px, var(--safe-right));
+        bottom: max(14px, var(--safe-bottom));
         display: flex; flex-direction: column; align-items: flex-end; gap: 8px;
       }
       #touch-drift {
@@ -410,17 +399,18 @@
 
       /* Mobile responsive HUD rearrangement (zero overlap with touch controls) */
       body.touch-mode #clock-pill {
-        top: max(10px, env(safe-area-inset-top)); left: max(10px, env(safe-area-inset-left));
+        top: max(10px, var(--safe-top)); left: max(10px, var(--safe-left));
         padding: 5px 10px; gap: 7px; font-size: 11.5px;
       }
       body.touch-mode #clock-time { font-size: 12px; }
       body.touch-mode #status-wrap {
-        top: max(10px, env(safe-area-inset-top)); right: max(10px, env(safe-area-inset-right));
+        top: max(10px, var(--safe-top)); right: max(10px, var(--safe-right));
       }
-      body.touch-mode #status { padding: 5px 10px; gap: 8px; font-size: 12px; }
+      body.touch-mode #status { padding: 5px 10px; gap: 7px; font-size: 11.5px; }
+      body.touch-mode #cash-value { font-size: 12px; }
       body.touch-mode #place {
-        top: calc(max(10px, env(safe-area-inset-top)) + 40px);
-        left: max(10px, env(safe-area-inset-left));
+        top: calc(max(10px, var(--safe-top)) + 40px);
+        left: max(10px, var(--safe-left));
         bottom: auto; width: 112px;
       }
       body.touch-mode #sign { margin-bottom: 6px; padding: 4px 7px; border-radius: 8px; }
@@ -430,66 +420,108 @@
       body.touch-mode #minimap { width: 104px; height: 104px; border-width: 2px; }
 
       body.touch-mode #speed {
-        width: 98px; height: 98px;
-        left: 50%; right: auto; transform: translateX(-50%);
-        bottom: max(12px, env(safe-area-inset-bottom));
+        width: 96px; height: 96px; right: auto; left: calc(max(14px, var(--safe-left)) + 186px);
+        bottom: max(14px, var(--safe-bottom));
       }
-      body.touch-mode #speedo-svg { width: 96px; height: 96px; }
-      body.touch-mode #speed-center { padding-top: 12px; }
-      body.touch-mode #speed-value { font-size: 24px; }
-      body.touch-mode #speed-unit { font-size: 8.5px; }
-      body.touch-mode #gear { min-width: 18px; height: 16px; font-size: 10px; padding: 0 4px; }
+      body.touch-mode #speed-value { font-size: 31px; }
+      body.touch-mode #speed-unit { font-size: 11px; }
 
       body.touch-mode #taxi-bar,
       body.touch-mode #police-bar,
       body.touch-mode #race-bar {
-        top: max(10px, env(safe-area-inset-top));
-        padding: 6px 11px; gap: 9px; max-width: calc(100vw - 270px);
+        top: max(10px, var(--safe-top));
+        padding: 6px 11px; gap: 9px; max-width: calc(var(--w) - 420px);
       }
       body.touch-mode #taxi-dest { font-size: 12.5px; }
       body.touch-mode #taxi-sub, body.touch-mode #taxi-fare { font-size: 10.5px; }
       body.touch-mode #taxi-arrow { width: 24px; height: 24px; }
-      body.touch-mode #intro { top: auto; bottom: 132px; font-size: 12px; padding: 7px 12px; }
+      body.touch-mode #intro { top: auto; bottom: 124px; font-size: 12px; padding: 7px 12px; }
       body.touch-mode #toast-title { font-size: 26px; }
       body.touch-mode #toast-detail { font-size: 14px; }
+      body.touch-mode .foot kbd { display: none; }
+      body.touch-mode #prompt-action::before { content: "Tap: "; }
       body.touch-mode #map-panel dl { display: none; }
       body.touch-mode #map-controls-heading { display: none; }
 
-      /* Portrait phone: keep speedometer neatly above pedals so bottom steering & pedals have room */
-      @media (orientation: portrait) and (max-width: 560px) {
-        body.touch-mode #clock-date, body.touch-mode #clock-pill .sep { display: none; }
-        body.touch-mode #speed {
-          left: auto; transform: none;
-          right: max(14px, env(safe-area-inset-right));
-          bottom: calc(max(14px, env(safe-area-inset-bottom)) + 154px);
-        }
-        body.touch-mode #taxi-bar,
-        body.touch-mode #police-bar,
-        body.touch-mode #race-bar {
-          top: calc(max(10px, env(safe-area-inset-top)) + 190px);
-          width: calc(100vw - 24px); max-width: calc(100vw - 24px); justify-content: space-between;
-        }
-        body.touch-mode .t-steer-btn { width: 72px; height: 70px; }
-        body.touch-mode #touch-brake { width: 66px; height: 74px; }
-        body.touch-mode #touch-gas { width: 74px; height: 94px; }
+      /* Phones: only what you need while driving, tucked into the corners. */
+      body.phone #clock-pill {
+        top: max(8px, var(--safe-top)); left: calc(max(10px, var(--safe-left)) + 88px);
+        padding: 4px 9px; gap: 6px;
       }
-      @media (orientation: landscape) and (max-height: 440px) {
-        body.touch-mode #clock-date, body.touch-mode #clock-pill .sep { display: none; }
-        body.touch-mode #place { top: calc(max(8px, env(safe-area-inset-top)) + 34px); }
-        body.touch-mode #sign { display: none; }
-        body.touch-mode #minimap { width: 92px; height: 92px; }
-        /* Tuck speedometer neatly beside left steering so the car stays completely unobstructed */
-        body.touch-mode #speed {
-          left: calc(max(14px, env(safe-area-inset-left)) + 184px);
-          transform: none; width: 84px; height: 84px;
-          bottom: max(10px, env(safe-area-inset-bottom));
-        }
-        body.touch-mode #speedo-svg { width: 82px; height: 82px; }
-        body.touch-mode #speed-value { font-size: 21px; }
-        body.touch-mode .t-steer-btn { width: 74px; height: 66px; }
-        body.touch-mode #touch-brake { width: 68px; height: 70px; }
-        body.touch-mode #touch-gas { width: 76px; height: 90px; }
+      body.phone #clock-date, body.phone #clock-phase, body.phone #clock-pill .sep, body.phone #sign { display: none; }
+      body.phone #place { top: max(8px, var(--safe-top)); width: 80px; }
+      body.phone #minimap { width: 80px; height: 80px; }
+      body.phone #status-wrap { top: max(8px, var(--safe-top)); gap: 5px; }
+      body.phone #status { padding: 4px 9px; }
+      /* Notes about money sit left of the buttons, not under them. */
+      body.phone #money-feed { margin-right: 108px; }
+      body.phone .money-chip { padding: 3px 8px; font-size: 11px; }
+      body.phone #touch-actions { top: calc(max(8px, var(--safe-top)) + 32px); }
+      body.phone .t-act { font-size: 11.5px; min-height: 40px; background: rgba(14, 19, 26, 0.6); }
+      body.phone .t-steer-btn {
+        width: 66px; height: 60px; font-size: 21px; border-radius: 14px; border-width: 1.5px;
+        background: rgba(14, 19, 26, 0.45);
       }
+      body.phone .t-steer-btn.pressed { background: rgba(46, 230, 210, 0.3); }
+      body.phone #touch-steer { gap: 8px; }
+      body.phone #touch-slider { width: 150px; height: 58px; }
+      body.phone #touch-slider-thumb { width: 44px; height: 44px; }
+      body.phone #touch-pedals { gap: 6px; }
+      body.phone #touch-pedal-row { gap: 8px; }
+      body.phone .t-pedal { background: rgba(14, 19, 26, 0.45); font-size: 11px; border-width: 1.5px !important; border-radius: 14px; }
+      body.phone #touch-brake { width: 60px; height: 62px; }
+      body.phone #touch-gas { width: 66px; height: 78px; }
+      body.phone #touch-drift { padding: 0 16px; min-height: 40px; display: grid; place-items: center; font-size: 11px; background: rgba(14, 19, 26, 0.45); border-width: 1.5px; }
+      body.phone #touch-brake.pressed { background: rgba(255, 92, 108, 0.34); }
+      body.phone #touch-gas.pressed { background: rgba(46, 230, 210, 0.32); }
+      body.phone #touch-drift.pressed { background: rgba(255, 176, 32, 0.34); }
+      /* Speed is just the number, beside the steering. */
+      body.phone #speed {
+        left: calc(max(14px, var(--safe-left)) + 158px); width: auto; height: auto; min-width: 44px;
+        background: none; border: 0; box-shadow: none; backdrop-filter: none;
+        text-shadow: 0 1px 8px rgba(0, 0, 0, 0.8);
+      }
+      body.phone #speed svg { display: none; }
+      body.phone #speed-value { font-size: 28px; }
+      body.phone #speed-unit { color: #e3eaf0; }
+      body.phone #taxi-bar, body.phone #police-bar, body.phone #race-bar {
+        top: max(8px, var(--safe-top)); padding: 4px 10px; gap: 9px; max-width: calc(var(--w) - 360px);
+      }
+      body.phone #taxi-tag, body.phone #taxi-sub, body.phone #police-hint, body.phone #race-aim { display: none; }
+      body.phone #taxi-dest { font-size: 12px; }
+      body.phone #taxi-dist { font-size: 12.5px; }
+      body.phone #taxi-fare { font-size: 10px; }
+      body.phone #police-label { font-size: 12px; white-space: nowrap; }
+      body.phone #race-time { font-size: 19px; min-width: 70px; }
+      body.phone #race-arrow { width: 26px; height: 26px; }
+      body.phone #race-bar .big { font-size: 13px; white-space: nowrap; }
+      body.phone #race-bar small { font-size: 10px; }
+      body.phone #race-distance { min-width: 48px; }
+      body.phone #intro { bottom: auto; top: max(8px, var(--safe-top)); padding: 5px 12px; gap: 2px 14px; max-width: calc(var(--w) - 340px); }
+      body.phone #paused { top: 40%; padding: 9px 16px; font-size: 14px; }
+      body.phone #toast { top: 17%; }
+      body.phone #toast-title { font-size: 21px; }
+      body.phone #toast-detail { font-size: 12.5px; }
+      body.phone #count { font-size: 100px; }
+      body.phone #prompt { top: 48px; width: 270px; padding: 9px 14px 10px; border-top-width: 3px; }
+      body.phone #taxi-bar:not([hidden]) ~ #prompt { top: 56px; }
+      body.phone #prompt h2 { font-size: 15px; }
+      body.phone #prompt p { font-size: 11.5px; margin: 2px 0 6px; line-height: 1.3; }
+      body.phone #prompt .foot { font-size: 12px; }
+      body.phone #result {
+        width: min(480px, calc(var(--w) - 40px)); max-height: calc(var(--h) - 20px); overflow-y: auto;
+        transform: translate(-50%, -50%); padding: 12px 20px; pointer-events: auto; touch-action: pan-x pan-y;
+      }
+      body.phone #result-time { font-size: 32px; }
+      body.phone #result-medal { font-size: 14px; }
+      body.phone #result h2 { font-size: 17px; }
+      body.phone #result-place { font-size: 13px; }
+      body.phone #result-note { margin: 2px 0 8px; font-size: 12px; }
+      body.phone #result-standings { margin-bottom: 10px; padding-top: 7px; gap: 2px; font-size: 12px; }
+      body.phone #map-panel .sheet { gap: 16px; align-items: flex-start; padding: 8px max(12px, var(--safe-right)) 8px max(12px, var(--safe-left)); }
+      body.phone #fullmap { width: calc(var(--h) - 16px); position: sticky; top: 8px; }
+      body.phone #map-panel .side { width: min(390px, calc(var(--w) - var(--h) - 40px)); padding-top: 44px; }
+      body.sideways #map-panel { touch-action: pan-x pan-y; }
       #boot {
         position: fixed; inset: 0; z-index: 10; display: grid; place-content: center; justify-items: center;
         gap: 6px; background: #1a2024; color: var(--dim);
@@ -502,7 +534,7 @@
         #race-arrow { width: 36px; height: 36px; }
         #count { font-size: 120px; }
       }
-      @media (max-width: 760px) {
+      @media (max-width: 760px) and (pointer: fine) {
         #map-panel .sheet { flex-direction: column; }
         #fullmap { width: 80vw; }
         #map-panel .side { width: min(350px, 88vw); }
@@ -516,7 +548,7 @@
       }
       #perf { top: 10px; left: 10px; min-width: 208px; }
       #telemetry { bottom: 10px; left: 10px; min-width: 208px; }
-      #tuning { top: 10px; right: 10px; width: 300px; max-height: calc(100vh - 20px); overflow-y: auto; overscroll-behavior: contain; }
+      #tuning { top: 10px; right: 10px; width: 300px; max-height: calc(var(--h) - 20px); overflow-y: auto; overscroll-behavior: contain; }
       #gfx { bottom: 10px; right: 324px; width: 220px; }
       .panel .row { display: flex; justify-content: space-between; gap: 12px; white-space: nowrap; }
       .panel .row > span:first-child { color: var(--dim); }
@@ -555,32 +587,21 @@
         <canvas id="minimap" role="img" aria-label="GPS minimap with compass"></canvas>
       </div>
       <div id="speed" aria-label="Speedometer">
-        <svg id="speedo-svg" viewBox="0 0 180 180" aria-hidden="true">
-          <g id="speedo-ticks"></g>
-          <path id="rpm-track" fill="none" stroke="rgba(255,255,255,0.08)" stroke-width="4" stroke-linecap="round" />
-          <path id="rpm-arc" fill="none" stroke="#ff9f43" stroke-width="4" stroke-linecap="round" />
-          <path id="speed-track" fill="none" stroke="rgba(255,255,255,0.12)" stroke-width="9" stroke-linecap="round" />
-          <path id="speed-arc" fill="none" stroke="#2ee6d2" stroke-width="9" stroke-linecap="round" />
-          <g id="speed-needle" transform="rotate(-120 90 90)">
-            <polygon points="90,26 93,94 87,94" fill="#ff4f5a" />
-            <circle cx="90" cy="90" r="7" fill="#e6edf3" stroke="#141c24" stroke-width="2" />
-          </g>
+        <svg viewBox="0 0 140 140" fill="none" stroke-width="6" stroke-linecap="round" aria-hidden="true">
+          <path d="M28.99 111.01 A58 58 0 1 1 111.01 111.01" stroke="rgba(255,255,255,0.13)" />
+          <path id="speed-arc" d="M28.99 111.01 A58 58 0 1 1 111.01 111.01" pathLength="100" stroke="#2ee6d2" stroke-dasharray="0 200" />
         </svg>
-        <div id="speed-center">
-          <div id="speed-value">0</div>
-          <div id="speed-meta"><span id="speed-unit">km/h</span><span id="gear">1</span></div>
-        </div>
+        <span id="speed-value">0</span>
+        <span id="speed-unit">km/h</span>
       </div>
       <div id="status-wrap">
         <div id="status">
-          <span id="mode-badge">Chill</span>
+          <span id="mode-dot" aria-hidden="true"></span>
+          <span id="mode-name">Chill</span>
           <span class="sep" id="cond-sep" aria-hidden="true"></span>
-          <div id="cond-box">
-            <div id="cond-bar"><div id="cond-fill"></div></div>
-            <span id="cond-value">100%</span>
-          </div>
+          <span id="cond-value">Car 100%</span>
           <span class="sep" aria-hidden="true"></span>
-          <div id="cash-box"><span id="cash-value">$500</span></div>
+          <span id="cash-value">$500</span>
         </div>
         <div id="money-feed" role="status" aria-live="polite"></div>
       </div>
@@ -643,12 +664,18 @@
 
     <div id="touch-controls" aria-label="Touch driving controls">
       <div id="touch-actions">
-        <button id="touch-map" class="t-act" type="button">Map</button>
-        <button id="touch-cam" class="t-act" type="button">Cam</button>
-        <button id="touch-horn" class="t-act" type="button">Horn</button>
-        <button id="touch-taxi" class="t-act" type="button">Taxi</button>
-        <button id="touch-reset" class="t-act" type="button">Road</button>
-        <button id="touch-car" class="t-act" type="button" hidden>Car</button>
+        <div id="touch-tray" hidden>
+          <button id="touch-map" class="t-act" type="button">Map</button>
+          <button id="touch-cam" class="t-act" type="button">Camera</button>
+          <button id="touch-horn" class="t-act" type="button">Horn</button>
+          <button id="touch-taxi" class="t-act" type="button">Taxi</button>
+          <button id="touch-reset" class="t-act" type="button">Unstick</button>
+          <button id="touch-car" class="t-act" type="button" hidden>Car</button>
+        </div>
+        <button id="touch-full" class="t-act" type="button" aria-label="Full screen">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M1 5.5V1h4.5M10.5 1H15v4.5M15 10.5V15h-4.5M5.5 15H1v-4.5" /></svg>
+        </button>
+        <button id="touch-menu" class="t-act" type="button" aria-expanded="false" aria-controls="touch-tray">Menu</button>
       </div>
       <div id="touch-steer" aria-label="Steering">
         <div id="touch-left" class="t-steer-btn" role="button" aria-label="Steer left">◀</div>

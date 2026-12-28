@@ -52,6 +52,7 @@ import {
 } from "./places/route";
 import type { PlayerProbe } from "./city/traffic";
 import { districtAt } from "./city/layout";
+import { measureView, view } from "./screen";
 import { installNightLights, lampsOff, setTunnelLight } from "./city/night-lights";
 import { LAND_EAST, LAND_NORTH, areaAt, nearestAnyRoad, nearestRoadIncludingClimb } from "./city/roads";
 
@@ -99,7 +100,7 @@ async function boot(): Promise<void> {
     });
     r.outputColorSpace = THREE.SRGBColorSpace;
     r.setPixelRatio(basePixelRatio * renderScale);
-    r.setSize(innerWidth, innerHeight);
+    r.setSize(view.width, view.height);
     document.body.append(r.domElement);
     return r;
   };
@@ -208,7 +209,7 @@ async function boot(): Promise<void> {
   const ghost = new GhostReplay();
   ghost.addTo(player);
 
-  const chase = new ChaseCamera(innerWidth / innerHeight);
+  const chase = new ChaseCamera(view.width / view.height);
   const input = new Input();
   const audio = new CarAudio();
   const ui = new GameUi();
@@ -511,9 +512,11 @@ async function boot(): Promise<void> {
   };
   input.onPress("KeyM", toggleMapPanel);
 
+  let touchReady = false;
   const touch = new TouchControls(input, {
-    onEnable: () => map.resize(),
-    onDisable: () => map.resize(),
+    onEnable: () => touchReady && onViewportResize(),
+    onDisable: () => onViewportResize(),
+    onNoFullscreen: () => ui.toast("Add to Home Screen", "In the Share menu. It opens full screen from there."),
     onFirstGesture: () => {
       audio.start();
       bumpActivity();
@@ -747,12 +750,15 @@ async function boot(): Promise<void> {
   const onViewportResize = () => {
     basePixelRatio = effectivePixelRatio(preset);
     renderer.setPixelRatio(basePixelRatio * renderScale);
-    renderer.setSize(innerWidth, innerHeight);
-    chase.resize(innerWidth / innerHeight);
+    measureView(touch.active);
+    renderer.setSize(view.width, view.height);
+    chase.resize(view.width / view.height);
     map.resize();
     if (stopped && !ui.mapOpen) renderer.render(renderScene(), chase.camera);
   };
   addEventListener("resize", onViewportResize);
+  touchReady = true;
+  onViewportResize();
   addEventListener("orientationchange", () => setTimeout(onViewportResize, 120));
 
   // --- Simulation ----------------------------------------------------------
@@ -1320,7 +1326,7 @@ async function boot(): Promise<void> {
     }
 
     const yaw = headingYaw();
-    ui.drive(vehicle.telemetry.speed, vehicle.telemetry.gear, vehicle.telemetry.rpm);
+    ui.drive(vehicle.telemetry.speed);
     ui.heading(yaw);
     ui.clock(weather.formattedTime, weather.phaseName, weather.formattedDate, weather.rain);
     touch.syncQuickButtons(cityPlace?.taxi.onDuty ?? false, garage.owned.length);
