@@ -114,9 +114,12 @@ export class CarInterior {
     this.root.add(panel);
   }
 
-  /** `steer` is how far the front wheels are turned, in radians. */
-  update(steer: number, rpm: number, speed: number, dt: number): void {
-    this.turned += (steer * 4.2 - this.turned) * (1 - Math.exp(-dt * 16));
+  /** `steerNorm` is normalized lock (-1..+1), turning the wheel up to ±260° at city speeds and ±135° at high speed. */
+  update(steerNorm: number, rpm: number, speed: number, dt: number): void {
+    const speedBlend = Math.min(1, speed / 42);
+    const maxTurn = THREE.MathUtils.lerp(Math.PI * 1.45, Math.PI * 0.78, speedBlend);
+    const target = steerNorm * maxTurn;
+    this.turned += (target - this.turned) * (1 - Math.exp(-dt * 14));
     // Turns about its own column, whatever the tilt.
     this.steering.rotation.z = -this.turned;
     const at = (share: number) => SWEEP / 2 - Math.min(1, Math.max(0, share)) * SWEEP;

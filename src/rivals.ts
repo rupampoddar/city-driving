@@ -39,6 +39,22 @@ const PROFILES: readonly RivalProfile[] = [
 
 const HOLD: InputState = { steer: 0, throttle: 0, brake: 0, handbrake: 1, analog: true };
 const PARK_Y = -120;
+const DIFFICULTY_KEY = "city-driving.difficulty.v1";
+
+export type RivalDifficulty = "easy" | "normal" | "hard";
+const DIFF_ORDER: readonly RivalDifficulty[] = ["easy", "normal", "hard"];
+const DIFF_PACE: Record<RivalDifficulty, number> = { easy: 0.86, normal: 1.0, hard: 1.14 };
+
+function classPaceFor(car?: CarSpec): number {
+  switch (car?.id) {
+    case "hypercar": return 1.5;
+    case "supercar": return 1.4;
+    case "gt": return 1.28;
+    case "coupe": return 1.18;
+    case "muscle": return 1.08;
+    default: return 1.0;
+  }
+}
 
 export interface RaceStanding {
   readonly name: string;
@@ -89,11 +105,13 @@ const _quat = new THREE.Quaternion();
 const _fwd = new THREE.Vector3();
 
 export class Rivals {
+  difficulty: RivalDifficulty = loadDifficulty();
   private readonly cars: RivalCar[] = [];
   private race: RaceDef | null = null;
   private active = false;
   private runSeed = 1;
   private seconds = 0;
+  private classPace = 1;
 
   constructor(
     scene: THREE.Scene,
@@ -146,6 +164,15 @@ export class Rivals {
     return this.active;
   }
 
+  cycleDifficulty(): RivalDifficulty {
+    const next = DIFF_ORDER[(DIFF_ORDER.indexOf(this.difficulty) + 1) % DIFF_ORDER.length];
+    this.difficulty = next;
+    try {
+      localStorage.setItem(DIFFICULTY_KEY, next);
+    } catch {}
+    return next;
+  }
+
   /** Probes for Traffic and Pedestrians while a race is active. */
   probes(): readonly PlayerProbe[] {
     return this.active ? this.cars.map((c) => c.probe) : [];
@@ -165,10 +192,11 @@ export class Rivals {
   }
 
   /** Line all four rivals up on a compact grid inside Traffic.clear's 34 m radius. */
-  begin(race: RaceDef, seedOffset?: number): void {
+  begin(race: RaceDef, seedOffset?: number, playerCar?: CarSpec): void {
     this.race = race;
     this.active = true;
     this.seconds = 0;
+    this.classPace = classPaceFor(playerCar);
     const run = seedOffset ?? this.runSeed++;
     const rand = makeRandom(7109 + run * 977 + hashStr(race.id));
 
@@ -258,7 +286,8 @@ export class Rivals {
         continue;
       }
       const input = this.driveControl(car, dt, playerPos, playerDone, traffic, drawbridge);
-      car.vehicle.update(input, dt);
+      const engineScale = Math.min(2.0, this.classPace * DIFF_PACE[this.difficulty]);
+      car.vehicle.update(input, dt, 1 + Math.max(0, this.classPace - 1) * 0.45, engineScale);
       car.lastBraking = input.brake > 0.05 || input.handbrake > 0.5;
     }
   }
@@ -457,14 +486,15 @@ export class Rivals {
     const paceScale = gapCp > 0 ? Math.min(1.05, 1 + gapCp * 0.025) : gapCp < 0 ? Math.max(0.96, 1 + gapCp * 0.015) : 1;
 
     const isClimb = this.race?.id === "climb";
-    let want = (isClimb ? car.profile.topSpeed * 0.58 : car.profile.topSpeed) * paceScale * car.paceJitter;
+    const scale = paceScale * DIFF_PACE[this.difficulty] * this.classPace;
+    let want = (isClimb ? car.profile.topSpeed * 0.58 : car.profile.topSpeed) * scale * car.paceJitter;
 
     // Look ahead to next turn and brake smoothly before corners.
     const after = car.path[car.pathIndex + 1];
     if (after) {
       const nextBearing = Math.atan2(after.x - wp.x, -(after.z - wp.z));
       const turn = Math.abs(wrapAngle(nextBearing - bearing));
-      const baseCorner = isClimb ? car.profile.cornerSpeed * 0.88 : car.profile.cornerSpeed;
+      const baseCorner = (isClimb ? car.profile.cornerSpeed * 0.88 : car.profile.cornerSpeed) * Math.min(1.25, 0.85 + this.classPace * 0.15) * (0.9 + DIFF_PACE[this.difficulty] * 0.1);
       const through = turn > 0.75 ? baseCorner : turn > 0.3 ? baseCorner * 1.45 : want;
       const decel = car.mistakeTimer > 0 ? car.profile.brakeRate * 1.35 : car.profile.brakeRate;
       want = Math.min(want, Math.sqrt(through * through + 2 * decel * Math.max(0, distance - 12)));
@@ -785,6 +815,14 @@ function remainingDistance(race: RaceDef, pos: THREE.Vector3, collected: readonl
 
 function wrapAngle(a: number): number {
   return Math.atan2(Math.sin(a), Math.cos(a));
+}
+
+function loadDifficulty(): RivalDifficulty {
+  try {
+    const v = localStorage.getItem(DIFFICULTY_KEY);
+    if (v === "easy" || v === "normal" || v === "hard") return v;
+  } catch {}
+  return "normal";
 }
 
 function hashStr(s: string): number {

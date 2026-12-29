@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type RAPIER from "@dimforge/rapier3d-compat";
 import { buildSky, HAZE_FAR, HAZE_NEAR, SUN_DIRECTION } from "../city/geometry";
 import { bowl, bowlApproach, bowlHeight, bowlOffset, bowlShoulder, bowlTrackX, desertPlan, jump, jumpMesas, oval, rest, salt, saltRadius, smooth, town, townRoad, trap } from "./desert-features";
@@ -6,10 +7,12 @@ import { DX, DZ, GRID_X, GRID_Z, groundHeight, mesaRadius, sandHeight } from "./
 import { buildStop } from "./desert-stop";
 import { buildCorridorColliders, buildStrip, sign, tunnelSign } from "./highway";
 import { Place } from "./place";
+import { PlaceTraffic } from "./place-traffic";
 import { DESERT_BOUNDS, MOUTH_DESERT, REDROCK_CORRIDOR, TUNNEL_HALF, desertHighway, nearestOn, tunnelRoad } from "./route";
 
 export class DesertPlace extends Place {
   readonly kind = "desert";
+  traffic!: PlaceTraffic;
   private sky!: THREE.Mesh;
 
   *build(rapier: typeof RAPIER): Generator<void> {
@@ -31,6 +34,7 @@ export class DesertPlace extends Place {
     const mesas = [...(desertPlan.mesas ?? []), ...jumpMesas];
     const tile = 12;
     for (let ix = 0; ix < GRID_X; ix += tile) {
+      const colGeos: THREE.BufferGeometry[] = [];
       for (let iz = 0; iz < GRID_Z; iz += tile) {
         const nx = Math.min(tile, GRID_X - ix), nz = Math.min(tile, GRID_Z - iz);
         const geometry = new THREE.PlaneGeometry(nx * DX, nz * DZ, nx, nz).rotateX(-Math.PI / 2);
@@ -49,26 +53,36 @@ export class DesertPlace extends Place {
         }
         geometry.setAttribute("color", new THREE.BufferAttribute(colors, 3));
         geometry.computeVertexNormals();
-        scene.add(new THREE.Mesh(geometry, sand));
+        colGeos.push(geometry);
         if (ix === 0 && iz === 0) yield;
         world.createCollider(rapier.ColliderDesc.trimesh(
           new Float32Array(positions.array), new Uint32Array(geometry.index!.array), rapier.TriMeshFlags.FIX_INTERNAL_EDGES,
         ));
         yield;
       }
+      const merged = mergeGeometries(colGeos);
+      for (const g of colGeos) g.dispose();
+      scene.add(new THREE.Mesh(merged, sand));
     }
     const stone = new THREE.MeshLambertMaterial({ color: 0x9d593e, flatShading: true });
     const chunk = new THREE.DodecahedronGeometry(1);
-    for (const { x, z, size } of desertPlan.rocks) {
-      const rock = new THREE.Mesh(chunk, stone);
+    const rocks = desertPlan.rocks;
+    const rockInst = new THREE.InstancedMesh(chunk, stone, Math.max(1, rocks.length));
+    const dummy = new THREE.Object3D();
+    for (let i = 0; i < rocks.length; i++) {
+      const { x, z, size } = rocks[i];
       const y = groundHeight(x, z);
-      rock.position.set(x, y, z);
-      rock.rotation.set(x * 0.021, z * 0.05, 0.23);
-      rock.scale.set(size, size * 0.65, size * 0.8);
-      scene.add(rock);
+      dummy.position.set(x, y, z);
+      dummy.rotation.set(x * 0.021, z * 0.05, 0.23);
+      dummy.scale.set(size, size * 0.65, size * 0.8);
+      dummy.updateMatrix();
+      rockInst.setMatrixAt(i, dummy.matrix);
       world.createCollider(rapier.ColliderDesc.ball(size * 0.75).setTranslation(x, y - size * 0.2, z));
-      yield;
+      if (i % 12 === 11) yield;
     }
+    rockInst.count = rocks.length;
+    rockInst.instanceMatrix.needsUpdate = true;
+    scene.add(rockInst);
     yield* buildStrip(this, rapier, desertHighway, { openFrom: 3 });
     yield* buildStrip(this, rapier, townRoad, { openFrom: 0, half: 5.5, guide: false, crossing: true });
     yield* buildStrip(this, rapier, oval, {
@@ -93,6 +107,9 @@ export class DesertPlace extends Place {
     sign(this, salt.x - 250, 61, salt.z - 160, true, "Top Speed / Drift");
     yield* buildCorridorColliders(this, rapier, REDROCK_CORRIDOR);
     tunnelSign(this, false);
+    this.traffic = new PlaceTraffic(scene, rapier, world, [
+      { route: desertHighway, count: 8, laneOffset: 3.4, speed: 26 },
+    ]);
   }
 
   render(camera: THREE.Camera): void {

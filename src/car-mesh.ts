@@ -203,14 +203,14 @@ export class CarMesh {
   }
 
   /** Shows the cabin from the driver's seat, or puts it away. */
-  sitInside(inside: boolean, steer = 0, rpm = 0, speed = 0, dt = 0): void {
+  sitInside(inside: boolean, steerNorm = 0, rpm = 0, speed = 0, dt = 0): void {
     if (inside && !this.interior) {
       this.interior = new CarInterior(this.id);
       this.chassis.add(this.interior.root);
     }
     if (!this.interior) return;
     this.interior.root.visible = inside;
-    if (inside) this.interior.update(steer, rpm, speed, dt);
+    if (inside) this.interior.update(steerNorm, rpm, speed, dt);
   }
 
   /** Attaches an accessory (such as a roof lightbar) that moves and tilts with the chassis. */
@@ -222,6 +222,13 @@ export class CarMesh {
   repaint(hex: number): void {
     if (!this.baseColors || !this.paintMask) return;
     this.paintColor = hex;
+    this.applyColors();
+  }
+
+  /** Restores the car's original factory paint coat. */
+  resetPaint(): void {
+    if (!this.baseColors || !this.paintMask) return;
+    this.paintColor = null;
     this.applyColors();
   }
 
