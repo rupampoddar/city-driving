@@ -4,15 +4,20 @@ import { AVENUES, CROSS_STREETS, districtName, type District } from "./city/plan
 import type { CarId } from "./cars";
 
 /**
- * Taxi Driver role (toggleable with J or from the M map panel).
+ * Taxi Driver & Bus Driver roles (toggleable with J or from the M map panel).
  *
- * Picks up waving street-side passengers across city districts, guides you with
- * a live GPS beacon & compass arrow, and pays base fare + distance + smooth-ride
- * tip + on-time bonus. Attaches a glowing magnetic TAXI sign onto your roof!
+ * - In any regular car: Taxi duty mounts a glowing magnetic TAXI sign on the
+ *   roof, spawns waving passengers across city districts, and pays base fare +
+ *   distance + smooth-ride tip + on-time bonus.
+ * - In the Bus: automatically switches to Bus Driver duty (no TAXI sign),
+ *   running Line 1 City Loop across 6 marked roadside bus stops with shelters,
+ *   boarding/alighting passengers, per-stop pay and loop completion bonuses.
  */
 
 const RIDES_KEY = "city-driving.taxi.rides.v1";
+const BUS_STOPS_KEY = "city-driving.bus.stops.v1";
 
+export type DutyMode = "taxi" | "bus";
 export type TaxiPhase = "off" | "searching" | "driving";
 
 export interface TaxiStop {
@@ -21,13 +26,14 @@ export interface TaxiStop {
   readonly x: number;
   readonly y: number;
   readonly z: number;
-  /** Kerb-side standing position for the waving passenger. */
+  /** Kerb-side standing position for waiting passengers / bus shelter. */
   readonly kerbX: number;
   readonly kerbZ: number;
   readonly yaw: number;
 }
 
 export interface TaxiStatus {
+  readonly mode: DutyMode;
   readonly phase: TaxiPhase;
   readonly targetName: string;
   readonly targetDistrict: string;
@@ -36,6 +42,10 @@ export interface TaxiStatus {
   readonly estimatedFare: number;
   readonly tip: number;
   readonly completedRides: number;
+  /** Bus-only route metadata. */
+  readonly stopIndex?: number;
+  readonly stopTotal?: number;
+  readonly passengers?: number;
 }
 
 export interface TaxiMapMarker {
@@ -47,7 +57,7 @@ export interface TaxiMapMarker {
 }
 
 export interface TaxiEvent {
-  readonly kind: "pickup" | "dropoff" | "bump";
+  readonly kind: "pickup" | "dropoff" | "bump" | "bus-stop" | "bus-loop";
   readonly title: string;
   readonly detail: string;
   readonly payout?: number;
@@ -59,6 +69,10 @@ export const ROOF_MOUNT: Record<CarId, readonly [number, number, number]> = {
   offroader: [0, 1.14, 0.12],
   bus: [0, 2.07, -2.2],
   sofa: [0, 0.74, 1.08],
+  coupe: [0, 0.73, 0.46],
+  gt: [0, 0.69, 0.25],
+  supercar: [0, 0.64, 0.14],
+  hypercar: [0, 0.62, 0.1],
 };
 
 const MAX_STOPS = 20;
@@ -73,9 +87,28 @@ const STOP_NAMES: Record<District, readonly string[]> = {
   "Hill Park": ["Hill Park Gate", "Botanical Steps", "Bandstand", "Rose Garden"],
 };
 
+/** Six wide-avenue stops forming Line 1 City Loop for Bus Driver duty. */
+const BUS_LOOP_DEFS: readonly {
+  name: string;
+  x: number;
+  z: number;
+  kerbX: number;
+  kerbZ: number;
+  yaw: number;
+}[] = [
+  { name: "Central Station", x: 5, z: -375, kerbX: 13.5, kerbZ: -375, yaw: -Math.PI / 2 },
+  { name: "Old Town Market", x: -305, z: -195, kerbX: -312.5, kerbZ: -195, yaw: Math.PI / 2 },
+  { name: "Harbour Terminal", x: -295, z: 130, kerbX: -287.5, kerbZ: 130, yaw: -Math.PI / 2 },
+  { name: "Riverside Quay", x: 5, z: 135, kerbX: 13.5, kerbZ: 135, yaw: -Math.PI / 2 },
+  { name: "Eastside Gardens", x: 225, z: -100, kerbX: 232.5, kerbZ: -100, yaw: -Math.PI / 2 },
+  { name: "Downtown Square", x: 55, z: -235, kerbX: 55, kerbZ: -226.5, yaw: Math.PI },
+];
+
 export class TaxiService {
+  mode: DutyMode = "taxi";
   phase: TaxiPhase = "off";
   completedRides: number;
+  completedBusStops: number;
   sessionEarnings = 0;
 
   readonly roofSign: THREE.Group;
@@ -83,14 +116,20 @@ export class TaxiService {
   private readonly signTex: THREE.CanvasTexture;
 
   private readonly stops: TaxiStop[] = [];
+  private readonly busStops: TaxiStop[] = [];
   private readonly markerGroup = new THREE.Group();
   private readonly ringMat: THREE.MeshBasicMaterial;
   private readonly beamMat: THREE.MeshBasicMaterial;
   private readonly passenger = new THREE.Group();
   private readonly rightArm: THREE.Mesh;
+  private readonly busShelter = new THREE.Group();
 
   private currentStop: TaxiStop | null = null;
   private pickupStop: TaxiStop | null = null;
+  private busStopIdx = 0;
+  private busStopsDoneInLoop = 0;
+  private busPassengers = 0;
+  private busSmooth = true;
   private tripDist = 0;
   private tripTime = 0;
   private targetTime = 0;
@@ -107,9 +146,15 @@ export class TaxiService {
     private readonly heightAt: (x: number, z: number) => number,
   ) {
     this.completedRides = Number(readStorage(RIDES_KEY)) || 0;
+    this.completedBusStops = Number(readStorage(BUS_STOPS_KEY)) || 0;
     this.stops = buildCityStops(heightAt);
+    this.busStops = BUS_LOOP_DEFS.map((d) => ({
+      ...d,
+      district: districtName(districtAt(d.x, d.z)),
+      y: heightAt(d.x, d.z),
+    }));
 
-    // --- Magnetic glowing TAXI roof sign (mounted onto player car chassis) ---
+    // --- Magnetic glowing TAXI roof sign (never mounted on the Bus) ---
     this.roofSign = new THREE.Group();
     this.signTex = makeTaxiSignTexture();
     const base = new THREE.Mesh(
@@ -123,8 +168,8 @@ export class TaxiService {
     this.roofSign.add(base, housing);
     this.roofSign.visible = false;
 
-    // --- World pickup / drop-off beacon + waving passenger ---
-    const ringGeo = new THREE.RingGeometry(2.6, 3.6, 28).rotateX(-Math.PI / 2);
+    // --- World pickup / drop-off / bus-stop beacon + waving passenger ---
+    const ringGeo = new THREE.RingGeometry(2.8, 3.9, 28).rotateX(-Math.PI / 2);
     this.ringMat = new THREE.MeshBasicMaterial({
       color: 0xffd43b,
       transparent: true,
@@ -147,7 +192,7 @@ export class TaxiService {
     });
     const beam = new THREE.Mesh(beamGeo, this.beamMat);
 
-    // Cute waving passenger standing on the sidewalk beside the pickup ring
+    // Waving passenger standing on the sidewalk beside the pickup / bus stop
     const shirt = new THREE.MeshLambertMaterial({ color: 0x3b82f6 });
     const pants = new THREE.MeshLambertMaterial({ color: 0x263242 });
     const skin = new THREE.MeshLambertMaterial({ color: 0xf1c29b });
@@ -160,12 +205,37 @@ export class TaxiService {
     const leftArm = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.52, 0.14), shirt);
     leftArm.position.set(-0.31, 1.06, 0);
     const armGeo = new THREE.BoxGeometry(0.14, 0.56, 0.14);
-    armGeo.translate(0, 0.24, 0); // pivot at shoulder
+    armGeo.translate(0, 0.24, 0);
     this.rightArm = new THREE.Mesh(armGeo, shirt);
     this.rightArm.position.set(0.31, 1.32, 0);
     this.passenger.add(legs, torso, head, leftArm, this.rightArm);
 
-    this.markerGroup.add(ring, beam, this.passenger);
+    // Compact transit bus-stop shelter + blue BUS post (shown only in Bus Driver mode)
+    const metalMat = new THREE.MeshLambertMaterial({ color: 0x2c3642 });
+    const roofMat = new THREE.MeshLambertMaterial({ color: 0x1e6091 });
+    const signPostMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
+    const post = new THREE.Mesh(new THREE.BoxGeometry(0.14, 3.0, 0.14), metalMat);
+    post.position.set(1.3, 1.5, 0);
+    const signBox = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.42, 0.18), signPostMat);
+    signBox.position.set(1.3, 2.95, 0);
+    const canopy = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.14, 1.2), roofMat);
+    canopy.position.set(-0.3, 2.45, -0.35);
+    const backWall = new THREE.Mesh(new THREE.BoxGeometry(2.2, 2.2, 0.08), metalMat);
+    backWall.position.set(-0.3, 1.2, -0.9);
+    const bench = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.12, 0.45), new THREE.MeshLambertMaterial({ color: 0xb07d4b }));
+    bench.position.set(-0.3, 0.52, -0.6);
+    // Second waiting commuter beside the shelter
+    const p2Shirt = new THREE.MeshLambertMaterial({ color: 0xe67e22 });
+    const p2Legs = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.74, 0.24), pants);
+    p2Legs.position.set(-0.8, 0.37, 0.15);
+    const p2Torso = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.6, 0.25), p2Shirt);
+    p2Torso.position.set(-0.8, 1.04, 0.15);
+    const p2Head = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.26, 0.26), skin);
+    p2Head.position.set(-0.8, 1.5, 0.15);
+    this.busShelter.add(post, signBox, canopy, backWall, bench, p2Legs, p2Torso, p2Head);
+    this.busShelter.visible = false;
+
+    this.markerGroup.add(ring, beam, this.passenger, this.busShelter);
     this.markerGroup.visible = false;
     scene.add(this.markerGroup);
   }
@@ -178,22 +248,49 @@ export class TaxiService {
   mountOnCar(carId: CarId): void {
     const [x, y, z] = ROOF_MOUNT[carId];
     this.roofSign.position.set(x, y, z);
+    this.roofSign.visible = this.onDuty && this.mode === "taxi" && carId !== "bus";
   }
 
-  toggle(playerPos: THREE.Vector3): boolean {
+  toggle(playerPos: THREE.Vector3, isBus = false): boolean {
     if (this.onDuty) {
       this.stopDuty();
       return false;
     }
-    this.startDuty(playerPos);
+    if (isBus) this.startBusDuty(playerPos);
+    else this.startDuty(playerPos);
     return true;
   }
 
   startDuty(playerPos: THREE.Vector3): void {
+    this.mode = "taxi";
     this.phase = "searching";
     this.roofSign.visible = true;
     this.nextSpawnDelay = 0;
     this.spawnPickup(playerPos);
+  }
+
+  startBusDuty(playerPos: THREE.Vector3): void {
+    this.mode = "bus";
+    this.phase = "driving";
+    this.roofSign.visible = false;
+    this.nextSpawnDelay = 0;
+    this.busPassengers = 3 + Math.floor(Math.random() * 4);
+    this.busStopsDoneInLoop = 0;
+    this.busSmooth = true;
+    // Start at the nearest bus stop at least 90 m away so the driver immediately gets a clean approach.
+    let bestIdx = 0;
+    let bestScore = Infinity;
+    this.busStops.forEach((s, i) => {
+      const d = Math.hypot(s.x - playerPos.x, s.z - playerPos.z);
+      const score = d < 85 ? d + 900 : d;
+      if (score < bestScore) {
+        bestScore = score;
+        bestIdx = i;
+      }
+    });
+    this.busStopIdx = bestIdx;
+    this.currentStop = this.busStops[bestIdx];
+    this.positionMarker(this.currentStop, true);
   }
 
   stopDuty(): void {
@@ -204,10 +301,21 @@ export class TaxiService {
     this.markerGroup.visible = false;
   }
 
-  /** Called on hard impacts during a fare to gently trim the smooth-ride tip. */
+  /** Called on hard impacts during a fare or bus leg. */
   onImpact(jolt: number, now: number): void {
-    if (this.phase !== "driving" || jolt < 2.6 || now - this.lastBumpAt < 2.5) return;
+    if (!this.onDuty || jolt < 2.6 || now - this.lastBumpAt < 2.5) return;
     this.lastBumpAt = now;
+    if (this.mode === "bus") {
+      if (!this.busSmooth) return;
+      this.busSmooth = false;
+      this.onEvent?.({
+        kind: "bump",
+        title: "Hold on back there!",
+        detail: "Smooth-stop bonus lost for this leg.",
+      });
+      return;
+    }
+    if (this.phase !== "driving") return;
     if (this.tip <= 0) return;
     this.tip = Math.max(0, this.tip - 10);
     this.onEvent?.({
@@ -217,11 +325,15 @@ export class TaxiService {
     });
   }
 
-  /** Honking near a waiting passenger grabs their attention from slightly further away. */
+  /** Honking near a waiting passenger or bus stop boards them from slightly further away. */
   onHonk(playerPos: THREE.Vector3): void {
-    if (this.phase !== "searching" || !this.currentStop) return;
+    if (!this.onDuty || !this.currentStop) return;
     const dist = Math.hypot(playerPos.x - this.currentStop.x, playerPos.z - this.currentStop.z);
-    if (dist < 16) this.beginFare(playerPos);
+    if (this.mode === "bus") {
+      if (dist < 18) this.completeBusStop();
+      return;
+    }
+    if (this.phase === "searching" && dist < 16) this.beginFare(playerPos);
   }
 
   step(dt: number, roaming: boolean, playerPos: THREE.Vector3, speed: number): void {
@@ -232,18 +344,35 @@ export class TaxiService {
     }
     if (this.nextSpawnDelay > 0) {
       this.nextSpawnDelay -= dt;
-      if (this.nextSpawnDelay <= 0 && this.phase === "searching") {
-        this.spawnPickup(playerPos);
+      if (this.nextSpawnDelay <= 0) {
+        if (this.mode === "bus") {
+          this.currentStop = this.busStops[this.busStopIdx];
+          this.positionMarker(this.currentStop, true);
+        } else if (this.phase === "searching") {
+          this.spawnPickup(playerPos);
+        }
       }
       return;
     }
     if (!this.currentStop) {
-      this.spawnPickup(playerPos);
+      if (this.mode === "bus") {
+        this.currentStop = this.busStops[this.busStopIdx];
+        this.positionMarker(this.currentStop, true);
+      } else {
+        this.spawnPickup(playerPos);
+      }
       return;
     }
 
     this.markerGroup.visible = true;
     const dist = Math.hypot(playerPos.x - this.currentStop.x, playerPos.z - this.currentStop.z);
+
+    if (this.mode === "bus") {
+      if (dist < 14.5 && speed < 4.8) {
+        this.completeBusStop();
+      }
+      return;
+    }
 
     if (this.phase === "searching") {
       if (dist < 11.5 && speed < 4.8) {
@@ -274,7 +403,24 @@ export class TaxiService {
     const dz = this.currentStop.z - playerPos.z;
     const distance = Math.hypot(dx, dz);
     const bearing = Math.atan2(dx, -dz) - Math.atan2(cameraForward.x, -cameraForward.z);
+    if (this.mode === "bus") {
+      return {
+        mode: "bus",
+        phase: "driving",
+        targetName: this.currentStop.name,
+        targetDistrict: this.currentStop.district,
+        distance,
+        bearing,
+        estimatedFare: 50,
+        tip: this.busSmooth ? 20 : 0,
+        completedRides: this.completedBusStops,
+        stopIndex: (this.busStopsDoneInLoop % this.busStops.length) + 1,
+        stopTotal: this.busStops.length,
+        passengers: this.busPassengers,
+      };
+    }
     return {
+      mode: "taxi",
       phase: this.phase,
       targetName: this.currentStop.name,
       targetDistrict: this.currentStop.district,
@@ -288,6 +434,17 @@ export class TaxiService {
 
   mapMarkers(): TaxiMapMarker[] {
     if (!this.onDuty || !this.currentStop) return [];
+    if (this.mode === "bus") {
+      return [
+        {
+          x: this.currentStop.x,
+          z: this.currentStop.z,
+          color: "#38bdf8",
+          label: `Bus stop: ${this.currentStop.name}`,
+          pulse: true,
+        },
+      ];
+    }
     const driving = this.phase === "driving";
     return [
       {
@@ -300,9 +457,41 @@ export class TaxiService {
     ];
   }
 
-  /** Exposed for automated tests. */
+  /** Exposed for automated tests and on-road route guidance. */
   get currentTarget(): TaxiStop | null {
     return this.currentStop;
+  }
+
+  private completeBusStop(): void {
+    const stop = this.currentStop!;
+    const alighted = Math.min(this.busPassengers, 1 + Math.floor(Math.random() * 4));
+    const boarded = 2 + Math.floor(Math.random() * 5);
+    this.busPassengers = Math.max(2, Math.min(28, this.busPassengers - alighted + boarded));
+    const smoothBonus = this.busSmooth ? 20 : 0;
+    this.busStopsDoneInLoop++;
+    this.completedBusStops++;
+    writeStorage(BUS_STOPS_KEY, String(this.completedBusStops));
+    const finishedLoop = this.busStopsDoneInLoop % this.busStops.length === 0;
+    const loopBonus = finishedLoop ? 200 : 0;
+    const total = 50 + smoothBonus + loopBonus;
+    this.sessionEarnings += total;
+
+    this.busStopIdx = (this.busStopIdx + 1) % this.busStops.length;
+    this.busSmooth = true;
+    const nextName = this.busStops[this.busStopIdx].name;
+
+    this.onEvent?.({
+      kind: finishedLoop ? "bus-loop" : "bus-stop",
+      title: finishedLoop ? `Line 1 Loop Complete!` : `Stop served · ${stop.name}`,
+      detail: finishedLoop
+        ? `+$${total} (incl. $${loopBonus} route bonus) · Next: ${nextName}`
+        : `+${boarded} boarded, ${alighted} alighted · Next: ${nextName}`,
+      payout: total,
+    });
+
+    this.currentStop = null;
+    this.markerGroup.visible = false;
+    this.nextSpawnDelay = 1.6;
   }
 
   private spawnPickup(playerPos: THREE.Vector3): void {
@@ -367,14 +556,20 @@ export class TaxiService {
 
   private positionMarker(stop: TaxiStop, showPassenger: boolean): void {
     this.markerGroup.position.set(stop.x, stop.y, stop.z);
-    const color = showPassenger ? 0xffd43b : 0x2cd689;
+    const isBus = this.mode === "bus";
+    const color = isBus ? 0x38bdf8 : showPassenger ? 0xffd43b : 0x2cd689;
     this.ringMat.color.setHex(color);
     this.beamMat.color.setHex(color);
     this.passenger.visible = showPassenger;
+    this.busShelter.visible = isBus;
+    const ky = this.heightAt(stop.kerbX, stop.kerbZ);
     if (showPassenger) {
-      const ky = this.heightAt(stop.kerbX, stop.kerbZ);
       this.passenger.position.set(stop.kerbX - stop.x, ky - stop.y + 0.12, stop.kerbZ - stop.z);
       this.passenger.rotation.y = stop.yaw;
+    }
+    if (isBus) {
+      this.busShelter.position.set(stop.kerbX - stop.x, ky - stop.y + 0.12, stop.kerbZ - stop.z);
+      this.busShelter.rotation.y = stop.yaw;
     }
     this.markerGroup.visible = true;
   }
@@ -425,7 +620,6 @@ function makeTaxiSignTexture(): THREE.CanvasTexture {
   const ctx = canvas.getContext("2d")!;
   ctx.fillStyle = "#ffd43b";
   ctx.fillRect(0, 0, 256, 96);
-  // Subtle black checkerboard edge strip
   ctx.fillStyle = "#181c22";
   for (let x = 0; x < 256; x += 16) {
     ctx.fillRect(x, 0, 8, 12);

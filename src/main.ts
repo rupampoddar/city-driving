@@ -37,6 +37,8 @@ import { DesertPlace } from "./places/desert-place";
 import { MountainPlace } from "./places/mountain-place";
 import { buildCorridorVisuals } from "./places/highway";
 import { Garage } from "./hidden-cars";
+import { GARAGE_LOCATION, GARAGE_PRICE, SHOWROOM_LOCATION } from "./showroom";
+import type { RouteGuideMode } from "./route-guide";
 import { CityMap } from "./map";
 import { warmView } from "./places/warm-view";
 import {
@@ -287,6 +289,16 @@ async function boot(): Promise<void> {
     carMesh.root.visible = false;
     carMesh = meshFor(spec);
     carMesh.root.visible = true;
+    if (cityPlace?.taxi.onDuty) {
+      if (spec.id === "bus" && cityPlace.taxi.mode === "taxi") {
+        cityPlace.taxi.startBusDuty(vehicle.position);
+        ui.toast("Bus Driver mode", "Switched from Taxi to Line 1 City Loop.");
+      } else if (spec.id !== "bus" && cityPlace.taxi.mode === "bus") {
+        cityPlace.taxi.stopDuty();
+        ui.taxi(null);
+        ui.toast("Bus duty ended", "Press J to start Taxi duty in this car.");
+      }
+    }
     mountTaxiSign(spec);
     carMesh.setDamage(gameMode === "chill" ? 0 : damage.damageOf(spec.id) / 100);
     // Pose it now: while paused, no frame comes along to do it.
@@ -295,10 +307,12 @@ async function boot(): Promise<void> {
     hoodSmoke.clear();
     chase.rig = spec.camera;
     audio.voice = spec.voice;
+    ui.setCarDialMax(spec.dialKmh ?? 200);
     probe.reach = spec.shape.reach;
     if (cityPlace) {
       cityPlace.pedestrians.reach = spec.shape.reach;
       cityPlace.races.car = spec;
+      cityPlace.dealership.syncGarageCars(spec.id);
     }
     buildTuningPanel(devPanels[2], tuningKey(spec), tuningFor(spec), spec.tuning, (key) => {
       if (key === "mass" || key === "comHeight") vehicle.applyMassProperties();
@@ -480,34 +494,113 @@ async function boot(): Promise<void> {
 
   if (cityPlace) bindCity(cityPlace);
 
+  // --- Showroom & Garage ---------------------------------------------------
+  let activeShop: "showroom" | "garage" | null = null;
+
+  function openShowroom(): void {
+    if (!cityPlace) return;
+    activeShop = "showroom";
+    touch.clearHeld();
+    ui.openShowroom(wallet.balance, garage.hasBuilding, garage.owned, vehicle.spec);
+    pauseOverlay.classList.add("hidden");
+    wake();
+  }
+
+  function openGarage(): void {
+    if (!cityPlace) return;
+    activeShop = "garage";
+    touch.clearHeld();
+    ui.openGarage(wallet.balance, garage.hasBuilding, garage.owned, vehicle.spec);
+    pauseOverlay.classList.add("hidden");
+    wake();
+  }
+
+  function closeShop(): void {
+    activeShop = null;
+    ui.closeShop();
+    pauseOverlay.classList.toggle("hidden", !stopped || ui.mapOpen || ui.shopOpen);
+    wake();
+  }
+
+  function buyGarage(): boolean {
+    if (garage.hasBuilding) return false;
+    if (wallet.balance < GARAGE_PRICE) {
+      ui.toast("Not enough cash", `Private Garage costs $${GARAGE_PRICE}.`);
+      return false;
+    }
+    wallet.spend(GARAGE_PRICE, "Private Garage", "purchase");
+    garage.buyBuilding();
+    cityPlace?.dealership.syncGarageCars(vehicle.spec.id);
+    audio.chime([523, 659, 784, 1047], 0.08, 0.16);
+    ui.toast("Private Garage purchased!", "You can now buy cars at Apex Motors Showroom.");
+    if (ui.shopOpen) {
+      if (activeShop === "showroom") ui.openShowroom(wallet.balance, garage.hasBuilding, garage.owned, vehicle.spec);
+      else ui.openGarage(wallet.balance, garage.hasBuilding, garage.owned, vehicle.spec);
+    }
+    return true;
+  }
+
+  function buyCar(spec: CarSpec): boolean {
+    const price = spec.price;
+    if (!price) return false;
+    if (!garage.hasBuilding) {
+      ui.toast("Garage required", `Buy the Central Private Garage ($${GARAGE_PRICE}) first.`);
+      return false;
+    }
+    if (garage.owns(spec.id)) return false;
+    if (wallet.balance < price) {
+      ui.toast("Not enough cash", `${spec.name} costs $${price.toLocaleString("en-US")}.`);
+      return false;
+    }
+    wallet.spend(price, spec.name, "purchase");
+    garage.buyCar(spec);
+    closeShop();
+    vehicle.become(spec, tuningFor(spec));
+    putCar(SHOWROOM_LOCATION.driveOut.x, SHOWROOM_LOCATION.driveOut.z, SHOWROOM_LOCATION.driveOut.yaw);
+    settleInto(spec);
+    garage.remember(spec);
+    audio.chime([523, 659, 784, 1047], 0.09, 0.18);
+    ui.toast(`${spec.name} is yours!`, "Stored in your Garage — press V anytime to switch.");
+    return true;
+  }
+
+  ui.onCloseShop = closeShop;
+  ui.onBuyGarage = buyGarage;
+  ui.onBuyCar = buyCar;
+
   // --- Bindings ------------------------------------------------------------
   let paused = false;
   let hornUntil = 0;
   input.onPress("KeyR", () => {
-    if (cityPlace?.races.phase !== "countdown") backOnTheRoad();
+    if (cityPlace?.races.phase !== "countdown" && !ui.shopOpen) backOnTheRoad();
   });
   input.onPress("KeyE", () => {
-    if (!cityPlace) return;
-    const { races, hiddenCars } = cityPlace;
+    if (!cityPlace || ui.shopOpen) return;
+    const { races, hiddenCars, dealership } = cityPlace;
     if (races.phase === "roam" && races.nearby) startRace(races.nearby);
     else if (races.phase === "finished" && races.current) startRace(races.current);
     else if (races.phase === "roam" && hiddenCars.nearby) takeHiddenCar(hiddenCars.nearby);
+    else if (races.phase === "roam" && dealership.nearby === "showroom") openShowroom();
+    else if (races.phase === "roam" && dealership.nearby === "garage") openGarage();
   });
   input.onPress("Escape", () => {
-    if (ui.mapOpen) {
+    if (ui.shopOpen) {
+      closeShop();
+    } else if (ui.mapOpen) {
       ui.toggleMap(false);
       wake();
     } else if (cityPlace?.races.phase !== "roam") leaveRace();
     else cityPlace.events.leaveDash();
   });
   const toggleMapPanel = () => {
+    if (ui.shopOpen) closeShop();
     ui.toggleMap();
     if (ui.mapOpen) {
       touch.clearHeld();
       mapDirty = true;
       drawFullMap(vehicle.position.x, vehicle.position.z, headingYaw());
     }
-    pauseOverlay.classList.toggle("hidden", !stopped || ui.mapOpen);
+    pauseOverlay.classList.toggle("hidden", !stopped || ui.mapOpen || ui.shopOpen);
     wake();
   };
   input.onPress("KeyM", toggleMapPanel);
@@ -523,7 +616,12 @@ async function boot(): Promise<void> {
     },
     onMapToggle: toggleMapPanel,
     onPromptTap: () => {
-      if (cityPlace?.events.dashOffer && !cityPlace.races.nearby && !cityPlace.hiddenCars.nearby) {
+      if (
+        cityPlace?.events.dashOffer &&
+        !cityPlace.races.nearby &&
+        !cityPlace.hiddenCars.nearby &&
+        !cityPlace.dealership.nearby
+      ) {
         soundHorn();
       } else {
         input.trigger("KeyE");
@@ -551,8 +649,16 @@ async function boot(): Promise<void> {
   };
   ui.onSelectCar = (spec) => {
     if (cityPlace && cityPlace.races.phase !== "roam") return;
+    const fromShop = activeShop;
+    if (ui.shopOpen) closeShop();
     vehicle.become(spec, tuningFor(spec));
-    vehicle.place({ x: vehicle.position.x, y: place.heightAt(vehicle.position.x, vehicle.position.z, vehicle.position.y) + spec.rideHeight, z: vehicle.position.z }, headingYaw());
+    if (fromShop === "showroom") {
+      putCar(SHOWROOM_LOCATION.driveOut.x, SHOWROOM_LOCATION.driveOut.z, SHOWROOM_LOCATION.driveOut.yaw);
+    } else if (fromShop === "garage") {
+      putCar(GARAGE_LOCATION.driveOut.x, GARAGE_LOCATION.driveOut.z, GARAGE_LOCATION.driveOut.yaw);
+    } else {
+      vehicle.place({ x: vehicle.position.x, y: place.heightAt(vehicle.position.x, vehicle.position.z, vehicle.position.y) + spec.rideHeight, z: vehicle.position.z }, headingYaw());
+    }
     settleInto(spec);
     garage.remember(spec);
     if (ui.mapOpen) drawFullMap(vehicle.position.x, vehicle.position.z, headingYaw());
@@ -568,6 +674,14 @@ async function boot(): Promise<void> {
         audio.chime([587, 784, 1046], 0.06, 0.16);
         if (ev.payout) wallet.earn(ev.payout, "Taxi fare");
         ui.toast(ev.title, ev.detail);
+      } else if (ev.kind === "bus-stop") {
+        audio.chime([440, 587, 659], 0.07, 0.14);
+        if (ev.payout) wallet.earn(ev.payout, "Bus stop");
+        ui.toast(ev.title, ev.detail);
+      } else if (ev.kind === "bus-loop") {
+        audio.chime([523, 659, 784, 1047], 0.08, 0.18);
+        if (ev.payout) wallet.earn(ev.payout, "Bus route complete");
+        ui.toast(ev.title, ev.detail);
       } else if (ev.kind === "bump") {
         ui.toast(ev.title, ev.detail);
       }
@@ -577,19 +691,30 @@ async function boot(): Promise<void> {
   bindCityTaxi();
 
   function toggleTaxi(): void {
+    const isBus = vehicle.spec.id === "bus";
     if (!cityPlace) {
-      ui.toast("Taxi service", "Taxi jobs are available inside the city.");
+      ui.toast(isBus ? "Bus service" : "Taxi service", isBus ? "Bus routes run inside the city." : "Taxi jobs are available inside the city.");
       return;
     }
     if (cityPlace.races.phase !== "roam") {
-      ui.toast("Finish race first", "Exit the race to start taxi duty.");
+      ui.toast("Finish race first", isBus ? "Exit the race to start bus duty." : "Exit the race to start taxi duty.");
       return;
     }
-    const on = cityPlace.taxi.toggle(vehicle.position);
+    const on = cityPlace.taxi.toggle(vehicle.position, isBus);
     mountTaxiSign(vehicle.spec);
     if (!on) ui.taxi(null);
     if (ui.mapOpen) drawFullMap(vehicle.position.x, vehicle.position.z, headingYaw());
-    ui.toast(on ? "Taxi duty on" : "Taxi duty off", on ? "Head to the yellow pickup ring on your GPS." : "Magnetic TAXI sign stowed.");
+    if (isBus) {
+      ui.toast(
+        on ? "Bus Driver duty on" : "Bus duty off",
+        on ? "Line 1 City Loop — follow the blue road markers to each stop." : "Bus route paused.",
+      );
+    } else {
+      ui.toast(
+        on ? "Taxi duty on" : "Taxi duty off",
+        on ? "Follow the yellow road markers to your passenger." : "Magnetic TAXI sign stowed.",
+      );
+    }
   }
   ui.onToggleTaxi = toggleTaxi;
   input.onPress("KeyJ", toggleTaxi);
@@ -871,6 +996,7 @@ async function boot(): Promise<void> {
       }
       races.step(FIXED_DT, vehicle.position, vehicle.quaternion);
       cityPlace.taxi.step(FIXED_DT, roaming, vehicle.position, vehicle.telemetry.speed);
+      cityPlace.dealership.step(vehicle.position, roaming);
       hiddenCars.step(vehicle.position, vehicle.spec.shape.reach[1]);
       surprises.step(
         FIXED_DT,
@@ -1066,6 +1192,14 @@ async function boot(): Promise<void> {
       get rivals() { return cityPlace?.rivals; },
       get police() { return cityPlace?.police; },
       get taxi() { return cityPlace?.taxi; },
+      get dealership() { return cityPlace?.dealership; },
+      get routeGuide() { return cityPlace?.routeGuide; },
+      garage,
+      openShowroom,
+      openGarage,
+      closeShop,
+      buyGarage,
+      buyCar,
       touch,
       toggleTaxi,
       mode: {
@@ -1306,9 +1440,27 @@ async function boot(): Promise<void> {
       city.render(chase.camera.position, seconds);
       repairShops.render(dt);
       cityPlace.taxi.render(dt);
+      cityPlace.dealership.render(dt, chase.camera.position);
       races.render(seconds, chase.camera.position);
       hiddenCars.render(seconds, chase.camera.position);
       ghost.update(races.seconds);
+
+      // Update 3D on-road directional guidance chevrons for active Race, Taxi or Bus duty
+      const raceTarget = races.target(position);
+      let guideTarget: { x: number; z: number } | null = null;
+      let guideMode: RouteGuideMode | null = null;
+      if (raceTarget) {
+        guideTarget = raceTarget;
+        guideMode = "race";
+      } else if (races.phase === "roam" && police.status.phase === "idle" && cityPlace.taxi.onDuty && cityPlace.taxi.currentTarget) {
+        guideTarget = cityPlace.taxi.currentTarget;
+        guideMode = cityPlace.taxi.mode === "bus"
+          ? "bus"
+          : cityPlace.taxi.phase === "driving"
+            ? "taxi-dropoff"
+            : "taxi-pickup";
+      }
+      cityPlace.routeGuide.update(dt, position, probe.heading, guideTarget, guideMode);
     }
     if (place.kind === "desert" && view === scene) place.render(chase.camera);
     if (place.kind === "mountain" && view === scene) place.render(chase.camera, seconds);
@@ -1329,7 +1481,7 @@ async function boot(): Promise<void> {
     ui.drive(vehicle.telemetry.speed);
     ui.heading(yaw);
     ui.clock(weather.formattedTime, weather.phaseName, weather.formattedDate, weather.rain);
-    touch.syncQuickButtons(cityPlace?.taxi.onDuty ?? false, garage.owned.length);
+    touch.syncQuickButtons(cityPlace?.taxi.onDuty ?? false, garage.owned.length, vehicle.spec.id === "bus");
     // Redraw the minimap at ~20 Hz (smooth to the eye, low CPU).
     const nowMs = performance.now();
     drawTick++;
@@ -1342,6 +1494,7 @@ async function boot(): Promise<void> {
         cityPlace?.repairShops.markers, gameMode === "rules" && damage.damageOf(vehicle.spec.id) >= 40,
         cityPlace?.police.mapMarkers(),
         cityPlace?.taxi.mapMarkers() ?? [],
+        cityPlace?.dealership.mapMarkers() ?? [],
       );
     }
     if (ui.mapOpen && mapDirty) drawFullMap(position.x, position.z, yaw);
@@ -1384,7 +1537,16 @@ async function boot(): Promise<void> {
       const standings = cityPlace.races.phase === "roam"
         ? []
         : cityPlace.rivals.standings(vehicle.position, cityPlace.races.collected, cityPlace.races.result?.seconds ?? null);
-      ui.race(cityPlace.races, aim, cityPlace.hiddenCars, cityPlace.events.dashOffer, standings);
+      ui.race(
+        cityPlace.races,
+        aim,
+        cityPlace.hiddenCars,
+        cityPlace.events.dashOffer,
+        standings,
+        cityPlace.dealership.nearby,
+        garage.hasBuilding,
+        wallet.balance,
+      );
       ui.police(cityPlace.police.status);
       const showTaxi = cityPlace.races.phase === "roam" && cityPlace.police.status.phase === "idle";
       chase.camera.getWorldDirection(forward);
@@ -1414,12 +1576,16 @@ async function boot(): Promise<void> {
       preset.label,
       audio.isMuted,
       touch.active ? touch.steerMode : null,
+      vehicle.spec.id === "bus",
+      cityPlace?.taxi.completedBusStops ?? 0,
+      garage.hasBuilding,
     );
     map.drawFull(x, z, yaw, cityPlace?.races, cityPlace?.surprises.foundTraps(vehicle.spec.id),
       cityPlace?.surprises.foundJumps(vehicle.spec.id), cityPlace?.events.dashTarget,
       cityPlace?.city.hiddenTunnels.foundTunnels(), cityPlace?.rivals.mapMarkers(),
       cityPlace?.repairShops.markers, cityPlace?.police.mapMarkers(),
-      cityPlace?.taxi.mapMarkers() ?? []);
+      cityPlace?.taxi.mapMarkers() ?? [],
+      cityPlace?.dealership.mapMarkers() ?? []);
   }
 
   function cancelBuild(): void {
@@ -1582,17 +1748,17 @@ async function boot(): Promise<void> {
     if (sampled.throttle || sampled.brake || sampled.handbrake || sampled.steer) lastActivity = now;
 
     const idle = now - lastActivity >= IDLE_TIMEOUT_MS;
-    const shouldStop = document.hidden || blurred || idle || paused || ui.mapOpen;
+    const shouldStop = document.hidden || blurred || idle || paused || ui.mapOpen || ui.shopOpen;
     if (shouldStop !== stopped) {
       stopped = shouldStop;
       accumulator = 0;
       audio.setDucked(stopped);
       if (stopped) {
-        pauseOverlay.classList.toggle("hidden", ui.mapOpen);
+        pauseOverlay.classList.toggle("hidden", ui.mapOpen || ui.shopOpen);
         pauseReason.textContent = paused ? "Press P to carry on." : "Click or press any key to carry on.";
         if (ui.mapOpen) {
           if (mapDirty) drawFullMap(vehicle.position.x, vehicle.position.z, headingYaw());
-        } else {
+        } else if (!ui.shopOpen) {
           renderer.render(renderScene(), chase.camera);
         }
       } else {

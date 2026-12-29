@@ -1,7 +1,16 @@
 import * as THREE from "three";
 import { SCREEN, SIDE, Skin, cabinFaces, onFace, paint, type Cabin, type Face, type XYZ } from "./car-body";
 import type { CarId } from "./cars";
-import { BUS_CABIN, HATCHBACK_CABIN, MUSCLE_CABIN, OFF_ROADER_CABIN } from "./car-models";
+import {
+  BUS_CABIN,
+  COUPE_CABIN,
+  GT_CABIN,
+  HATCHBACK_CABIN,
+  HYPERCAR_CABIN,
+  MUSCLE_CABIN,
+  OFF_ROADER_CABIN,
+  SUPERCAR_CABIN,
+} from "./car-models";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 
 /**
@@ -19,6 +28,8 @@ interface Layout {
   trim: number;
   lining: number;
   accent: number;
+  dialKmh?: number;
+  dialRpm?: number;
 }
 
 const LAYOUTS: Record<CarId, Layout> = {
@@ -28,21 +39,29 @@ const LAYOUTS: Record<CarId, Layout> = {
   bus: { cabin: BUS_CABIN, wheel: [-0.62, 0.98, -4.7, 0.23, 0.9], dash: [-4.88, 0.95], trim: 0x343a41, lining: 0xc9c4b6, accent: 0xdd6b27 },
   // Encloses the wheel already on the sofa, so it looks like that one turning.
   sofa: { cabin: null, wheel: [-0.02, 0.48, -0.06, 0.19, 0.82], dash: [0, 0], trim: 0x20242a, lining: 0, accent: 0xe6b23c },
+  coupe: { cabin: COUPE_CABIN, wheel: [-0.36, 0.27, -0.06, 0.16, 0.38], dash: [-0.28, 0.3], trim: 0x20242a, lining: 0x3a4048, accent: 0x167a5b, dialKmh: 260, dialRpm: 8000 },
+  gt: { cabin: GT_CABIN, wheel: [-0.37, 0.25, -0.26, 0.155, 0.36], dash: [-0.48, 0.27], trim: 0x1d2026, lining: 0x363a42, accent: 0xe5971c, dialKmh: 280, dialRpm: 8500 },
+  supercar: { cabin: SUPERCAR_CABIN, wheel: [-0.37, 0.22, -0.38, 0.15, 0.34], dash: [-0.6, 0.23], trim: 0x181b21, lining: 0x2e323a, accent: 0xd91e2b, dialKmh: 320, dialRpm: 9500 },
+  hypercar: { cabin: HYPERCAR_CABIN, wheel: [-0.36, 0.2, -0.44, 0.145, 0.32], dash: [-0.66, 0.21], trim: 0x141820, lining: 0x282d36, accent: 0x1dd3c5, dialKmh: 360, dialRpm: 10000 },
 };
 
-/** Revs and speed at the end of each dial. */
-const DIAL_RPM = 8000;
-const DIAL_KMH = 200;
+/** Default revs and speed at the end of each dial. */
+const DEFAULT_DIAL_RPM = 8000;
+const DEFAULT_DIAL_KMH = 200;
 const SWEEP = Math.PI * 1.4;
 
 export class CarInterior {
   readonly root = new THREE.Group();
   private readonly steering = new THREE.Group();
   private readonly needles: THREE.Mesh[] = [];
+  private readonly dialRpm: number;
+  private readonly dialKmh: number;
   private turned = 0;
 
   constructor(id: CarId) {
     const layout = LAYOUTS[id];
+    this.dialRpm = layout.dialRpm ?? DEFAULT_DIAL_RPM;
+    this.dialKmh = layout.dialKmh ?? DEFAULT_DIAL_KMH;
     const material = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
     const glow = new THREE.MeshBasicMaterial({ vertexColors: true });
     if (layout.cabin) {
@@ -102,8 +121,8 @@ export class CarInterior {
     this.steering.rotation.z = -this.turned;
     const at = (share: number) => SWEEP / 2 - Math.min(1, Math.max(0, share)) * SWEEP;
     if (this.needles.length === 0) return;
-    this.needles[0].rotation.z = at(rpm / DIAL_RPM);
-    this.needles[1].rotation.z = at((speed * 3.6) / DIAL_KMH);
+    this.needles[0].rotation.z = at(rpm / this.dialRpm);
+    this.needles[1].rotation.z = at((speed * 3.6) / this.dialKmh);
   }
 }
 

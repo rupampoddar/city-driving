@@ -153,9 +153,12 @@ export class TouchControls {
     this.sliderThumb.style.transform = "translateX(0px)";
   }
 
-  syncQuickButtons(taxiOnDuty: boolean, ownedCarsCount: number): void {
+  syncQuickButtons(taxiOnDuty: boolean, ownedCarsCount: number, isBus = false): void {
     if (!this.active) return;
-    this.btnTaxi.classList.toggle("active-taxi", taxiOnDuty);
+    const label = isBus ? "Bus" : "Taxi";
+    if (this.btnTaxi.textContent !== label) this.btnTaxi.textContent = label;
+    this.btnTaxi.classList.toggle("active-taxi", taxiOnDuty && !isBus);
+    this.btnTaxi.classList.toggle("active-bus", taxiOnDuty && isBus);
     this.btnCar.hidden = ownedCarsCount <= 1;
   }
 

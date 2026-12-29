@@ -1,5 +1,5 @@
 import { districtName } from "./city/plan";
-import type { CarSpec } from "./cars";
+import { SHOWROOM_CARS, type CarSpec } from "./cars";
 import type { District } from "./city/layout";
 import type { HiddenCars } from "./hidden-cars";
 import { formatTime, medalFor, type RaceDef, type Races } from "./races";
@@ -9,6 +9,7 @@ import type { MoneyEvent } from "./wallet";
 import type { GameMode } from "./rules";
 import { ordinal, type RaceStanding } from "./rivals";
 import type { DiscoverySummary } from "./surprises";
+import { GARAGE_PRICE, type DealershipSpot } from "./showroom";
 
 /**
  * The player's screen: speed, street sign, map, and whatever a race needs. Every
@@ -16,9 +17,6 @@ import type { DiscoverySummary } from "./surprises";
  */
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
-
-/** Where the ring round the speed is full. */
-const TOP_KMH = 200;
 
 const MEDAL_NAMES = { gold: "Gold", silver: "Silver", bronze: "Bronze" } as const;
 
@@ -28,6 +26,7 @@ export class GameUi {
 
   private readonly speed = $("speed-value");
   private readonly speedArc = document.getElementById("speed-arc") as unknown as SVGPathElement;
+  private dialMaxKmh = 200;
   private readonly street = $("street");
   private readonly district = $("district");
   private readonly headingBadge = $("heading-badge");
@@ -69,6 +68,12 @@ export class GameUi {
   private readonly taxiSub = $("taxi-sub");
   private readonly taxiDist = $("taxi-dist");
   private readonly taxiFare = $("taxi-fare");
+  private readonly shopModal = $("shop-modal");
+  private readonly shopTitle = $("shop-title");
+  private readonly shopSub = $("shop-sub");
+  private readonly shopCash = $("shop-cash");
+  private readonly shopBanner = $("shop-banner");
+  private readonly shopGrid = $("shop-grid");
   onToggleMode?: () => void;
   onToggleTaxi?: () => void;
   onTogglePolice?: () => void;
@@ -79,12 +84,35 @@ export class GameUi {
   onToggleSound?: () => void;
   onToggleSteer?: () => void;
   onSelectCar?: (car: CarSpec) => void;
+  onBuyGarage?: () => void;
+  onBuyCar?: (car: CarSpec) => void;
+  onCloseShop?: () => void;
   private promptId = "";
   private toastTimer = 0;
   private countTimer = 0;
 
+  constructor() {
+    $("shop-close").addEventListener("click", () => this.onCloseShop?.());
+    this.shopModal.addEventListener("click", (e) => {
+      if (e.target === this.shopModal) this.onCloseShop?.();
+    });
+  }
+
   get mapOpen(): boolean {
     return !this.mapPanel.hidden;
+  }
+
+  get shopOpen(): boolean {
+    return !this.shopModal.hidden;
+  }
+
+  closeShop(): void {
+    this.shopModal.hidden = true;
+  }
+
+  setCarDialMax(kmh: number): void {
+    this.dialMaxKmh = Math.max(180, kmh);
+    this.lastKmh = -1;
   }
 
   toggleMap(open = !this.mapOpen): void {
@@ -100,7 +128,7 @@ export class GameUi {
     if (kmh === this.lastKmh) return;
     this.lastKmh = kmh;
     text(this.speed, String(kmh));
-    const full = Math.min(100, (kmh / TOP_KMH) * 100);
+    const full = Math.min(100, (kmh / this.dialMaxKmh) * 100);
     this.speedArc.style.strokeDasharray = `${full.toFixed(1)} 200`;
     // Rounded ends would leave a dot behind when standing still.
     this.speedArc.style.opacity = full < 0.5 ? "0" : "1";
@@ -146,10 +174,15 @@ export class GameUi {
     cars: HiddenCars,
     dashOffer = false,
     standings: readonly RaceStanding[] = [],
+    dealershipNearby: DealershipSpot | null = null,
+    garageOwned = false,
+    cash = 0,
   ): void {
     const { phase, current } = races;
     if (phase === "roam" && !races.nearby && cars.nearby) this.offerCar(cars.nearby, cars);
-    else if (phase === "roam" && !races.nearby && !cars.nearby && dashOffer) this.offerDash();
+    else if (phase === "roam" && !races.nearby && !cars.nearby && dealershipNearby) {
+      this.offerDealership(dealershipNearby, garageOwned, cash);
+    } else if (phase === "roam" && !races.nearby && !cars.nearby && dashOffer) this.offerDash();
     else this.showPrompt(phase === "roam" ? races.nearby : null, races);
 
     if (phase === "finished" && standings.length > 0) this.updateStandings(standings);
@@ -307,32 +340,52 @@ export class GameUi {
     }
   }
 
-  /** Compact top-center taxi job bar (hidden when off duty or in a race/chase). */
+  /** Compact top-center taxi or bus duty bar (hidden when off duty or in a race/chase). */
   taxi(status: TaxiStatus | null): void {
     const active = status !== null;
     this.taxiBar.hidden = !active;
     if (!active) return;
     this.dismissIntro();
-    const driving = status.phase === "driving";
+    const isBus = status.mode === "bus";
+    const driving = !isBus && status.phase === "driving";
     this.taxiBar.classList.toggle("driving", driving);
+    this.taxiBar.classList.toggle("bus", isBus);
+    const arrowPath = this.taxiArrow.querySelector("path");
+    if (arrowPath) {
+      arrowPath.setAttribute("fill", isBus ? "#38bdf8" : driving ? "#2cd689" : "#ffd43b");
+    }
     const touch = document.body.classList.contains("touch-mode");
-    text(this.taxiTag, driving ? "DROP-OFF" : "TAXI PICKUP");
-    text(this.taxiDest, status.targetName);
-    text(
-      this.taxiSub,
-      driving
-        ? `${status.targetDistrict} · Slow down in green ring`
-        : `${status.targetDistrict} · ${touch ? "Pull up beside them" : "Pull up or honk H"}`,
-    );
-    text(this.taxiDist, `${Math.max(10, Math.round(status.distance / 10) * 10)} m`);
-    text(
-      this.taxiFare,
-      driving
-        ? `Fare $${status.estimatedFare} · Tip +$${status.tip}`
-        : touch
-          ? `Rides: ${status.completedRides}`
-          : `Rides: ${status.completedRides} · J off`,
-    );
+    if (isBus) {
+      text(this.taxiTag, `BUS LINE 1 · ${status.stopIndex ?? 1}/${status.stopTotal ?? 6}`);
+      text(this.taxiDest, status.targetName);
+      text(
+        this.taxiSub,
+        `${status.targetDistrict} · ${touch ? "Slow at blue stop" : "Stop at blue bay or honk H"}`,
+      );
+      text(this.taxiDist, `${Math.max(10, Math.round(status.distance / 10) * 10)} m`);
+      text(
+        this.taxiFare,
+        `${status.passengers ?? 0} onboard · $50/stop${touch ? "" : " · J off"}`,
+      );
+    } else {
+      text(this.taxiTag, driving ? "DROP-OFF" : "TAXI PICKUP");
+      text(this.taxiDest, status.targetName);
+      text(
+        this.taxiSub,
+        driving
+          ? `${status.targetDistrict} · Slow down in green ring`
+          : `${status.targetDistrict} · ${touch ? "Pull up beside them" : "Pull up or honk H"}`,
+      );
+      text(this.taxiDist, `${Math.max(10, Math.round(status.distance / 10) * 10)} m`);
+      text(
+        this.taxiFare,
+        driving
+          ? `Fare $${status.estimatedFare} · Tip +$${status.tip}`
+          : touch
+            ? `Rides: ${status.completedRides}`
+            : `Rides: ${status.completedRides} · J off`,
+      );
+    }
     this.taxiArrow.style.transform = `rotate(${status.bearing}rad)`;
   }
 
@@ -354,6 +407,9 @@ export class GameUi {
     gfxLabel: string,
     soundMuted: boolean,
     touchSteerMode: string | null,
+    isBus = false,
+    busStops = 0,
+    garageOwned = false,
   ): void {
     const items: HTMLLIElement[] = [];
     const add = (label: string, value: string) => {
@@ -383,9 +439,19 @@ export class GameUi {
       () => this.onToggleMode?.(),
     );
     add("Cash", `$${Math.round(cash)}${sessionEarned > 0 ? ` · +$${sessionEarned} earned` : ""}`);
+    add(
+      "Private Garage",
+      garageOwned ? "Owned · Central Ave (store & swap cars)" : `For sale · $${GARAGE_PRICE} on Central Ave`,
+    );
     addToggle(
-      "Taxi driver",
-      taxiOnDuty ? `On duty · ${taxiRides} rides` : `Off duty · ${taxiRides} rides`,
+      isBus ? "Bus driver" : "Taxi driver",
+      isBus
+        ? taxiOnDuty
+          ? `On Line 1 · ${busStops} stops`
+          : `Off duty · ${busStops} stops`
+        : taxiOnDuty
+          ? `On duty · ${taxiRides} rides`
+          : `Off duty · ${taxiRides} rides`,
       taxiOnDuty,
       () => this.onToggleTaxi?.(),
     );
@@ -484,6 +550,220 @@ export class GameUi {
     hint.classList.toggle("done", summary.hint === null);
   }
 
+  openShowroom(
+    cash: number,
+    garageOwned: boolean,
+    ownedCars: readonly CarSpec[],
+    driving: CarSpec,
+  ): void {
+    text(this.shopTitle, "Apex Motors Showroom");
+    text(this.shopSub, "Sports cars, grand tourers, supercars and hypercars · Central Avenue");
+    text(this.shopCash, `$${Math.round(cash).toLocaleString("en-US")}`);
+
+    if (!garageOwned) {
+      this.shopBanner.hidden = false;
+      this.shopBanner.replaceChildren();
+      const msg = document.createElement("span");
+      msg.innerHTML = `<strong>Private Garage Required:</strong> Buy the Central Private Garage ($${GARAGE_PRICE}, one block south on Central Ave) before buying showroom cars.`;
+      this.shopBanner.append(msg);
+    } else {
+      this.shopBanner.hidden = true;
+    }
+
+    const cards = SHOWROOM_CARS.map((car) => {
+      const owned = ownedCars.includes(car);
+      const isDriving = car === driving;
+      const price = car.price ?? 0;
+      const canAfford = cash >= price;
+
+      const card = document.createElement("div");
+      card.className = `shop-item${owned ? " owned" : ""}`;
+
+      const top = document.createElement("div");
+      top.className = "shop-item-top";
+      const nameWrap = document.createElement("div");
+      nameWrap.className = "shop-item-name";
+      const sw = document.createElement("span");
+      sw.className = "shop-swatch";
+      sw.style.background = car.swatch ?? "#2ee6d2";
+      nameWrap.append(sw, car.name);
+      const cat = document.createElement("span");
+      cat.className = "shop-cat";
+      cat.textContent = car.category ?? "Sports";
+      top.append(nameWrap, cat);
+
+      const blurb = document.createElement("p");
+      blurb.className = "shop-blurb";
+      blurb.textContent = car.blurb;
+
+      const stats = document.createElement("div");
+      stats.className = "shop-stats";
+      const st = car.stats ?? { speed: 70, accel: 70, handling: 70 };
+      for (const [label, val] of [
+        ["Top speed", st.speed],
+        ["Accel", st.accel],
+        ["Handling", st.handling],
+      ] as const) {
+        const row = document.createElement("div");
+        row.className = "shop-stat";
+        const lbl = document.createElement("span");
+        lbl.textContent = label;
+        const bar = document.createElement("div");
+        bar.className = "shop-bar";
+        const fill = document.createElement("span");
+        fill.style.width = `${val}%`;
+        bar.append(fill);
+        row.append(lbl, bar);
+        stats.append(row);
+      }
+
+      const foot = document.createElement("div");
+      foot.className = "shop-item-foot";
+      const priceEl = document.createElement("span");
+      priceEl.className = "shop-price";
+      priceEl.textContent = owned ? (isDriving ? "Driving now" : "Owned in Garage") : `$${price.toLocaleString("en-US")}`;
+
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `shop-btn${isDriving ? " active-car" : ""}`;
+      if (isDriving) {
+        btn.textContent = "In driver's seat";
+        btn.disabled = true;
+      } else if (owned) {
+        btn.textContent = "Drive out";
+        btn.addEventListener("click", () => this.onSelectCar?.(car));
+      } else if (!garageOwned) {
+        btn.textContent = "Need Garage";
+        btn.disabled = true;
+      } else if (!canAfford) {
+        btn.textContent = `Need $${(price - Math.floor(cash)).toLocaleString("en-US")} more`;
+        btn.disabled = true;
+      } else {
+        btn.textContent = `Buy · $${price.toLocaleString("en-US")}`;
+        btn.addEventListener("click", () => this.onBuyCar?.(car));
+      }
+      foot.append(priceEl, btn);
+      card.append(top, blurb, stats, foot);
+      return card;
+    });
+
+    this.shopGrid.replaceChildren(...cards);
+    this.shopModal.hidden = false;
+  }
+
+  openGarage(
+    cash: number,
+    garageOwned: boolean,
+    ownedCars: readonly CarSpec[],
+    driving: CarSpec,
+  ): void {
+    text(this.shopTitle, garageOwned ? "My Private Garage" : "Central Private Garage — For Sale");
+    text(
+      this.shopSub,
+      garageOwned
+        ? `4-bay collector garage on Central Ave · ${ownedCars.length} ${ownedCars.length === 1 ? "car" : "cars"} in your collection`
+        : "Buy this 4-bay collector garage to unlock showroom car purchases and park your collection.",
+    );
+    text(this.shopCash, `$${Math.round(cash).toLocaleString("en-US")}`);
+
+    if (!garageOwned) {
+      this.shopBanner.hidden = false;
+      this.shopBanner.replaceChildren();
+      const msg = document.createElement("span");
+      msg.innerHTML = `<strong>Property Price: $${GARAGE_PRICE}</strong> · Prerequisite for buying cars at Apex Motors Showroom.`;
+      const buyBtn = document.createElement("button");
+      buyBtn.type = "button";
+      buyBtn.className = "shop-btn buy-garage";
+      if (cash >= GARAGE_PRICE) {
+        buyBtn.textContent = `Buy Garage · $${GARAGE_PRICE}`;
+        buyBtn.addEventListener("click", () => this.onBuyGarage?.());
+      } else {
+        buyBtn.textContent = `Need $${GARAGE_PRICE - Math.floor(cash)} more`;
+        buyBtn.disabled = true;
+      }
+      this.shopBanner.append(msg, buyBtn);
+    } else {
+      this.shopBanner.hidden = true;
+    }
+
+    const cards = ownedCars.map((car) => {
+      const isDriving = car === driving;
+      const card = document.createElement("div");
+      card.className = `shop-item${isDriving ? " owned" : ""}`;
+
+      const top = document.createElement("div");
+      top.className = "shop-item-top";
+      const nameWrap = document.createElement("div");
+      nameWrap.className = "shop-item-name";
+      const sw = document.createElement("span");
+      sw.className = "shop-swatch";
+      sw.style.background = car.swatch ?? "#6889a8";
+      nameWrap.append(sw, car.name);
+      const cat = document.createElement("span");
+      cat.className = "shop-cat";
+      cat.textContent = car.category ?? (car.price ? "Showroom" : "City");
+      top.append(nameWrap, cat);
+
+      const blurb = document.createElement("p");
+      blurb.className = "shop-blurb";
+      blurb.textContent = car.blurb;
+
+      const foot = document.createElement("div");
+      foot.className = "shop-item-foot";
+      const statusEl = document.createElement("span");
+      statusEl.className = "shop-price";
+      statusEl.textContent = isDriving ? "Active car" : "Stored in bay";
+
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `shop-btn${isDriving ? " active-car" : ""}`;
+      if (isDriving) {
+        btn.textContent = "Driving now";
+        btn.disabled = true;
+      } else {
+        btn.textContent = "Drive out";
+        btn.addEventListener("click", () => this.onSelectCar?.(car));
+      }
+      foot.append(statusEl, btn);
+      card.append(top, blurb, foot);
+      return card;
+    });
+
+    this.shopGrid.replaceChildren(...cards);
+    this.shopModal.hidden = false;
+  }
+
+  private offerDealership(spot: DealershipSpot, garageOwned: boolean, cash: number): void {
+    const id = `dealership:${spot}:${garageOwned ? 1 : 0}:${cash >= GARAGE_PRICE ? 1 : 0}`;
+    if (id === this.promptId) return;
+    this.promptId = id;
+    this.prompt.hidden = false;
+    this.dismissIntro();
+    this.prompt.classList.add("car");
+    text($("prompt-key"), "E");
+    if (spot === "showroom") {
+      text($("prompt-name"), "Apex Motors Showroom");
+      text(
+        $("prompt-blurb"),
+        garageOwned
+          ? "Browse and buy sports cars, supercars and hypercars."
+          : `Browse the lineup. Buy the Private Garage ($${GARAGE_PRICE}) first to purchase cars.`,
+      );
+      text($("prompt-action"), "Open Showroom");
+      text($("prompt-best"), `${SHOWROOM_CARS.length} models on display`);
+    } else {
+      text($("prompt-name"), garageOwned ? "My Private Garage" : "Central Private Garage");
+      text(
+        $("prompt-blurb"),
+        garageOwned
+          ? "Swap between your cars and view your showroom collection."
+          : "Buy your own 4-bay collector garage to store showroom cars.",
+      );
+      text($("prompt-action"), garageOwned ? "Open Garage" : `View / Buy ($${GARAGE_PRICE})`);
+      text($("prompt-best"), garageOwned ? "Owned" : cash >= GARAGE_PRICE ? "Ready to buy" : `Need $${GARAGE_PRICE}`);
+    }
+  }
+
   private offerDash(): void {
     const id = "dash:offer";
     if (id === this.promptId) return;
@@ -509,7 +789,7 @@ export class GameUi {
     text($("prompt-blurb"), `${car.blurb}.`);
     text($("prompt-key"), "E");
     text($("prompt-action"), "Take it");
-    text($("prompt-best"), `Hidden car ${cars.owned.length} of ${cars.total}`);
+    text($("prompt-best"), `Hidden car ${cars.foundCount + 1} of ${cars.total}`);
   }
 
   private showPrompt(race: RaceDef | null, races: Races): void {

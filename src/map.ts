@@ -28,6 +28,7 @@ import type { MapPoliceMarker } from "./police";
 import type { MapRepairMarker } from "./repair-shops";
 import type { MapRivalMarker } from "./rivals";
 import type { MapJumpMarker, MapTrapMarker } from "./surprises";
+import type { PropertyMapMarker } from "./showroom";
 
 /**
  * The map: drawn once to an offscreen canvas for the city (or painted directly
@@ -113,6 +114,7 @@ export class CityMap {
     damaged = false,
     police: readonly MapPoliceMarker[] = [],
     extraMarkers: readonly { x: number; z: number; color: string; pulse?: boolean }[] = [],
+    properties: readonly PropertyMapMarker[] = [],
   ): void {
     const ctx = this.mini;
     const size = this.miniSize;
@@ -216,6 +218,16 @@ export class CityMap {
       mark(m, m.color, true, m.pulse);
     }
 
+    for (const prop of properties) {
+      const dx = (prop.x - x) * scale;
+      const dz = (prop.z - z) * scale;
+      const rawX = half + dx * cos - dz * sin;
+      const rawY = centerY + dx * sin + dz * cos;
+      const [mx, my, off] = clampToCircle(rawX, rawY, radius - 18);
+      if (off && Math.hypot(prop.x - x, prop.z - z) > 420) continue;
+      propertyBadge(ctx, mx, my, off ? 5 : 6.5, prop.kind, prop.owned);
+    }
+
     if (this.placeKind === "desert") {
       for (const point of desertMarkers) mark(point, "#ffe1ad", false);
       mark(tunnel[tunnel.length - 1], COLORS.gate, false);
@@ -301,6 +313,7 @@ export class CityMap {
     repairShops: readonly MapRepairMarker[] = [],
     police: readonly MapPoliceMarker[] = [],
     extraMarkers: readonly { x: number; z: number; color: string; label?: string }[] = [],
+    properties: readonly PropertyMapMarker[] = [],
   ): void {
     const ctx = this.full;
     const size = this.fullSize;
@@ -459,6 +472,13 @@ export class CityMap {
       const lx = side === "right" ? mx - 12 : side === "left" ? mx + 12 : mx;
       const ly = side === "center" ? my - 14 : my;
       label(ctx, "Repair", lx, ly, "#8ef0bf");
+    }
+    for (const prop of properties) {
+      const [mx, my] = to(prop);
+      propertyBadge(ctx, mx, my, 7.5, prop.kind, prop.owned);
+      ctx.textAlign = prop.kind === "showroom" ? "left" : "right";
+      const lx = prop.kind === "showroom" ? mx + 12 : mx - 12;
+      label(ctx, prop.label, lx, my, prop.kind === "showroom" ? "#8bf8ec" : prop.owned ? "#8ef0bf" : "#ffd488");
     }
     ctx.textAlign = "center";
     if (races?.phase === "roam") {
@@ -727,6 +747,28 @@ function repairBadge(ctx: CanvasRenderingContext2D, x: number, y: number, r: num
   ctx.fillStyle = "#ffffff";
   ctx.fillRect(x - arm, y - thick / 2, arm * 2, thick);
   ctx.fillRect(x - thick / 2, y - arm, thick, arm * 2);
+}
+
+function propertyBadge(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  r: number,
+  kind: "showroom" | "garage",
+  owned: boolean,
+): void {
+  ctx.beginPath();
+  ctx.roundRect(x - r, y - r, r * 2, r * 2, 3.5);
+  ctx.fillStyle = kind === "showroom" ? "#16c7b7" : owned ? "#2cd689" : "#ffb020";
+  ctx.fill();
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = "rgba(14, 18, 24, 0.92)";
+  ctx.stroke();
+  ctx.fillStyle = "#0e151b";
+  ctx.font = `900 ${Math.max(8, Math.round(r * 1.25))}px ui-sans-serif, system-ui, sans-serif`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(kind === "showroom" ? "S" : "G", x, y + 0.5);
 }
 
 function diamond(ctx: CanvasRenderingContext2D, x: number, y: number, r: number): void {

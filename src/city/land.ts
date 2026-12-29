@@ -148,7 +148,8 @@ export class Land {
   private *press(road: Road, weights: Float32Array, levels: Float32Array): Generator<void> {
     if (road.inCity) return;
     const near = new Map<number, { d: number; y: number; w: number }>();
-    const reach = road.half + FLAT + EASE;
+    const flat = road.kind === "highway" ? CELL * 1.65 : FLAT;
+    const reach = road.half + flat + EASE;
     const span = Math.ceil(reach / CELL);
     for (let k = 0; k < road.count; k++) {
       if (k % 40 === 0) yield;
@@ -173,7 +174,7 @@ export class Land {
       }
     }
     for (const [i, { d, y, w }] of near) {
-      const weight = w * (1 - smooth((d - road.half - FLAT) / EASE));
+      const weight = w * (1 - smooth((d - road.half - flat) / EASE));
       weights[i] += weight;
       levels[i] += y * weight;
       if (w > 0.5 && d - road.half < this.past[i]) {

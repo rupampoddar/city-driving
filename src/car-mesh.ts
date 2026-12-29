@@ -36,6 +36,10 @@ const BODY_PAINTS: Record<CarId, readonly number[]> = {
   offroader: [0xcfa650],
   bus: [0xdd6b27],
   sofa: [0x2b8a86, 0x37a39c],
+  coupe: [0x167a5b],
+  gt: [0xe5971c],
+  supercar: [0xd91e2b],
+  hypercar: [0xeef2f6],
 };
 
 const _c0 = new THREE.Color();

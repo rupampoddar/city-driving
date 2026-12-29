@@ -148,12 +148,15 @@
       }
       #taxi-bar.driving { border-color: rgba(44, 214, 137, 0.42); }
       #taxi-bar.driving #taxi-tag { background: #2cd689; color: #0e1a14; }
+      #taxi-bar.bus { border-color: rgba(56, 189, 248, 0.46); }
+      #taxi-bar.bus #taxi-tag { background: #38bdf8; color: #0b1924; }
       #taxi-arrow { display: block; width: 32px; height: 32px; flex-shrink: 0; }
       #taxi-dest { font-size: 14.5px; font-weight: 720; line-height: 1.2; }
       #taxi-sub { font-size: 12px; color: var(--dim); }
       #taxi-meta { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; flex-shrink: 0; }
       #taxi-dist { font-size: 15px; font-weight: 750; color: #ffe484; }
       #taxi-bar.driving #taxi-dist { color: #7ef2bd; }
+      #taxi-bar.bus #taxi-dist { color: #7dd3fc; }
       #taxi-fare { font-size: 12px; color: var(--dim); }
 
       #police-bar {
@@ -195,7 +198,7 @@
       @media (max-width: 1400px) { body:not(.touch-mode) #intro { top: 70px; } }
 
       #toast {
-        position: absolute; top: 19%; left: 50%; transform: translate(-50%, -10px);
+        position: absolute; top: 26%; left: 50%; transform: translate(-50%, -10px);
         text-align: center; opacity: 0; transition: opacity 0.2s, transform 0.2s;
         text-shadow: 0 2px 14px rgba(0, 0, 0, 0.7);
       }
@@ -312,6 +315,92 @@
         padding: 10px 18px; font-weight: 600; pointer-events: auto; cursor: pointer;
       }
 
+      /* ---- Showroom & Garage Modal --------------------------------------- */
+      #shop-modal {
+        position: fixed; inset: 0; z-index: 5; display: grid; place-items: safe center;
+        padding: 18px; overflow-y: auto; -webkit-overflow-scrolling: touch; touch-action: pan-y;
+        background: rgba(10, 14, 20, 0.84); backdrop-filter: blur(10px);
+        pointer-events: auto;
+      }
+      #shop-card {
+        width: min(760px, calc(var(--w) - 32px)); max-height: calc(var(--h) - 32px);
+        overflow-y: auto; -webkit-overflow-scrolling: touch; touch-action: pan-y;
+        background: rgba(17, 23, 31, 0.96); border: 1px solid rgba(255, 255, 255, 0.14);
+        border-radius: 16px; box-shadow: 0 22px 60px rgba(0, 0, 0, 0.58);
+        padding: 20px 22px 22px;
+      }
+      #shop-head {
+        display: flex; align-items: flex-start; justify-content: space-between; gap: 14px;
+        padding-bottom: 14px; border-bottom: 1px solid var(--line);
+      }
+      #shop-title { margin: 0; font-size: 22px; font-weight: 760; letter-spacing: -0.01em; }
+      #shop-sub { margin: 3px 0 0; font-size: 13px; color: var(--dim); }
+      #shop-head-right { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
+      #shop-cash {
+        padding: 6px 12px; border-radius: 9px; font-size: 14px; font-weight: 740;
+        font-variant-numeric: tabular-nums; color: var(--ok);
+        background: rgba(126, 231, 135, 0.1); border: 1px solid rgba(126, 231, 135, 0.3);
+      }
+      #shop-close {
+        font: inherit; font-size: 13px; font-weight: 700; color: var(--text);
+        padding: 6px 12px; border-radius: 9px; cursor: pointer;
+        background: rgba(255, 255, 255, 0.1); border: 1px solid var(--line);
+      }
+      #shop-close:hover { background: rgba(255, 255, 255, 0.18); }
+      #shop-banner {
+        margin-top: 14px; padding: 12px 14px; border-radius: 11px;
+        background: rgba(255, 176, 32, 0.12); border: 1px solid rgba(255, 176, 32, 0.38);
+        display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+        font-size: 13px; color: #ffe3a8;
+      }
+      #shop-banner strong { color: #ffffff; }
+      #shop-grid {
+        margin-top: 16px; display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+        gap: 12px;
+      }
+      .shop-item {
+        background: rgba(255, 255, 255, 0.045); border: 1px solid rgba(255, 255, 255, 0.12);
+        border-radius: 12px; padding: 14px 15px; display: flex; flex-direction: column; gap: 10px;
+      }
+      .shop-item.owned { border-color: rgba(46, 230, 210, 0.38); background: rgba(46, 230, 210, 0.06); }
+      .shop-item-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+      .shop-item-name { display: flex; align-items: center; gap: 9px; font-size: 16px; font-weight: 740; }
+      .shop-swatch { width: 13px; height: 13px; border-radius: 4px; border: 1px solid rgba(255, 255, 255, 0.45); flex-shrink: 0; }
+      .shop-cat {
+        font-size: 11px; font-weight: 720; padding: 2px 8px; border-radius: 99px;
+        background: rgba(255, 255, 255, 0.1); color: #d6e2ec; white-space: nowrap;
+      }
+      .shop-blurb { margin: 0; font-size: 12.5px; color: var(--dim); line-height: 1.35; }
+      .shop-stats { display: grid; gap: 5px; font-size: 11.5px; color: #b8c6d4; }
+      .shop-stat { display: grid; grid-template-columns: 64px 1fr; align-items: center; gap: 8px; }
+      .shop-bar { height: 6px; border-radius: 99px; background: rgba(255, 255, 255, 0.1); overflow: hidden; }
+      .shop-bar > span { display: block; height: 100%; border-radius: 99px; background: linear-gradient(90deg, #2ee6d2, #58a6ff); }
+      .shop-item-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: auto; padding-top: 4px; }
+      .shop-price { font-size: 15px; font-weight: 760; font-variant-numeric: tabular-nums; color: #ffe484; }
+      .shop-item.owned .shop-price { color: #7ef2bd; }
+      .shop-btn {
+        font: inherit; font-size: 13px; font-weight: 720; padding: 7px 14px; border-radius: 8px;
+        cursor: pointer; border: 1px solid rgba(46, 230, 210, 0.5);
+        background: rgba(46, 230, 210, 0.2); color: #9cfbf0;
+      }
+      .shop-btn:hover:not(:disabled) { background: rgba(46, 230, 210, 0.32); }
+      .shop-btn.buy-garage {
+        border-color: rgba(255, 176, 32, 0.6); background: rgba(255, 176, 32, 0.22); color: #ffe4a1;
+      }
+      .shop-btn.buy-garage:hover:not(:disabled) { background: rgba(255, 176, 32, 0.34); }
+      .shop-btn.active-car {
+        border-color: rgba(126, 231, 135, 0.45); background: rgba(126, 231, 135, 0.16); color: var(--ok);
+      }
+      .shop-btn:disabled {
+        opacity: 0.48; cursor: not-allowed; border-color: rgba(255, 255, 255, 0.16);
+        background: rgba(255, 255, 255, 0.08); color: var(--dim);
+      }
+      body.phone #shop-modal { padding: 8px; }
+      body.phone #shop-card { padding: 12px 14px; border-radius: 12px; }
+      body.phone #shop-title { font-size: 17px; }
+      body.phone #shop-grid { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 9px; margin-top: 10px; }
+      body.phone .shop-item { padding: 10px 11px; gap: 7px; }
+
       /* ---- Touch / Mobile Controls --------------------------------------- */
       #touch-controls { display: none; position: fixed; inset: 0; pointer-events: none; z-index: 3; }
       body.touch-mode #touch-controls { display: block; }
@@ -333,6 +422,7 @@
       #touch-menu[aria-expanded="true"] { background: rgba(255, 255, 255, 0.24); }
       .t-act:active { background: rgba(255, 255, 255, 0.22); transform: scale(0.96); }
       .t-act.active-taxi { background: rgba(255, 212, 59, 0.28); border-color: rgba(255, 212, 59, 0.72); color: #ffe788; }
+      .t-act.active-bus { background: rgba(56, 189, 248, 0.28); border-color: rgba(56, 189, 248, 0.72); color: #9ee2ff; }
 
       #touch-steer {
         position: absolute; left: max(14px, var(--safe-left));
@@ -715,7 +805,7 @@
             <dt>Start a race</dt><dd><kbd>E</kbd> at a start point</dd>
             <dt>Take a hidden car</dt><dd><kbd>E</kbd> beside it</dd>
             <dt>Switch cars</dt><dd><kbd>V</kbd></dd>
-            <dt>Taxi driver on or off</dt><dd><kbd>J</kbd></dd>
+            <dt>Taxi / Bus duty on or off</dt><dd><kbd>J</kbd></dd>
             <dt>Switch mode (Chill / Rules)</dt><dd><kbd>K</kbd></dd>
             <dt>Police on or off</dt><dd><kbd>L</kbd></dd>
             <dt>Advance time of day</dt><dd><kbd>T</kbd></dd>
@@ -729,6 +819,23 @@
           </dl>
         </div>
       </div>
+    </div>
+
+    <div id="shop-modal" hidden>
+      <section id="shop-card" role="dialog" aria-modal="true" aria-labelledby="shop-title">
+        <div id="shop-head">
+          <div>
+            <h2 id="shop-title">Apex Motors Showroom</h2>
+            <p id="shop-sub"></p>
+          </div>
+          <div id="shop-head-right">
+            <span id="shop-cash">$500</span>
+            <button id="shop-close" type="button">✕ Close</button>
+          </div>
+        </div>
+        <div id="shop-banner" hidden></div>
+        <div id="shop-grid"></div>
+      </section>
     </div>
 
     <div id="paused" class="card hidden">Paused. <span id="paused-reason"></span></div>
