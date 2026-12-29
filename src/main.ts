@@ -38,7 +38,12 @@ import { MountainPlace } from "./places/mountain-place";
 import { buildCorridorVisuals } from "./places/highway";
 import { Garage } from "./hidden-cars";
 import { GARAGE_LOCATION, GARAGE_PRICE, SHOWROOM_LOCATION } from "./showroom";
-import type { RouteGuideMode } from "./route-guide";
+import { RouteGuide, type RouteGuideMode } from "./route-guide";
+import { mountainFreeway } from "./places/mountain-features";
+import { UpgradeStore, UPGRADE_META, type UpgradeKind } from "./upgrades";
+import { CourierService } from "./courier";
+import { StuntTracker } from "./stunts";
+import { PhotoMode } from "./photo-mode";
 import { CityMap } from "./map";
 import { warmView } from "./places/warm-view";
 import {
@@ -47,6 +52,7 @@ import {
   MOUNTAIN_NAME,
   activeCorridorAt,
   corridorsFor,
+  desertHighway,
   placeLabel,
   type Corridor,
   type CorridorId,
@@ -169,18 +175,22 @@ async function boot(): Promise<void> {
   let repeats = 0;
 
   // --- Your cars -----------------------------------------------------------
-  const tunings = new Map<CarId, Tuning>();
+  const upgrades = new UpgradeStore();
+  const baseTunings = new Map<CarId, Tuning>();
   const tuningKey = (spec: CarSpec) => (spec === FIRST_CAR ? "" : spec.id);
-  const tuningFor = (spec: CarSpec): Tuning => {
-    let tuning = tunings.get(spec.id);
-    if (!tuning) tunings.set(spec.id, (tuning = loadTuning(tuningKey(spec), spec.tuning)));
+  const baseTuningFor = (spec: CarSpec): Tuning => {
+    let tuning = baseTunings.get(spec.id);
+    if (!tuning) baseTunings.set(spec.id, (tuning = loadTuning(tuningKey(spec), spec.tuning)));
     return tuning;
   };
+  const tuningFor = (spec: CarSpec): Tuning => upgrades.applyTo(spec.id, baseTuningFor(spec));
   const carMeshes = new Map<CarId, CarMesh>();
   const meshFor = (spec: CarSpec): CarMesh => {
     let mesh = carMeshes.get(spec.id);
     if (!mesh) {
       mesh = new CarMesh(spec);
+      const savedPaint = upgrades.of(spec.id).paint;
+      if (savedPaint !== null) mesh.repaint(savedPaint);
       carMeshes.set(spec.id, mesh);
       player.add(mesh.root);
     }
@@ -203,9 +213,13 @@ async function boot(): Promise<void> {
   const fines = new Fines();
   const wallet = new Wallet();
   const weather = new Weather();
+  const courier = new CourierService();
+  const stunts = new StuntTracker();
   let gameMode: GameMode = loadGameMode();
   const rules = new TrafficRuleTracker();
-  player.add(weather.rainMesh);
+  player.add(weather.rainMesh, weather.sprayMesh);
+  courier.attachScene(scene);
+  const routeGuide = new RouteGuide(scene, (x, z, carY) => place.heightAt(x, z, carY));
   weather.applyScene(scene, place.kind);
   weather.applyScene(tunnelScene, "tunnel");
   const ghost = new GhostReplay();
@@ -228,6 +242,22 @@ async function boot(): Promise<void> {
   };
   rules.onReward = (reward) => {
     wallet.earn(reward.amount, reward.label);
+  };
+  stunts.onBank = (res) => {
+    wallet.earn(res.payout, res.label);
+    if (res.multiplier >= 2) audio.chime([587, 784], 0.06, 0.12);
+  };
+  courier.onEvent = (ev) => {
+    if (ev.kind === "started") {
+      audio.chime([440, 587, 740], 0.06, 0.14);
+      ui.toast(ev.title, ev.detail);
+    } else if (ev.kind === "delivered") {
+      audio.chime([523, 659, 784, 1047], 0.07, 0.18);
+      if (ev.payout) wallet.earn(ev.payout, "Express delivery");
+      ui.toast(ev.title, ev.detail);
+    } else if (ev.kind === "bump") {
+      ui.toast(ev.title, ev.detail);
+    }
   };
   function* makeMap(p: ActivePlace): Generator<void, CityMap> {
     return p.kind === "city" ? yield* p.makeMap(ui.mini, ui.full) : new CityMap(ui.mini, ui.full, p.kind);
@@ -314,7 +344,7 @@ async function boot(): Promise<void> {
       cityPlace.races.car = spec;
       cityPlace.dealership.syncGarageCars(spec.id);
     }
-    buildTuningPanel(devPanels[2], tuningKey(spec), tuningFor(spec), spec.tuning, (key) => {
+    buildTuningPanel(devPanels[2], tuningKey(spec), baseTuningFor(spec), spec.tuning, (key) => {
       if (key === "mass" || key === "comHeight") vehicle.applyMassProperties();
     });
     ui.garage(garage.owned, spec, cityPlace?.hiddenCars.hints());
@@ -393,9 +423,12 @@ async function boot(): Promise<void> {
 
   function startRace(race: RaceDef, seedOffset?: number): void {
     if (!cityPlace) return;
+    if (testDrive) endTestDrive("Test drive ended to join the race.");
     const { events, traffic, races, rivals, police } = cityPlace;
     events.clear();
     police.clear();
+    stunts.reset();
+    ui.stunt(null);
     ui.police(police.status);
     audio.setSiren(null);
     ui.dismissIntro();
@@ -405,7 +438,7 @@ async function boot(): Promise<void> {
     traffic.clear(vehicle.position, 34);
     ghost.load(race.id, vehicle.spec);
     races.begin(race);
-    rivals.begin(race, seedOffset);
+    rivals.begin(race, seedOffset, vehicle.spec);
   }
 
   function leaveRace(): void {
@@ -442,7 +475,10 @@ async function boot(): Promise<void> {
       audio.chime([n > 0 ? 440 : 880], 0.09, 0.2);
       if (n === 0) ghost.start();
     };
-    races.onCheckpoint = () => audio.chime([660, 990]);
+    races.onCheckpoint = (_, splitDelta) => {
+      audio.chime([660, 990]);
+      if (splitDelta !== null) ui.raceSplit(splitDelta);
+    };
     races.onFinish = (result, samples) => {
       ghost.stop();
       if (result.isBest) ghost.setSamples(samples);
@@ -494,8 +530,59 @@ async function boot(): Promise<void> {
 
   if (cityPlace) bindCity(cityPlace);
 
-  // --- Showroom & Garage ---------------------------------------------------
+  // --- Showroom, Garage, Test Drives & Photo Mode --------------------------
   let activeShop: "showroom" | "garage" | null = null;
+  let testDrive: { spec: CarSpec; returnSpec: CarSpec; remaining: number } | null = null;
+
+  const photoMode = new PhotoMode({
+    onTimeChange: (hours) => {
+      weather.setTime(hours);
+      weather.applyScene(scene, place.kind);
+      weather.applyScene(tunnelScene, "tunnel");
+      cityPlace?.traffic.render();
+      renderPhotoFrame();
+    },
+    onToggleRain: () => {
+      weather.toggleRain();
+      weather.applyScene(scene, place.kind);
+      weather.applyScene(tunnelScene, "tunnel");
+      photoMode.syncUi(weather.timeHours, weather.rain);
+      renderPhotoFrame();
+    },
+    onOrbit: () => renderPhotoFrame(),
+    onCapture: () => {
+      renderPhotoFrame();
+      const link = document.createElement("a");
+      link.download = `city-driving-${Date.now()}.png`;
+      link.href = renderer.domElement.toDataURL("image/png");
+      link.click();
+    },
+    onExit: () => closePhotoMode(),
+  });
+
+  function renderPhotoFrame(): void {
+    const viewScene = renderScene();
+    photoMode.applyCamera(chase.camera, vehicle.position);
+    renderer.render(viewScene, chase.camera);
+  }
+
+  function openPhotoMode(): void {
+    if (ui.shopOpen) closeShop();
+    if (ui.mapOpen) ui.toggleMap(false);
+    touch.clearHeld();
+    carMesh.sitInside(false);
+    carMesh.update(vehicle.position, vehicle.quaternion, vehicle.wheels, vehicle.telemetry.brake > 0.05, weather.night);
+    photoMode.open(vehicle.position, headingYaw(), vehicle.spec.camera.distance, weather.timeHours, weather.rain);
+    renderPhotoFrame();
+    wake();
+  }
+
+  function closePhotoMode(): void {
+    if (!photoMode.active) return;
+    photoMode.close();
+    chase.snap();
+    wake();
+  }
 
   function openShowroom(): void {
     if (!cityPlace) return;
@@ -510,7 +597,7 @@ async function boot(): Promise<void> {
     if (!cityPlace) return;
     activeShop = "garage";
     touch.clearHeld();
-    ui.openGarage(wallet.balance, garage.hasBuilding, garage.owned, vehicle.spec);
+    ui.openGarage(wallet.balance, garage.hasBuilding, garage.owned, vehicle.spec, upgrades.of(vehicle.spec.id));
     pauseOverlay.classList.add("hidden");
     wake();
   }
@@ -520,6 +607,70 @@ async function boot(): Promise<void> {
     ui.closeShop();
     pauseOverlay.classList.toggle("hidden", !stopped || ui.mapOpen || ui.shopOpen);
     wake();
+  }
+
+  function startTestDrive(spec: CarSpec): void {
+    if (!cityPlace) return;
+    const returnSpec = testDrive ? testDrive.returnSpec : vehicle.spec;
+    closeShop();
+    if (cityPlace.taxi.onDuty) cityPlace.taxi.stopDuty();
+    if (courier.active) courier.cancel();
+    testDrive = { spec, returnSpec, remaining: 60 };
+    vehicle.become(spec, tuningFor(spec));
+    putCar(SHOWROOM_LOCATION.driveOut.x, SHOWROOM_LOCATION.driveOut.z, SHOWROOM_LOCATION.driveOut.yaw);
+    settleInto(spec);
+    ui.testDrive(spec.name, 60);
+    audio.chime([523, 659, 784], 0.06, 0.14);
+    ui.toast(`Test Drive · ${spec.name}`, "60 seconds free — feel the speed, brakes & steering!");
+  }
+
+  function endTestDrive(note = "Test drive complete — return to Apex Motors to buy."): void {
+    if (!testDrive) return;
+    const back = testDrive.returnSpec;
+    testDrive = null;
+    ui.testDrive(null);
+    vehicle.become(back, tuningFor(back));
+    if (cityPlace) {
+      putCar(SHOWROOM_LOCATION.driveOut.x, SHOWROOM_LOCATION.driveOut.z, SHOWROOM_LOCATION.driveOut.yaw);
+    }
+    settleInto(back);
+    ui.toast("Back in your car", note);
+  }
+
+  function paintCurrentCar(hex: number | null, price: number): boolean {
+    if (!garage.hasBuilding) return false;
+    if (price > 0 && wallet.balance < price) {
+      ui.toast("Not enough cash", `Custom respray costs $${price}.`);
+      return false;
+    }
+    if (price > 0) wallet.spend(price, "Custom paint", "purchase");
+    upgrades.setPaint(vehicle.spec.id, hex);
+    if (hex === null) carMesh.resetPaint();
+    else carMesh.repaint(hex);
+    audio.spray();
+    if (ui.shopOpen && activeShop === "garage") {
+      ui.openGarage(wallet.balance, garage.hasBuilding, garage.owned, vehicle.spec, upgrades.of(vehicle.spec.id));
+    }
+    return true;
+  }
+
+  function upgradeCurrentCar(kind: UpgradeKind): boolean {
+    if (!garage.hasBuilding) return false;
+    const price = upgrades.nextPrice(vehicle.spec.id, kind);
+    if (price === null) return false;
+    if (wallet.balance < price) {
+      ui.toast("Not enough cash", `${UPGRADE_META[kind].label} costs $${price}.`);
+      return false;
+    }
+    wallet.spend(price, UPGRADE_META[kind].label, "purchase");
+    const stage = upgrades.upgrade(vehicle.spec.id, kind);
+    vehicle.become(vehicle.spec, tuningFor(vehicle.spec));
+    audio.repair();
+    ui.toast(`${UPGRADE_META[kind].label} Stage ${stage}`, `Installed on your ${vehicle.spec.name}.`);
+    if (ui.shopOpen && activeShop === "garage") {
+      ui.openGarage(wallet.balance, garage.hasBuilding, garage.owned, vehicle.spec, upgrades.of(vehicle.spec.id));
+    }
+    return true;
   }
 
   function buyGarage(): boolean {
@@ -532,10 +683,10 @@ async function boot(): Promise<void> {
     garage.buyBuilding();
     cityPlace?.dealership.syncGarageCars(vehicle.spec.id);
     audio.chime([523, 659, 784, 1047], 0.08, 0.16);
-    ui.toast("Private Garage purchased!", "You can now buy cars at Apex Motors Showroom.");
+    ui.toast("Private Garage purchased!", "You can now buy cars at Apex Motors and customize them.");
     if (ui.shopOpen) {
       if (activeShop === "showroom") ui.openShowroom(wallet.balance, garage.hasBuilding, garage.owned, vehicle.spec);
-      else ui.openGarage(wallet.balance, garage.hasBuilding, garage.owned, vehicle.spec);
+      else ui.openGarage(wallet.balance, garage.hasBuilding, garage.owned, vehicle.spec, upgrades.of(vehicle.spec.id));
     }
     return true;
   }
@@ -554,6 +705,8 @@ async function boot(): Promise<void> {
     }
     wallet.spend(price, spec.name, "purchase");
     garage.buyCar(spec);
+    testDrive = null;
+    ui.testDrive(null);
     closeShop();
     vehicle.become(spec, tuningFor(spec));
     putCar(SHOWROOM_LOCATION.driveOut.x, SHOWROOM_LOCATION.driveOut.z, SHOWROOM_LOCATION.driveOut.yaw);
@@ -567,6 +720,11 @@ async function boot(): Promise<void> {
   ui.onCloseShop = closeShop;
   ui.onBuyGarage = buyGarage;
   ui.onBuyCar = buyCar;
+  ui.onTestDrive = startTestDrive;
+  ui.onEndTestDrive = () => endTestDrive();
+  ui.onPaintCar = paintCurrentCar;
+  ui.onUpgradeCar = upgradeCurrentCar;
+  ui.onOpenPhoto = openPhotoMode;
 
   // --- Bindings ------------------------------------------------------------
   let paused = false;
@@ -584,13 +742,21 @@ async function boot(): Promise<void> {
     else if (races.phase === "roam" && dealership.nearby === "garage") openGarage();
   });
   input.onPress("Escape", () => {
-    if (ui.shopOpen) {
+    if (photoMode.active) {
+      closePhotoMode();
+    } else if (ui.shopOpen) {
       closeShop();
     } else if (ui.mapOpen) {
       ui.toggleMap(false);
       wake();
+    } else if (testDrive) {
+      endTestDrive();
     } else if (cityPlace?.races.phase !== "roam") leaveRace();
     else cityPlace.events.leaveDash();
+  });
+  input.onPress("KeyF", () => {
+    if (photoMode.active) closePhotoMode();
+    else openPhotoMode();
   });
   const toggleMapPanel = () => {
     if (ui.shopOpen) closeShop();
@@ -700,6 +866,7 @@ async function boot(): Promise<void> {
       ui.toast("Finish race first", isBus ? "Exit the race to start bus duty." : "Exit the race to start taxi duty.");
       return;
     }
+    if (courier.active) courier.cancel();
     const on = cityPlace.taxi.toggle(vehicle.position, isBus);
     mountTaxiSign(vehicle.spec);
     if (!on) ui.taxi(null);
@@ -707,17 +874,44 @@ async function boot(): Promise<void> {
     if (isBus) {
       ui.toast(
         on ? "Bus Driver duty on" : "Bus duty off",
-        on ? "Line 1 City Loop — follow the blue road markers to each stop." : "Bus route paused.",
+        on ? "Line 1 City Loop — follow the solid blue route line to each stop." : "Bus route paused.",
       );
     } else {
       ui.toast(
         on ? "Taxi duty on" : "Taxi duty off",
-        on ? "Follow the yellow road markers to your passenger." : "Magnetic TAXI sign stowed.",
+        on ? "Follow the solid yellow route line to your passenger." : "Magnetic TAXI sign stowed.",
       );
     }
   }
   ui.onToggleTaxi = toggleTaxi;
   input.onPress("KeyJ", toggleTaxi);
+
+  function toggleCourier(): void {
+    if (cityPlace && cityPlace.races.phase !== "roam") {
+      ui.toast("Finish race first", "Exit the race to start an Express Courier delivery.");
+      return;
+    }
+    if (courier.active) {
+      courier.cancel();
+      ui.taxi(null);
+      if (ui.mapOpen) drawFullMap(vehicle.position.x, vehicle.position.z, headingYaw());
+      ui.toast("Delivery cancelled");
+      return;
+    }
+    if (cityPlace?.taxi.onDuty) cityPlace.taxi.stopDuty();
+    courier.attachScene(scene);
+    courier.start(place.kind, vehicle.position);
+    if (ui.mapOpen) drawFullMap(vehicle.position.x, vehicle.position.z, headingYaw());
+  }
+  ui.onToggleCourier = toggleCourier;
+  input.onPress("KeyB", toggleCourier);
+
+  ui.onCycleDifficulty = () => {
+    if (!cityPlace) return;
+    const next = cityPlace.rivals.cycleDifficulty();
+    if (ui.mapOpen) drawFullMap(vehicle.position.x, vehicle.position.z, headingYaw());
+    ui.toast(`Race rivals: ${next[0].toUpperCase() + next.slice(1)}`);
+  };
 
   function soundHorn(): void {
     audio.horn(0.18, vehicle.spec.voice.horn);
@@ -927,7 +1121,7 @@ async function boot(): Promise<void> {
     const roaming = cityPlace ? cityPlace.races.phase === "roam" : true;
     cityPlace?.city.step(FIXED_DT);
     const salty = place.kind === "desert" && onSalt(vehicle.position.x, vehicle.position.z);
-    const grip = (salty ? 0.78 : 1) * (weather.rain ? 0.88 : 1);
+    const grip = (salty ? 0.78 : 1) * (1 - 0.14 * weather.roadWetness);
     const engineScale = gameMode === "chill" ? 1 : damage.engineScale(vehicle.spec.id);
     vehicle.update(held ? HOLD : state, FIXED_DT, grip, engineScale);
     probe.heading.set(0, 0, -1).applyQuaternion(vehicle.quaternion).setY(0).normalize();
@@ -946,6 +1140,8 @@ async function boot(): Promise<void> {
       events.step(FIXED_DT, roaming, probe, traffic, city.drawbridge);
       const otherCars = police.active ? [...rivals.probes(), ...police.probes()] : rivals.probes();
       carHits = traffic.step(FIXED_DT, probe, events.hazard(), otherCars);
+    } else if (place.kind === "desert" || place.kind === "mountain") {
+      place.traffic.step(FIXED_DT, probe);
     }
 
     const before = vehicle.body.linvel();
@@ -968,6 +1164,8 @@ async function boot(): Promise<void> {
         wallet.breakCleanStreak();
         rules.onInfraction();
         cityPlace?.taxi.onImpact(jolt, simSeconds);
+        courier.onImpact(jolt, simSeconds);
+        stunts.onCrash(jolt);
       }
       if (gameMode === "rules") {
         const impact = damage.onImpact(vehicle.spec.id, jolt, simSeconds);
@@ -1069,6 +1267,45 @@ async function boot(): Promise<void> {
     );
     wallet.stepCleanDrive(FIXED_DT, roaming, vehicle.telemetry.speed, vehicle.telemetry.wheelsOnGround);
 
+    // Express Courier step (persists seamlessly across City, Desert and Highcrest)
+    courier.step(
+      FIXED_DT,
+      roaming,
+      place.kind,
+      vehicle.position,
+      vehicle.telemetry.speed,
+      (x, z) => place.heightAt(x, z, vehicle.position.y),
+    );
+
+    // Free-roam Stunt & Drift combos (near misses, drifts, high-speed runs)
+    let nearestTrafficDist = Infinity;
+    if (cityPlace) {
+      for (const tc of cityPlace.traffic.cars) {
+        if (tc.position.y < -10) continue;
+        const d = Math.hypot(tc.position.x - vehicle.position.x, tc.position.z - vehicle.position.z);
+        if (d < nearestTrafficDist) nearestTrafficDist = d;
+      }
+    } else if (place.kind === "desert" || place.kind === "mountain") {
+      const near = place.traffic.nearestTo(vehicle.position);
+      if (near) nearestTrafficDist = near.distance;
+    }
+    stunts.step(
+      FIXED_DT,
+      simSeconds,
+      roaming && !inHiddenTunnel,
+      vehicle.telemetry.speed,
+      vehicle.telemetry.sideslip,
+      vehicle.telemetry.wheelsOnGround,
+      nearestTrafficDist,
+      vehicle.telemetry.slip,
+    );
+
+    // Countdown active Showroom test drive
+    if (testDrive) {
+      testDrive.remaining -= FIXED_DT;
+      if (testDrive.remaining <= 0) endTestDrive();
+    }
+
     trackJump(cityPlace);
     if (place.kind === "desert") desertActivities(salty);
 
@@ -1129,6 +1366,7 @@ async function boot(): Promise<void> {
     const toast = city.surprises.recordJump(x0, z0, z, metres, vehicle.spec, record);
     if (toast.fanfare) audio.chime([587, 880], 0.08, 0.15);
     if (toast.reward) wallet.earn(toast.reward.amount, toast.reward.label);
+    stunts.recordJump(metres);
     city.police.onPlayerJump(metres);
     ui.toast(toast.title, toast.detail);
   }
@@ -1193,13 +1431,24 @@ async function boot(): Promise<void> {
       get police() { return cityPlace?.police; },
       get taxi() { return cityPlace?.taxi; },
       get dealership() { return cityPlace?.dealership; },
-      get routeGuide() { return cityPlace?.routeGuide; },
+      routeGuide,
       garage,
+      upgrades,
+      courier,
+      stunts,
+      photoMode,
       openShowroom,
       openGarage,
       closeShop,
       buyGarage,
       buyCar,
+      startTestDrive,
+      endTestDrive,
+      paintCurrentCar,
+      upgradeCurrentCar,
+      toggleCourier,
+      openPhotoMode,
+      closePhotoMode,
       touch,
       toggleTaxi,
       mode: {
@@ -1413,8 +1662,8 @@ async function boot(): Promise<void> {
     carMesh.update(position, quaternion, vehicle.wheels, vehicle.telemetry.brake > 0.05, weather.night);
     hoodSmoke.update(dt, position, quaternion, velocity, vehicle.spec, gameMode === "chill" ? 0 : damage.damageOf(vehicle.spec.id));
     chase.update(position, quaternion, velocity, vehicle.telemetry, dt);
-    const { steerAngle, rpm, speed } = vehicle.telemetry;
-    carMesh.sitInside(chase.mode === "seat", steerAngle, rpm, speed, dt);
+    const { steerNorm, rpm, speed } = vehicle.telemetry;
+    carMesh.sitInside(chase.mode === "seat", steerNorm, rpm, speed, dt);
     const view = renderScene();
     const along = activeCorridor && (activeCorridor.axis === "x" ? position.x : position.z);
     const inCorridor = activeCorridor !== undefined && along !== undefined
@@ -1427,7 +1676,17 @@ async function boot(): Promise<void> {
       lastSkyApply = nowSky;
       weather.applyScene(scene, place.kind);
     }
-    weather.update(dt, chase.camera.position, position, quaternion, vehicle.spec.shape.reach[1], underRoof);
+    weather.update(
+      dt,
+      chase.camera.position,
+      position,
+      quaternion,
+      vehicle.spec.shape.reach[1],
+      underRoof,
+      speed,
+      [vehicle.wheels[2], vehicle.wheels[3]],
+    );
+    courier.render(dt);
     if (!cityPlace || view !== scene) lampsOff();
     if (cityPlace && view === scene) {
       const { props, traffic, events, surprises, city, races, rivals, police, hiddenCars, repairShops } = cityPlace;
@@ -1444,26 +1703,51 @@ async function boot(): Promise<void> {
       races.render(seconds, chase.camera.position);
       hiddenCars.render(seconds, chase.camera.position);
       ghost.update(races.seconds);
-
-      // Update 3D on-road directional guidance chevrons for active Race, Taxi or Bus duty
-      const raceTarget = races.target(position);
-      let guideTarget: { x: number; z: number } | null = null;
-      let guideMode: RouteGuideMode | null = null;
-      if (raceTarget) {
-        guideTarget = raceTarget;
-        guideMode = "race";
-      } else if (races.phase === "roam" && police.status.phase === "idle" && cityPlace.taxi.onDuty && cityPlace.taxi.currentTarget) {
-        guideTarget = cityPlace.taxi.currentTarget;
-        guideMode = cityPlace.taxi.mode === "bus"
-          ? "bus"
-          : cityPlace.taxi.phase === "driving"
-            ? "taxi-dropoff"
-            : "taxi-pickup";
-      }
-      cityPlace.routeGuide.update(dt, position, probe.heading, guideTarget, guideMode);
     }
-    if (place.kind === "desert" && view === scene) place.render(chase.camera);
-    if (place.kind === "mountain" && view === scene) place.render(chase.camera, seconds);
+    // Update 3D on-road solid ribbon + directional chevrons across City, Desert & Highcrest
+    let guideTarget: { x: number; z: number } | null = null;
+    let guideMode: RouteGuideMode | null = null;
+    let guideHint: readonly { x: number; z: number }[] | undefined;
+    if (view === scene) {
+      if (cityPlace) {
+        const raceTarget = cityPlace.races.target(position);
+        if (raceTarget) {
+          guideTarget = raceTarget;
+          guideMode = "race";
+        } else if (cityPlace.races.phase === "roam" && cityPlace.police.status.phase === "idle" && !testDrive) {
+          if (cityPlace.taxi.onDuty && cityPlace.taxi.currentTarget) {
+            guideTarget = cityPlace.taxi.currentTarget;
+            guideMode = cityPlace.taxi.mode === "bus"
+              ? "bus"
+              : cityPlace.taxi.phase === "driving"
+                ? "taxi-dropoff"
+                : "taxi-pickup";
+          } else if (courier.active) {
+            const wp = courier.waypoint("city");
+            if (wp) {
+              guideTarget = wp;
+              guideMode = "courier";
+            }
+          }
+        }
+      } else if (courier.active && !testDrive) {
+        const wp = courier.waypoint(place.kind);
+        if (wp) {
+          guideTarget = wp;
+          guideMode = "courier";
+          guideHint = place.kind === "desert" ? desertHighway : mountainFreeway;
+        }
+      }
+    }
+    routeGuide.update(dt, position, probe.heading, guideTarget, guideMode, guideHint);
+    if (place.kind === "desert" && view === scene) {
+      if (stepped) place.traffic.render();
+      place.render(chase.camera);
+    }
+    if (place.kind === "mountain" && view === scene) {
+      if (stepped) place.traffic.render();
+      place.render(chase.camera, seconds);
+    }
     audio.update(vehicle.telemetry);
     const eventSiren = cityPlace?.events.sirenDistance ?? null;
     const copSiren = cityPlace?.police.nearestDistance ?? null;
@@ -1493,7 +1777,7 @@ async function boot(): Promise<void> {
         cityPlace?.city.hiddenTunnels.foundTunnels(), cityPlace?.rivals.mapMarkers(),
         cityPlace?.repairShops.markers, gameMode === "rules" && damage.damageOf(vehicle.spec.id) >= 40,
         cityPlace?.police.mapMarkers(),
-        cityPlace?.taxi.mapMarkers() ?? [],
+        [...(cityPlace?.taxi.mapMarkers() ?? []), ...courier.mapMarkers(place.kind)],
         cityPlace?.dealership.mapMarkers() ?? [],
       );
     }
@@ -1543,18 +1827,24 @@ async function boot(): Promise<void> {
         cityPlace.hiddenCars,
         cityPlace.events.dashOffer,
         standings,
-        cityPlace.dealership.nearby,
+        testDrive ? null : cityPlace.dealership.nearby,
         garage.hasBuilding,
         wallet.balance,
       );
       ui.police(cityPlace.police.status);
-      const showTaxi = cityPlace.races.phase === "roam" && cityPlace.police.status.phase === "idle";
+      const showDuty = cityPlace.races.phase === "roam" && cityPlace.police.status.phase === "idle" && !testDrive;
       chase.camera.getWorldDirection(forward);
-      ui.taxi(showTaxi ? cityPlace.taxi.status(position, forward) : null);
+      ui.taxi(
+        showDuty ? cityPlace.taxi.status(position, forward) : null,
+        showDuty ? courier.status(place.kind, position, forward) : null,
+      );
     } else {
       ui.police({ enabled: false, phase: "idle", escapeProgress: 0, bustProgress: 0, spotted: false, nearestDistance: null });
-      ui.taxi(null);
+      chase.camera.getWorldDirection(forward);
+      ui.taxi(null, !testDrive ? courier.status(place.kind, position, forward) : null);
     }
+    ui.testDrive(testDrive?.spec.name ?? null, testDrive?.remaining ?? 0);
+    ui.stunt(cityPlace && cityPlace.races.phase !== "roam" ? null : stunts.hud());
     if (!introGone && simSeconds > 14) {
       introGone = true;
       ui.dismissIntro();
@@ -1579,12 +1869,15 @@ async function boot(): Promise<void> {
       vehicle.spec.id === "bus",
       cityPlace?.taxi.completedBusStops ?? 0,
       garage.hasBuilding,
+      courier.active,
+      courier.completed,
+      cityPlace?.rivals.difficulty ?? "normal",
     );
     map.drawFull(x, z, yaw, cityPlace?.races, cityPlace?.surprises.foundTraps(vehicle.spec.id),
       cityPlace?.surprises.foundJumps(vehicle.spec.id), cityPlace?.events.dashTarget,
       cityPlace?.city.hiddenTunnels.foundTunnels(), cityPlace?.rivals.mapMarkers(),
       cityPlace?.repairShops.markers, cityPlace?.police.mapMarkers(),
-      cityPlace?.taxi.mapMarkers() ?? [],
+      [...(cityPlace?.taxi.mapMarkers() ?? []), ...courier.mapMarkers(place.kind)],
       cityPlace?.dealership.mapMarkers() ?? []);
   }
 
@@ -1665,6 +1958,8 @@ async function boot(): Promise<void> {
     world = next.world;
     map = nextMap;
     weather.applyScene(scene, next.kind);
+    courier.attachScene(scene);
+    routeGuide.attachScene(scene);
     if (player.parent !== tunnelScene) mountShared(scene, place.kind);
     if (cityPlace) {
       bindCity(cityPlace);
@@ -1748,16 +2043,18 @@ async function boot(): Promise<void> {
     if (sampled.throttle || sampled.brake || sampled.handbrake || sampled.steer) lastActivity = now;
 
     const idle = now - lastActivity >= IDLE_TIMEOUT_MS;
-    const shouldStop = document.hidden || blurred || idle || paused || ui.mapOpen || ui.shopOpen;
+    const shouldStop = document.hidden || blurred || idle || paused || ui.mapOpen || ui.shopOpen || photoMode.active;
     if (shouldStop !== stopped) {
       stopped = shouldStop;
       accumulator = 0;
       audio.setDucked(stopped);
       if (stopped) {
-        pauseOverlay.classList.toggle("hidden", ui.mapOpen || ui.shopOpen);
+        pauseOverlay.classList.toggle("hidden", ui.mapOpen || ui.shopOpen || photoMode.active);
         pauseReason.textContent = paused ? "Press P to carry on." : "Click or press any key to carry on.";
         if (ui.mapOpen) {
           if (mapDirty) drawFullMap(vehicle.position.x, vehicle.position.z, headingYaw());
+        } else if (photoMode.active) {
+          renderPhotoFrame();
         } else if (!ui.shopOpen) {
           renderer.render(renderScene(), chase.camera);
         }
@@ -1767,7 +2064,7 @@ async function boot(): Promise<void> {
     }
     if (stopped) {
       if (ui.mapOpen && mapDirty) drawFullMap(vehicle.position.x, vehicle.position.z, headingYaw());
-      // Stop scheduling animation frames while paused/blurred/map-open (0% CPU/GPU).
+      // Stop scheduling animation frames while paused/blurred/map-open/photo-mode (0% CPU/GPU).
       return;
     }
 

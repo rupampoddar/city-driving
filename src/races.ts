@@ -133,11 +133,36 @@ export interface RaceResult {
 const COUNTDOWN = 3;
 const NOTICE_RADIUS = 13;
 const BEST_KEY = "city-driving.best.v1";
+const SPLITS_KEY = "city-driving.splits.v1";
 const START_COLOR = 0xffb020;
 const NEXT_COLOR = 0x28d7c4;
 
-export const medalFor = (race: RaceDef, seconds: number): Medal =>
-  seconds <= race.medals[0] ? "gold" : seconds <= race.medals[1] ? "silver" : seconds <= race.medals[2] ? "bronze" : null;
+/** Class-scaled medal multiplier so faster supercars chase tighter target times. */
+export function carMedalScale(car: CarSpec): number {
+  switch (car.id) {
+    case "hypercar": return 0.68;
+    case "supercar": return 0.74;
+    case "gt": return 0.81;
+    case "coupe": return 0.87;
+    case "muscle": return 0.94;
+    default: return 1;
+  }
+}
+
+export function medalsFor(race: RaceDef, car: CarSpec = FIRST_CAR): [number, number, number] {
+  const s = carMedalScale(car);
+  if (s === 1) return race.medals;
+  return [
+    Math.max(8, Math.round(race.medals[0] * s)),
+    Math.max(10, Math.round(race.medals[1] * s)),
+    Math.max(12, Math.round(race.medals[2] * s)),
+  ];
+}
+
+export const medalFor = (race: RaceDef, seconds: number, car: CarSpec = FIRST_CAR): Medal => {
+  const m = medalsFor(race, car);
+  return seconds <= m[0] ? "gold" : seconds <= m[1] ? "silver" : seconds <= m[2] ? "bronze" : null;
+};
 
 export class Races {
   phase: RacePhase = "roam";
@@ -150,16 +175,18 @@ export class Races {
   result: RaceResult | null = null;
 
   onCount: (n: number) => void = () => {};
-  onCheckpoint: (left: number) => void = () => {};
+  onCheckpoint: (left: number, splitDelta: number | null) => void = () => {};
   onFinish: (result: RaceResult, samples: Float32Array) => void = () => {};
 
-  /** What you are driving. Best times are kept for each car. */
+  /** What you are driving. Best times and PB splits are kept for each car. */
   car: CarSpec = FIRST_CAR;
 
   private readonly best: Record<string, number> = loadBest();
+  private readonly bestSplits: Record<string, number[]> = loadSplits();
   private readonly startBeacons: Beacon[] = [];
   private readonly gates: Beacon[] = [];
   private samples: number[] = [];
+  private runSplits: number[] = [];
 
   constructor(scene: THREE.Scene, private readonly heightAt: (x: number, z: number) => number) {
     for (const race of RACES) {
@@ -194,6 +221,7 @@ export class Races {
     this.result = null;
     this.nearby = null;
     this.samples = [];
+    this.runSplits = [];
     this.gates.forEach((gate, i) => {
       const p = race.checkpoints[i];
       if (p) gate.place(p.x, this.heightAt(p.x, p.z), p.z);
@@ -257,10 +285,14 @@ export class Races {
       const p = race.checkpoints[i];
       if (Math.hypot(p.x - position.x, p.z - position.z) > race.radius) continue;
       this.collected[i] = true;
+      const doneIdx = this.runSplits.length;
+      this.runSplits.push(this.seconds);
+      const saved = this.bestSplits[this.bestId(race)];
+      const delta = saved && typeof saved[doneIdx] === "number" ? this.seconds - saved[doneIdx] : null;
       const left = this.collected.filter((c) => !c).length;
       this.refreshGates();
       if (left === 0) this.finish();
-      else this.onCheckpoint(left);
+      else this.onCheckpoint(left, delta);
       return;
     }
   }
@@ -279,14 +311,16 @@ export class Races {
     const isBest = previousBest === null || this.seconds < previousBest;
     if (isBest) {
       this.best[this.bestId(race)] = this.seconds;
+      this.bestSplits[this.bestId(race)] = [...this.runSplits];
       try {
         localStorage.setItem(BEST_KEY, JSON.stringify(this.best));
+        localStorage.setItem(SPLITS_KEY, JSON.stringify(this.bestSplits));
       } catch {
         // Private mode: the time just won't be remembered.
       }
     }
     this.phase = "finished";
-    this.result = { race, seconds: this.seconds, previousBest, isBest, medal: medalFor(race, this.seconds) };
+    this.result = { race, seconds: this.seconds, previousBest, isBest, medal: medalFor(race, this.seconds, this.car) };
     this.refreshGates();
     this.onFinish(this.result, new Float32Array(this.samples));
   }
@@ -372,6 +406,21 @@ function loadBest(): Record<string, number> {
     return Object.fromEntries(
       Object.entries(raw).filter((e): e is [string, number] => typeof e[1] === "number" && Number.isFinite(e[1])),
     );
+  } catch {
+    return {};
+  }
+}
+
+function loadSplits(): Record<string, number[]> {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SPLITS_KEY) ?? "{}") as Record<string, unknown>;
+    const out: Record<string, number[]> = {};
+    for (const [k, v] of Object.entries(raw)) {
+      if (Array.isArray(v) && v.every((n) => typeof n === "number" && Number.isFinite(n))) {
+        out[k] = v as number[];
+      }
+    }
+    return out;
   } catch {
     return {};
   }

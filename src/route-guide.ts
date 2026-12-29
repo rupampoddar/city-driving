@@ -3,26 +3,32 @@ import { CITY_HALF, NODES, PARK, type Node } from "./city/layout";
 import { CLIMB } from "./city/hill";
 
 /**
- * 3D on-road directional guidance chevrons for Races, Taxi fares and Bus routes.
+ * 3D on-road guidance: a continuous solid route ribbon visible far down the
+ * street (so turning points read well ahead) paired with animated directional
+ * chevrons riding on top.
  *
- * Uses one single InstancedMesh (1 draw call, unlit, depth-tested, polygonOffset
- * above lane markings) placed along the real city street graph via Dijkstra,
- * with smooth rounded corner transitions and an animated forward pulse wave so
- * the driver reads upcoming turns at a glance day or night.
+ * Resource-light for moderate hardware:
+ * - Solid ribbon: 1 pre-allocated dynamic Mesh (0 per-frame allocations)
+ * - Chevrons: 1 InstancedMesh (max 16 instances)
+ * Total: 2 draw calls when active, 0 when hidden.
  */
 
-export type RouteGuideMode = "race" | "taxi-pickup" | "taxi-dropoff" | "bus";
+export type RouteGuideMode = "race" | "taxi-pickup" | "taxi-dropoff" | "bus" | "courier";
 
 const MAX_CHEVRONS = 16;
-const SPACING = 13.5; // metres between chevrons
-const START_AHEAD = 10; // metres ahead of the car for the first chevron
-const MAX_LOOKAHEAD = 180; // draw only the next ~180 m of the route
+const SPACING = 16;
+const START_AHEAD = 10;
+const CHEVRON_LOOKAHEAD = 220;
+const RIBBON_LOOKAHEAD = 540; // far enough to see upcoming turns blocks away
+const MAX_RIBBON_VERTS = 112; // 111 quads max
+const RIBBON_HALF_W = 0.78;
 
 const COLORS: Record<RouteGuideMode, THREE.Color> = {
   race: new THREE.Color(0x2ee6d2),
   "taxi-pickup": new THREE.Color(0xffd43b),
   "taxi-dropoff": new THREE.Color(0x2cd689),
   bus: new THREE.Color(0x38bdf8),
+  courier: new THREE.Color(0xff8c3a),
 };
 
 const _mat = new THREE.Matrix4();
@@ -32,9 +38,15 @@ const _up = new THREE.Vector3();
 const _fwd = new THREE.Vector3();
 const _scale = new THREE.Vector3();
 const _col = new THREE.Color();
+const WHITE = new THREE.Color(0xffffff);
 
 export class RouteGuide {
   private readonly mesh: THREE.InstancedMesh;
+  private readonly ribbonMesh: THREE.Mesh;
+  private readonly ribbonGeo: THREE.BufferGeometry;
+  private readonly ribbonPos: Float32Array;
+  private readonly ribbonMat: THREE.MeshBasicMaterial;
+
   private path: { x: number; z: number }[] = [];
   private lastOriginX = 1e9;
   private lastOriginZ = 1e9;
@@ -44,21 +56,56 @@ export class RouteGuide {
   private replanTimer = 0;
   private clock = 0;
   visibleCount = 0;
+  ribbonSegments = 0;
 
   constructor(
     scene: THREE.Scene,
     private readonly heightAt: (x: number, z: number, carY?: number) => number,
   ) {
+    // 1. Solid continuous road ribbon (pre-allocated dynamic geometry, 1 draw call)
+    this.ribbonPos = new Float32Array(MAX_RIBBON_VERTS * 2 * 3);
+    const ribbonIndices: number[] = [];
+    for (let i = 0; i < MAX_RIBBON_VERTS - 1; i++) {
+      const a = i * 2;
+      const b = a + 1;
+      const c = a + 2;
+      const d = a + 3;
+      ribbonIndices.push(a, c, b, b, c, d);
+    }
+    this.ribbonGeo = new THREE.BufferGeometry();
+    const posAttr = new THREE.BufferAttribute(this.ribbonPos, 3);
+    posAttr.setUsage(THREE.DynamicDrawUsage);
+    this.ribbonGeo.setAttribute("position", posAttr);
+    this.ribbonGeo.setIndex(ribbonIndices);
+    this.ribbonGeo.setDrawRange(0, 0);
+
+    this.ribbonMat = new THREE.MeshBasicMaterial({
+      color: 0xffd43b,
+      transparent: true,
+      opacity: 0.86,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: -5,
+      polygonOffsetUnits: -10,
+    });
+    this.ribbonMesh = new THREE.Mesh(this.ribbonGeo, this.ribbonMat);
+    this.ribbonMesh.frustumCulled = false;
+    this.ribbonMesh.visible = false;
+    this.ribbonMesh.renderOrder = 1;
+    scene.add(this.ribbonMesh);
+
+    // 2. Animated directional chevrons riding slightly above the solid ribbon (1 draw call)
     const geo = buildChevronGeometry();
     const mat = new THREE.MeshBasicMaterial({
       color: 0xffffff,
       transparent: true,
-      opacity: 0.9,
+      opacity: 0.94,
       depthWrite: false,
       side: THREE.DoubleSide,
       polygonOffset: true,
-      polygonOffsetFactor: -6,
-      polygonOffsetUnits: -12,
+      polygonOffsetFactor: -7,
+      polygonOffsetUnits: -14,
     });
     this.mesh = new THREE.InstancedMesh(geo, mat, MAX_CHEVRONS);
     this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -69,10 +116,20 @@ export class RouteGuide {
     scene.add(this.mesh);
   }
 
+  attachScene(scene: THREE.Scene): void {
+    this.ribbonMesh.removeFromParent();
+    this.mesh.removeFromParent();
+    scene.add(this.ribbonMesh, this.mesh);
+    this.replanTimer = 0;
+  }
+
   hide(): void {
     this.mesh.visible = false;
     this.mesh.count = 0;
+    this.ribbonMesh.visible = false;
+    this.ribbonGeo.setDrawRange(0, 0);
     this.visibleCount = 0;
+    this.ribbonSegments = 0;
     this.lastMode = null;
   }
 
@@ -82,6 +139,7 @@ export class RouteGuide {
     playerHeading: THREE.Vector3,
     target: { x: number; z: number } | null,
     mode: RouteGuideMode | null,
+    roadHint?: readonly { x: number; z: number }[],
   ): void {
     if (!target || !mode) {
       this.hide();
@@ -99,7 +157,9 @@ export class RouteGuide {
       this.lastTargetX = target.x;
       this.lastTargetZ = target.z;
       this.lastMode = mode;
-      this.path = buildRoutePolyline(playerPos.x, playerPos.z, playerHeading.x, playerHeading.z, target.x, target.z);
+      this.path = roadHint && roadHint.length >= 2
+        ? buildHintPolyline(playerPos.x, playerPos.z, target.x, target.z, roadHint)
+        : buildRoutePolyline(playerPos.x, playerPos.z, playerHeading.x, playerHeading.z, target.x, target.z);
     }
 
     if (this.path.length < 2) {
@@ -107,22 +167,68 @@ export class RouteGuide {
       return;
     }
 
-    // Find closest projection along the polyline so chevrons always start smoothly ahead of the car.
     const dists = cumulativeDistances(this.path);
     const totalLen = dists[dists.length - 1];
-    if (totalLen < 12) {
+    if (totalLen < 10) {
       this.hide();
       return;
     }
 
-    const startS = Math.min(totalLen, projectAlong(this.path, dists, playerPos.x, playerPos.z) + START_AHEAD);
-    const endS = Math.min(totalLen - 7, startS + MAX_LOOKAHEAD);
-    if (endS <= startS) {
-      this.hide();
-      return;
-    }
-
+    const projS = projectAlong(this.path, dists, playerPos.x, playerPos.z);
     const baseColor = COLORS[mode];
+
+    // --- Update continuous solid road ribbon up to 540 m ahead (shows turns from afar!) ---
+    const ribStart = Math.min(totalLen, projS + 5.5);
+    const ribEnd = Math.min(totalLen - 3.5, ribStart + RIBBON_LOOKAHEAD);
+    if (ribEnd > ribStart + 2) {
+      const span = ribEnd - ribStart;
+      const desiredSteps = Math.min(MAX_RIBBON_VERTS - 1, Math.max(2, Math.ceil(span / 5.5)));
+      const stepLen = span / desiredSteps;
+      let vIdx = 0;
+      for (let i = 0; i <= desiredSteps && vIdx < MAX_RIBBON_VERTS; i++) {
+        const s = ribStart + i * stepLen;
+        const p = sampleAt(this.path, dists, s);
+        const pA = sampleAt(this.path, dists, Math.min(totalLen, s + 2.0));
+        const pB = sampleAt(this.path, dists, Math.max(0, s - 2.0));
+        let dx = pA.x - pB.x;
+        let dz = pA.z - pB.z;
+        const len = Math.hypot(dx, dz) || 1;
+        dx /= len;
+        dz /= len;
+        const rx = -dz * RIBBON_HALF_W;
+        const rz = dx * RIBBON_HALF_W;
+        const yL = this.heightAt(p.x - rx, p.z - rz, playerPos.y + 4) + 0.14;
+        const yR = this.heightAt(p.x + rx, p.z + rz, playerPos.y + 4) + 0.14;
+        const base = vIdx * 6;
+        this.ribbonPos[base] = p.x - rx;
+        this.ribbonPos[base + 1] = yL;
+        this.ribbonPos[base + 2] = p.z - rz;
+        this.ribbonPos[base + 3] = p.x + rx;
+        this.ribbonPos[base + 4] = yR;
+        this.ribbonPos[base + 5] = p.z + rz;
+        vIdx++;
+      }
+      const segs = Math.max(0, vIdx - 1);
+      this.ribbonSegments = segs;
+      this.ribbonGeo.setDrawRange(0, segs * 6);
+      (this.ribbonGeo.getAttribute("position") as THREE.BufferAttribute).needsUpdate = true;
+      this.ribbonMat.color.copy(baseColor);
+      this.ribbonMesh.visible = segs > 0;
+    } else {
+      this.ribbonMesh.visible = false;
+      this.ribbonSegments = 0;
+    }
+
+    // --- Update animated directional chevrons riding over the solid line ---
+    const startS = Math.min(totalLen, projS + START_AHEAD);
+    const endS = Math.min(totalLen - 7, startS + CHEVRON_LOOKAHEAD);
+    if (endS <= startS) {
+      this.mesh.visible = false;
+      this.mesh.count = 0;
+      this.visibleCount = 0;
+      return;
+    }
+
     let count = 0;
     for (let s = startS; s <= endS && count < MAX_CHEVRONS; s += SPACING) {
       const p = sampleAt(this.path, dists, s);
@@ -134,7 +240,6 @@ export class RouteGuide {
       dx /= len;
       dz /= len;
 
-      // Sample ground heights around the chevron so it lies flush on hills and ramps.
       const yC = this.heightAt(p.x, p.z, playerPos.y + 4);
       const yF = this.heightAt(p.x + dx * 1.4, p.z + dz * 1.4, playerPos.y + 4);
       const yR = this.heightAt(p.x - dz * 1.2, p.z + dx * 1.2, playerPos.y + 4);
@@ -143,25 +248,21 @@ export class RouteGuide {
       _fwd.set(dx * 1.4, yF - yC, dz * 1.4).normalize();
       _right.set(-dz * 2.4, yR - yL, dx * 2.4).normalize();
       _up.crossVectors(_right, _fwd).normalize();
-      // Guarantee upward normal.
       if (_up.y < 0) _up.negate();
       _right.crossVectors(_fwd, _up).normalize();
 
-      // Traveling wave pulse moving forward along the route
       const wave = 0.5 + 0.5 * Math.sin(this.clock * 6.0 - count * 0.85);
       const fadeEnd = Math.min(1, (endS - s) / 28);
-      const sc = (0.92 + 0.2 * wave) * (0.7 + 0.3 * fadeEnd);
+      const sc = (0.92 + 0.2 * wave) * (0.72 + 0.28 * fadeEnd);
 
-      // Local geometry points along -Z, +X right, +Y up
-      _pos.set(p.x, Math.max(yC, (yF + yR + yL) / 3) + 0.16, p.z);
+      _pos.set(p.x, Math.max(yC, (yF + yR + yL) / 3) + 0.2, p.z);
       _scale.set(sc, 1, sc);
       _mat.makeBasis(_right, _up, _fwd.clone().negate());
       _mat.scale(_scale);
       _mat.setPosition(_pos);
       this.mesh.setMatrixAt(count, _mat);
 
-      // Brighten the leading pulse wave gently toward white
-      _col.copy(baseColor).lerp(WHITE, 0.15 + 0.45 * wave);
+      _col.copy(baseColor).lerp(WHITE, 0.28 + 0.48 * wave);
       this.mesh.setColorAt(count, _col);
       count++;
     }
@@ -174,13 +275,10 @@ export class RouteGuide {
   }
 }
 
-const WHITE = new THREE.Color(0xffffff);
-
 /** Builds a clean double-chevron ("<<") pointing along -Z on the XZ plane. */
 function buildChevronGeometry(): THREE.BufferGeometry {
   const positions: number[] = [];
   const addBar = (zTip: number, halfW: number, sweep: number, thick: number) => {
-    // Left arm & right arm of a V-chevron pointing to -Z
     const tipF: [number, number] = [0, zTip];
     const tipB: [number, number] = [0, zTip + thick];
     const lF: [number, number] = [-halfW, zTip + sweep];
@@ -195,7 +293,6 @@ function buildChevronGeometry(): THREE.BufferGeometry {
     tri(tipF, rB, rF);
     tri(tipF, tipB, rB);
   };
-  // Bold twin chevrons (~3.3 m wide) that read clearly in bright sun and night rain
   addBar(-1.5, 1.65, 1.32, 0.56);
   addBar(-0.24, 1.38, 1.12, 0.48);
 
@@ -203,6 +300,34 @@ function buildChevronGeometry(): THREE.BufferGeometry {
   geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
   geo.computeVertexNormals();
   return geo;
+}
+
+/** Traces along a known highway spline (e.g. Redrock Highway / Highcrest Freeway). */
+function buildHintPolyline(
+  sx: number,
+  sz: number,
+  tx: number,
+  tz: number,
+  hint: readonly { x: number; z: number }[],
+): { x: number; z: number }[] {
+  let i0 = 0, d0 = Infinity;
+  let i1 = 0, d1 = Infinity;
+  for (let i = 0; i < hint.length; i++) {
+    const a = Math.hypot(hint[i].x - sx, hint[i].z - sz);
+    if (a < d0) { d0 = a; i0 = i; }
+    const b = Math.hypot(hint[i].x - tx, hint[i].z - tz);
+    if (b < d1) { d1 = b; i1 = i; }
+  }
+  const out: { x: number; z: number }[] = [{ x: sx, z: sz }];
+  if (d0 < 120 && d1 < 220 && i0 !== i1) {
+    const step = i1 > i0 ? 1 : -1;
+    const stride = Math.max(1, Math.floor(Math.abs(i1 - i0) / 48));
+    for (let i = i0; step > 0 ? i <= i1 : i >= i1; i += step * stride) {
+      out.push({ x: hint[i].x, z: hint[i].z });
+    }
+  }
+  out.push({ x: tx, z: tz });
+  return out;
 }
 
 /** Computes a road-following polyline from (sx, sz) to (tx, tz). */
@@ -219,7 +344,6 @@ function buildRoutePolyline(
     return [{ x: sx, z: sz }, { x: tx, z: tz }];
   }
 
-  // If heading up Hill Park's Lookout Climb, follow the CLIMB dirt track!
   const inPark = (x: number, z: number) =>
     x >= PARK.x0 - 20 && x <= PARK.x1 + 20 && z >= PARK.z0 - 20 && z <= PARK.z1 + 20;
   if (inPark(tx, tz) && (inPark(sx, sz) || Math.hypot(sx - CLIMB[0].x, sz - CLIMB[0].z) < 90)) {
@@ -234,7 +358,6 @@ function buildRoutePolyline(
     return pts;
   }
 
-  // Inside the city grid: run fast Dijkstra over NODES/EDGES.
   if (Math.max(Math.abs(sx), Math.abs(sz), Math.abs(tx), Math.abs(tz)) > CITY_HALF + 60) {
     return [{ x: sx, z: sz }, { x: tx, z: tz }];
   }
@@ -246,7 +369,6 @@ function buildRoutePolyline(
   const nodePath = shortestNodePath(startNode, endNode);
   if (nodePath.length === 0) return [{ x: sx, z: sz }, { x: tx, z: tz }];
 
-  // Trim the first node if it lies behind the player relative to the next node.
   let firstIdx = 0;
   if (nodePath.length >= 2) {
     const a = nodePath[0];
@@ -337,7 +459,6 @@ function shortestNodePath(start: Node, goal: Node): Node[] {
   return out;
 }
 
-/** Rounds sharp intersection corners so chevrons arc gracefully into turns. */
 function roundCorners(pts: { x: number; z: number }[], radius: number): { x: number; z: number }[] {
   if (pts.length < 3) return pts;
   const out: { x: number; z: number }[] = [pts[0]];
@@ -354,7 +475,6 @@ function roundCorners(pts: { x: number; z: number }[], radius: number): { x: num
     const r = Math.min(radius, da * 0.4, dc * 0.4);
     const p0 = { x: b.x - ((b.x - a.x) / da) * r, z: b.z - ((b.z - a.z) / da) * r };
     const p2 = { x: b.x + ((c.x - b.x) / dc) * r, z: b.z + ((c.z - b.z) / dc) * r };
-    // Quadratic Bezier midpoint through corner b
     const p1 = { x: 0.25 * p0.x + 0.5 * b.x + 0.25 * p2.x, z: 0.25 * p0.z + 0.5 * b.z + 0.25 * p2.z };
     out.push(p0, p1, p2);
   }

@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type RAPIER from "@dimforge/rapier3d-compat";
 import { Batch, buildSky, HAZE_FAR, HAZE_NEAR, SUN_DIRECTION } from "../city/geometry";
 import { makeRandom } from "../city/layout";
@@ -20,6 +21,7 @@ import { M_DX, M_DZ, M_GRID_X, M_GRID_Z, alpineHeight, mountainGroundHeight } fr
 import { LIT_WINDOWS } from "../city/night-lights";
 import { buildCorridorColliders, buildStrip, corridorPortal, roadSign } from "./highway";
 import { Place } from "./place";
+import { PlaceTraffic } from "./place-traffic";
 import {
   HIGHCREST_TUNNEL_CORRIDOR,
   MOUNTAIN_BOUNDS,
@@ -31,6 +33,7 @@ import {
 
 export class MountainPlace extends Place {
   readonly kind = "mountain";
+  traffic!: PlaceTraffic;
   private sky!: THREE.Mesh;
   private lakeMesh!: THREE.Mesh;
 
@@ -56,6 +59,7 @@ export class MountainPlace extends Place {
     const tint = new THREE.Color();
     const tile = 16;
     for (let ix = 0; ix < M_GRID_X; ix += tile) {
+      const colGeos: THREE.BufferGeometry[] = [];
       for (let iz = 0; iz < M_GRID_Z; iz += tile) {
         const nx = Math.min(tile, M_GRID_X - ix), nz = Math.min(tile, M_GRID_Z - iz);
         const geometry = new THREE.PlaneGeometry(nx * M_DX, nz * M_DZ, nx, nz).rotateX(-Math.PI / 2);
@@ -75,12 +79,15 @@ export class MountainPlace extends Place {
         }
         geometry.setAttribute("color", new THREE.BufferAttribute(colors, 3));
         geometry.computeVertexNormals();
-        scene.add(new THREE.Mesh(geometry, terrainMat));
+        colGeos.push(geometry);
         world.createCollider(rapier.ColliderDesc.trimesh(
           new Float32Array(positions.array), new Uint32Array(geometry.index!.array), rapier.TriMeshFlags.FIX_INTERNAL_EDGES,
         ).setFriction(1));
         yield;
       }
+      const merged = mergeGeometries(colGeos);
+      for (const g of colGeos) g.dispose();
+      scene.add(new THREE.Mesh(merged, terrainMat));
     }
 
     // --- Lake Highcrest water surface ---------------------------------------
@@ -133,6 +140,12 @@ export class MountainPlace extends Place {
     corridorPortal(this, HIGHCREST_TUNNEL_CORRIDOR, false);
     yield* buildCorridorColliders(this, rapier, PINE_RIDGE_GALLERY_CORRIDOR);
     corridorPortal(this, PINE_RIDGE_GALLERY_CORRIDOR, false);
+    const freewayDef = MOUNTAIN_ROADS.find((r) => r.name === "Highcrest Freeway");
+    const lakeDef = MOUNTAIN_ROADS.find((r) => r.name === "Lakefront Road");
+    this.traffic = new PlaceTraffic(scene, rapier, world, [
+      ...(freewayDef ? [{ route: freewayDef.route, count: 6, laneOffset: 3.2, speed: 22 }] : []),
+      ...(lakeDef ? [{ route: lakeDef.route, count: 3, laneOffset: 2.6, speed: 15 }] : []),
+    ]);
   }
 
   private *buildChalets(rapier: typeof RAPIER, chalets: readonly Chalet[]): Generator<void> {

@@ -80,6 +80,8 @@ export interface VehicleTelemetry {
   gLong: number;
   sideslip: number; // radians
   steerAngle: number; // radians
+  /** Normalized steering lock (-1..+1), used for authentic interior wheel rotation. */
+  steerNorm: number;
   wheelsOnGround: number;
   throttle: number;
   brake: number;
@@ -118,6 +120,7 @@ export class Vehicle {
     gLong: 0,
     sideslip: 0,
     steerAngle: 0,
+    steerNorm: 0,
     wheelsOnGround: 0,
     throttle: 0,
     brake: 0,
@@ -144,6 +147,7 @@ export class Vehicle {
   private pedal = 0;
   private airSeconds = 0;
   private steerAngle = 0;
+  private steerNorm = 0;
   private shiftTimer = 0;
   /** Brake pedal latched into reverse; stays latched while the pedal is held. */
   private reversing = false;
@@ -635,6 +639,7 @@ export class Vehicle {
     tel.gear = gear;
     tel.wheelsOnGround = wheelsOnGround;
     tel.steerAngle = this.steerAngle;
+    tel.steerNorm = this.steerNorm;
     tel.throttle = drive.throttle;
     tel.brake = drive.brake;
     tel.slip = worstSlip;
@@ -698,7 +703,15 @@ export class Vehicle {
     const v2 = Math.max(forwardSpeed * forwardSpeed, 1);
     // More bite at street-corner speeds, easing to the set figure by 100 km/h.
     const bite = THREE.MathUtils.lerp(1.4, 1, clamp((Math.abs(forwardSpeed) - 12) / 16, 0, 1));
-    const holds = Math.atan((this.spec.shape.halfWheelbase * 2 * t.corneringG * bite * 9.81) / v2);
+    // Faster performance cars (corneringG > 1.05) retain extra high-speed steering
+    // authority so lane changes and sweeping highway curves stay razor-sharp.
+    const highSpeedAuthority =
+      t.corneringG > 1.05
+        ? 1 + (t.corneringG - 1.05) * 0.28 * clamp((Math.abs(forwardSpeed) - 24) / 48, 0, 1)
+        : 1;
+    const holds = Math.atan(
+      (this.spec.shape.halfWheelbase * 2 * t.corneringG * bite * highSpeedAuthority * 9.81) / v2,
+    );
     // The handbrake frees up lock, to throw the car in with.
     const extra = input.handbrake > 0.5 ? 1.6 : 1;
     const maxAngle = Math.min(THREE.MathUtils.degToRad(t.steerMax), holds * extra);
@@ -723,6 +736,7 @@ export class Vehicle {
       const maxDelta = Math.max(maxAngle, Math.abs(this.steerAngle)) * t.steerRate * (releasing ? 2 : 1) * dt;
       this.steerAngle += clamp(target - this.steerAngle, -maxDelta, maxDelta);
     }
+    this.steerNorm = maxAngle > 1e-4 ? clamp(this.steerAngle / maxAngle, -1, 1) : 0;
 
     // Ackermann: the inside wheel turns more sharply than the outside one.
     const inner = this.steerAngle * 1.12;

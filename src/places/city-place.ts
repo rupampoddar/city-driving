@@ -13,7 +13,6 @@ import { WorldEvents } from "../events";
 import { RepairShops } from "../repair-shops";
 import { TaxiService } from "../taxi";
 import { DealershipSystem, clearOfDealership } from "../showroom";
-import { RouteGuide } from "../route-guide";
 import { LAND_EAST, LAND_NORTH } from "../city/roads";
 import { CityMap, drawCityBase } from "../map";
 import { Place } from "./place";
@@ -63,7 +62,6 @@ export class CityPlace extends Place {
   repairShops!: RepairShops;
   taxi!: TaxiService;
   dealership!: DealershipSystem;
-  routeGuide!: RouteGuide;
 
   *build(rapier: typeof RAPIER, garage: Garage): Generator<void> {
     const { scene, world } = this;
@@ -101,7 +99,6 @@ export class CityPlace extends Place {
     this.repairShops = new RepairShops(scene, rapier, world, heightAt);
     this.taxi = new TaxiService(scene, heightAt);
     this.dealership = new DealershipSystem(scene, rapier, world, garage);
-    this.routeGuide = new RouteGuide(scene, (x, z, carY) => this.heightAt(x, z, carY));
 
     // Build all three city-side approaches and their tunnel/gallery colliders + portals.
     for (const approach of this.approaches) {

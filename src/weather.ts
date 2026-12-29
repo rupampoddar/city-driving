@@ -34,6 +34,7 @@ const RAIN_KEY = "city-driving.rain.v1";
 const HOURS_PER_SECOND = 24 / 720;
 
 const DROP_COUNT = 560;
+const SPRAY_COUNT = 36;
 const BOX_W = 46;
 const BOX_H = 24;
 const BOX_D = 46;
@@ -207,6 +208,10 @@ const STOPS: readonly SkyStop[] = [
 const _fwd = new THREE.Vector3();
 const _right = new THREE.Vector3();
 const _nose = new THREE.Vector3();
+const _sprayMat = new THREE.Matrix4();
+const _sprayPos = new THREE.Vector3();
+const _sprayQuat = new THREE.Quaternion();
+const _sprayScale = new THREE.Vector3();
 
 const _horizon = new THREE.Color();
 const _zenith = new THREE.Color();
@@ -242,10 +247,17 @@ export class Weather {
   rain: boolean;
 
   readonly rainMesh: THREE.LineSegments;
+  /** Single-draw-call InstancedMesh for rear-wheel wet road spray (hidden when dry). */
+  readonly sprayMesh: THREE.InstancedMesh;
+  /** Smooth 0..1 road wetness under the car (fades down inside tunnels/cover). */
+  roadWetness = 0;
 
   private readonly drops: Float32Array;
   private readonly linePositions: Float32Array;
   private readonly rainMat: THREE.LineBasicMaterial;
+  private readonly sprayData: Float32Array; // [x,y,z, vx,vy,vz, age, life] per puff
+  private sprayCursor = 0;
+  private sprayAccum = 0;
   private readonly baseDateMs: number;
   private persistTimer = 0;
 
@@ -285,6 +297,21 @@ export class Weather {
     this.rainMesh.frustumCulled = false;
     this.rainMesh.renderOrder = 4;
     this.rainMesh.visible = false;
+
+    // --- Lightweight rear-wheel wet spray mist (1 InstancedMesh draw call when raining) ---
+    this.sprayData = new Float32Array(SPRAY_COUNT * 8);
+    const sprayGeo = new THREE.IcosahedronGeometry(0.28, 0);
+    const sprayMat = new THREE.MeshBasicMaterial({
+      color: 0xe2eff8,
+      transparent: true,
+      opacity: 0.36,
+      depthWrite: false,
+    });
+    this.sprayMesh = new THREE.InstancedMesh(sprayGeo, sprayMat, SPRAY_COUNT);
+    this.sprayMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.sprayMesh.frustumCulled = false;
+    this.sprayMesh.count = 0;
+    this.sprayMesh.visible = false;
   }
 
   /** Smooth 0..1 night intensity (0 = daytime, 1 = full night). */
@@ -502,7 +529,7 @@ export class Weather {
     this.rainMat.opacity = s.night > 0.5 ? 0.54 : 0.58;
   }
 
-  /** Moves the rain and the car's headlights along, each rendered frame. */
+  /** Moves the rain, wet-road tyre spray and the car's headlights along, each rendered frame. */
   update(
     dt: number,
     cameraPos: THREE.Vector3,
@@ -511,7 +538,14 @@ export class Weather {
     /** From the middle of the car to its headlights. */
     noseLength: number,
     inTunnel: boolean,
+    carSpeed = 0,
+    rearWheelContacts?: readonly { contact: boolean; contactPoint: THREE.Vector3 }[],
   ): void {
+    // Smooth wet/dry transition when entering or leaving tunnels/cover during rain.
+    const wantWet = this.rain && !inTunnel ? 1 : 0;
+    this.roadWetness += (wantWet - this.roadWetness) * Math.min(1, dt * (wantWet ? 2.5 : 3.2));
+    if (this.roadWetness < 0.01 && wantWet === 0) this.roadWetness = 0;
+
     // --- Rain streaks around camera ---
     if (!this.rain || inTunnel) {
       this.rainMesh.visible = false;
@@ -558,6 +592,55 @@ export class Weather {
     _right.set(1, 0, 0).applyQuaternion(carQuat);
     _nose.copy(carPos).addScaledVector(_fwd, noseLength - 0.4);
     setHeadlights(_nose, _fwd, _right, strength * 2.3);
+
+    // --- Lightweight rear-wheel wet spray mist ---
+    if (this.roadWetness > 0.15 && carSpeed > 7 && rearWheelContacts) {
+      const rate = Math.min(52, (carSpeed - 5.5) * 1.65 * this.roadWetness);
+      this.sprayAccum += dt * rate;
+      while (this.sprayAccum >= 1) {
+        this.sprayAccum -= 1;
+        for (const w of rearWheelContacts) {
+          if (!w.contact) continue;
+          const base = this.sprayCursor * 8;
+          this.sprayCursor = (this.sprayCursor + 1) % SPRAY_COUNT;
+          this.sprayData[base] = w.contactPoint.x + (Math.random() - 0.5) * 0.25;
+          this.sprayData[base + 1] = w.contactPoint.y + 0.14;
+          this.sprayData[base + 2] = w.contactPoint.z + (Math.random() - 0.5) * 0.25;
+          this.sprayData[base + 3] = -_fwd.x * (carSpeed * 0.22) + (Math.random() - 0.5) * 1.4;
+          this.sprayData[base + 4] = 1.2 + Math.random() * 1.5;
+          this.sprayData[base + 5] = -_fwd.z * (carSpeed * 0.22) + (Math.random() - 0.5) * 1.4;
+          this.sprayData[base + 6] = 0.001; // age
+          this.sprayData[base + 7] = 0.36 + Math.random() * 0.24; // life
+        }
+      }
+    }
+
+    let activeSpray = 0;
+    for (let i = 0; i < SPRAY_COUNT; i++) {
+      const base = i * 8;
+      const age = this.sprayData[base + 6];
+      const life = this.sprayData[base + 7];
+      if (age <= 0 || age >= life) {
+        this.sprayData[base + 6] = 0;
+        continue;
+      }
+      const nextAge = age + dt;
+      this.sprayData[base + 6] = nextAge;
+      if (nextAge >= life) continue;
+      this.sprayData[base] += this.sprayData[base + 3] * dt;
+      this.sprayData[base + 1] += this.sprayData[base + 4] * dt;
+      this.sprayData[base + 2] += this.sprayData[base + 5] * dt;
+      this.sprayData[base + 4] -= 3.2 * dt;
+      const t = nextAge / life;
+      const sz = (0.45 + t * 1.35) * (1 - t * 0.72);
+      _sprayPos.set(this.sprayData[base], this.sprayData[base + 1], this.sprayData[base + 2]);
+      _sprayScale.set(sz, sz * 0.7, sz);
+      _sprayMat.compose(_sprayPos, _sprayQuat, _sprayScale);
+      this.sprayMesh.setMatrixAt(activeSpray++, _sprayMat);
+    }
+    this.sprayMesh.count = activeSpray;
+    this.sprayMesh.visible = activeSpray > 0;
+    if (activeSpray > 0) this.sprayMesh.instanceMatrix.needsUpdate = true;
   }
 }
 

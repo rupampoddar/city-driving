@@ -2,14 +2,24 @@ import { districtName } from "./city/plan";
 import { SHOWROOM_CARS, type CarSpec } from "./cars";
 import type { District } from "./city/layout";
 import type { HiddenCars } from "./hidden-cars";
-import { formatTime, medalFor, type RaceDef, type Races } from "./races";
+import { formatTime, medalFor, medalsFor, type RaceDef, type Races } from "./races";
 import type { PoliceStatus } from "./police";
 import type { TaxiStatus } from "./taxi";
+import type { CourierStatus } from "./courier";
+import type { StuntHudState } from "./stunts";
+import type { RivalDifficulty } from "./rivals";
 import type { MoneyEvent } from "./wallet";
 import type { GameMode } from "./rules";
 import { ordinal, type RaceStanding } from "./rivals";
 import type { DiscoverySummary } from "./surprises";
 import { GARAGE_PRICE, type DealershipSpot } from "./showroom";
+import {
+  MAX_UPGRADE_STAGE,
+  PAINT_OPTIONS,
+  UPGRADE_META,
+  type CarUpgrades,
+  type UpgradeKind,
+} from "./upgrades";
 
 /**
  * The player's screen: speed, street sign, map, and whatever a race needs. Every
@@ -73,9 +83,22 @@ export class GameUi {
   private readonly shopSub = $("shop-sub");
   private readonly shopCash = $("shop-cash");
   private readonly shopBanner = $("shop-banner");
+  private readonly shopCustom = $("shop-custom");
   private readonly shopGrid = $("shop-grid");
+  private readonly testDriveBar = $("test-drive-bar");
+  private readonly testDriveCar = $("test-drive-car");
+  private readonly testDriveTime = $("test-drive-time");
+  private readonly stuntPill = $("stunt-pill");
+  private readonly stuntLabel = $("stunt-label");
+  private readonly stuntMult = $("stunt-mult");
+  private readonly stuntPay = $("stunt-pay");
+  private readonly stuntFill = $("stunt-fill");
+  private readonly raceSplitEl = $("race-split");
   onToggleMode?: () => void;
   onToggleTaxi?: () => void;
+  onToggleCourier?: () => void;
+  onCycleDifficulty?: () => void;
+  onOpenPhoto?: () => void;
   onTogglePolice?: () => void;
   onToggleNight?: () => void;
   onToggleCycle?: () => void;
@@ -86,13 +109,19 @@ export class GameUi {
   onSelectCar?: (car: CarSpec) => void;
   onBuyGarage?: () => void;
   onBuyCar?: (car: CarSpec) => void;
+  onTestDrive?: (car: CarSpec) => void;
+  onEndTestDrive?: () => void;
+  onPaintCar?: (hex: number | null, price: number) => void;
+  onUpgradeCar?: (kind: UpgradeKind) => void;
   onCloseShop?: () => void;
   private promptId = "";
   private toastTimer = 0;
   private countTimer = 0;
+  private splitTimer = 0;
 
   constructor() {
     $("shop-close").addEventListener("click", () => this.onCloseShop?.());
+    $("test-drive-end").addEventListener("click", () => this.onEndTestDrive?.());
     this.shopModal.addEventListener("click", (e) => {
       if (e.target === this.shopModal) this.onCloseShop?.();
     });
@@ -195,10 +224,11 @@ export class GameUi {
     text(this.racePlace, me ? `${ordinal(me.place)} of ${standings.length}` : "");
     const done = races.collected.filter(Boolean).length;
     text(this.raceLeft, `${done} of ${current.checkpoints.length}`);
-    const medal = medalFor(current, races.seconds);
+    const medals = medalsFor(current, races.car);
+    const medal = medalFor(current, races.seconds, races.car);
     text(
       this.raceAim,
-      medal ? `${MEDAL_NAMES[medal]} until ${formatTime(current.medals[medal === "gold" ? 0 : medal === "silver" ? 1 : 2])}` : "Keep going",
+      medal ? `${MEDAL_NAMES[medal]} until ${formatTime(medals[medal === "gold" ? 0 : medal === "silver" ? 1 : 2])}` : "Keep going",
     );
     if (aim) {
       this.raceArrow.style.transform = `rotate(${aim.bearing}rad)`;
@@ -232,7 +262,8 @@ export class GameUi {
     text($("result-time"), formatTime(r.seconds));
     const medal = $("result-medal");
     medal.dataset.medal = r.medal ?? "none";
-    text(medal, r.medal ? `${MEDAL_NAMES[r.medal]} medal` : `Bronze is ${formatTime(r.race.medals[2])}`);
+    const m = medalsFor(r.race, races.car);
+    text(medal, r.medal ? `${MEDAL_NAMES[r.medal]} medal` : `Bronze is ${formatTime(m[2])}`);
     text(
       $("result-note"),
       r.isBest
@@ -272,6 +303,38 @@ export class GameUi {
   hideRace(): void {
     this.result.hidden = true;
     this.count.hidden = true;
+    this.raceSplitEl.hidden = true;
+  }
+
+  raceSplit(deltaSeconds: number): void {
+    clearTimeout(this.splitTimer);
+    const ahead = deltaSeconds <= 0;
+    const sign = ahead ? "-" : "+";
+    text(this.raceSplitEl, `PB split ${sign}${Math.abs(deltaSeconds).toFixed(2)} s`);
+    this.raceSplitEl.classList.toggle("ahead", ahead);
+    this.raceSplitEl.classList.toggle("behind", !ahead);
+    this.raceSplitEl.hidden = false;
+    this.splitTimer = window.setTimeout(() => {
+      this.raceSplitEl.hidden = true;
+    }, 2200);
+  }
+
+  testDrive(carName: string | null, remainingSeconds = 0): void {
+    this.testDriveBar.hidden = !carName;
+    if (!carName) return;
+    this.dismissIntro();
+    text(this.testDriveCar, carName);
+    const secs = Math.max(0, Math.ceil(remainingSeconds));
+    text(this.testDriveTime, `0:${String(secs).padStart(2, "0")}`);
+  }
+
+  stunt(state: StuntHudState | null): void {
+    this.stuntPill.hidden = !state;
+    if (!state) return;
+    text(this.stuntLabel, state.label);
+    text(this.stuntMult, `×${state.multiplier}`);
+    text(this.stuntPay, `+$${state.payout}`);
+    this.stuntFill.style.width = `${Math.round(state.timeLeft * 100)}%`;
   }
 
   toast(title: string, detail = ""): void {
@@ -340,53 +403,69 @@ export class GameUi {
     }
   }
 
-  /** Compact top-center taxi or bus duty bar (hidden when off duty or in a race/chase). */
-  taxi(status: TaxiStatus | null): void {
-    const active = status !== null;
+  /** Compact top-center taxi, bus or courier duty bar (hidden when idle or in a race/chase). */
+  taxi(status: TaxiStatus | null, courier: CourierStatus | null = null): void {
+    const active = status !== null || courier !== null;
     this.taxiBar.hidden = !active;
     if (!active) return;
     this.dismissIntro();
-    const isBus = status.mode === "bus";
-    const driving = !isBus && status.phase === "driving";
+    const arrowPath = this.taxiArrow.querySelector("path");
+    const touch = document.body.classList.contains("touch-mode");
+
+    if (courier && !status) {
+      this.taxiBar.classList.remove("driving", "bus");
+      this.taxiBar.classList.add("courier");
+      if (arrowPath) arrowPath.setAttribute("fill", "#ff8c3a");
+      text(this.taxiTag, courier.crossPlace ? "HIGHWAY COURIER" : "COURIER");
+      text(this.taxiDest, courier.destName);
+      text(this.taxiSub, courier.viaHint);
+      text(this.taxiDist, `${Math.max(10, Math.round(courier.distance / 10) * 10)} m`);
+      text(this.taxiFare, `$${courier.payout} + $${courier.smoothBonus} smooth${touch ? "" : " · B cancel"}`);
+      this.taxiArrow.style.transform = `rotate(${courier.bearing}rad)`;
+      return;
+    }
+
+    const s = status!;
+    const isBus = s.mode === "bus";
+    const driving = !isBus && s.phase === "driving";
     this.taxiBar.classList.toggle("driving", driving);
     this.taxiBar.classList.toggle("bus", isBus);
-    const arrowPath = this.taxiArrow.querySelector("path");
+    this.taxiBar.classList.remove("courier");
     if (arrowPath) {
       arrowPath.setAttribute("fill", isBus ? "#38bdf8" : driving ? "#2cd689" : "#ffd43b");
     }
-    const touch = document.body.classList.contains("touch-mode");
     if (isBus) {
-      text(this.taxiTag, `BUS LINE 1 · ${status.stopIndex ?? 1}/${status.stopTotal ?? 6}`);
-      text(this.taxiDest, status.targetName);
+      text(this.taxiTag, `BUS LINE 1 · ${s.stopIndex ?? 1}/${s.stopTotal ?? 6}`);
+      text(this.taxiDest, s.targetName);
       text(
         this.taxiSub,
-        `${status.targetDistrict} · ${touch ? "Slow at blue stop" : "Stop at blue bay or honk H"}`,
+        `${s.targetDistrict} · ${touch ? "Slow at blue stop" : "Stop at blue bay or honk H"}`,
       );
-      text(this.taxiDist, `${Math.max(10, Math.round(status.distance / 10) * 10)} m`);
+      text(this.taxiDist, `${Math.max(10, Math.round(s.distance / 10) * 10)} m`);
       text(
         this.taxiFare,
-        `${status.passengers ?? 0} onboard · $50/stop${touch ? "" : " · J off"}`,
+        `${s.passengers ?? 0} onboard · $50/stop${touch ? "" : " · J off"}`,
       );
     } else {
       text(this.taxiTag, driving ? "DROP-OFF" : "TAXI PICKUP");
-      text(this.taxiDest, status.targetName);
+      text(this.taxiDest, s.targetName);
       text(
         this.taxiSub,
         driving
-          ? `${status.targetDistrict} · Slow down in green ring`
-          : `${status.targetDistrict} · ${touch ? "Pull up beside them" : "Pull up or honk H"}`,
+          ? `${s.targetDistrict} · Slow down in green ring`
+          : `${s.targetDistrict} · ${touch ? "Pull up beside them" : "Pull up or honk H"}`,
       );
-      text(this.taxiDist, `${Math.max(10, Math.round(status.distance / 10) * 10)} m`);
+      text(this.taxiDist, `${Math.max(10, Math.round(s.distance / 10) * 10)} m`);
       text(
         this.taxiFare,
         driving
-          ? `Fare $${status.estimatedFare} · Tip +$${status.tip}`
+          ? `Fare $${s.estimatedFare} · Tip +$${s.tip}`
           : touch
-            ? `Rides: ${status.completedRides}`
-            : `Rides: ${status.completedRides} · J off`,
+            ? `Rides: ${s.completedRides}`
+            : `Rides: ${s.completedRides} · J off`,
       );
     }
-    this.taxiArrow.style.transform = `rotate(${status.bearing}rad)`;
+    this.taxiArrow.style.transform = `rotate(${s.bearing}rad)`;
   }
 
   /** Driving record section on the M map panel. */
@@ -410,6 +489,9 @@ export class GameUi {
     isBus = false,
     busStops = 0,
     garageOwned = false,
+    courierActive = false,
+    courierDone = 0,
+    difficulty: RivalDifficulty = "normal",
   ): void {
     const items: HTMLLIElement[] = [];
     const add = (label: string, value: string) => {
@@ -455,6 +537,18 @@ export class GameUi {
       taxiOnDuty,
       () => this.onToggleTaxi?.(),
     );
+    addToggle(
+      "Courier",
+      courierActive ? `Active delivery · ${courierDone} done` : `Start delivery (B) · ${courierDone} done`,
+      courierActive,
+      () => this.onToggleCourier?.(),
+    );
+    addToggle(
+      "Race rivals",
+      difficulty[0].toUpperCase() + difficulty.slice(1),
+      difficulty === "hard",
+      () => this.onCycleDifficulty?.(),
+    );
     if (!chill) {
       add("Car condition", `${Math.max(0, Math.min(100, Math.round(condition)))}%${condition < 100 ? " · visit green Repair bay" : ""}`);
       add("Fines", `${sessionFines > 0 ? `$${sessionFines} now` : "Clean drive"} · $${lifetimeFines} total`);
@@ -489,6 +583,12 @@ export class GameUi {
     const setWrap = document.createElement("span");
     setWrap.className = "btn-row";
     setWrap.append(setRow.lastElementChild!, sndBtn);
+    const photoBtn = document.createElement("button");
+    photoBtn.type = "button";
+    photoBtn.className = "toggle-btn";
+    photoBtn.textContent = "Photo (F)";
+    photoBtn.addEventListener("click", () => this.onOpenPhoto?.());
+    setWrap.append(photoBtn);
     if (touchSteerMode) {
       const steerBtn = document.createElement("button");
       steerBtn.type = "button";
@@ -570,6 +670,7 @@ export class GameUi {
       this.shopBanner.hidden = true;
     }
 
+    this.shopCustom.hidden = true;
     const cards = SHOWROOM_CARS.map((car) => {
       const owned = ownedCars.includes(car);
       const isDriving = car === driving;
@@ -623,6 +724,18 @@ export class GameUi {
       priceEl.className = "shop-price";
       priceEl.textContent = owned ? (isDriving ? "Driving now" : "Owned in Garage") : `$${price.toLocaleString("en-US")}`;
 
+      const actions = document.createElement("div");
+      actions.className = "shop-actions";
+
+      if (!owned) {
+        const testBtn = document.createElement("button");
+        testBtn.type = "button";
+        testBtn.className = "shop-btn ghost";
+        testBtn.textContent = "Test 60s";
+        testBtn.addEventListener("click", () => this.onTestDrive?.(car));
+        actions.append(testBtn);
+      }
+
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = `shop-btn${isDriving ? " active-car" : ""}`;
@@ -642,7 +755,8 @@ export class GameUi {
         btn.textContent = `Buy · $${price.toLocaleString("en-US")}`;
         btn.addEventListener("click", () => this.onBuyCar?.(car));
       }
-      foot.append(priceEl, btn);
+      actions.append(btn);
+      foot.append(priceEl, actions);
       card.append(top, blurb, stats, foot);
       return card;
     });
@@ -656,13 +770,14 @@ export class GameUi {
     garageOwned: boolean,
     ownedCars: readonly CarSpec[],
     driving: CarSpec,
+    upgrades?: CarUpgrades,
   ): void {
     text(this.shopTitle, garageOwned ? "My Private Garage" : "Central Private Garage — For Sale");
     text(
       this.shopSub,
       garageOwned
         ? `4-bay collector garage on Central Ave · ${ownedCars.length} ${ownedCars.length === 1 ? "car" : "cars"} in your collection`
-        : "Buy this 4-bay collector garage to unlock showroom car purchases and park your collection.",
+        : "Buy this 4-bay collector garage to unlock showroom car purchases, custom paint and upgrades.",
     );
     text(this.shopCash, `$${Math.round(cash).toLocaleString("en-US")}`);
 
@@ -682,8 +797,77 @@ export class GameUi {
         buyBtn.disabled = true;
       }
       this.shopBanner.append(msg, buyBtn);
+      this.shopCustom.hidden = true;
     } else {
       this.shopBanner.hidden = true;
+      // Show Paint & Upgrade Workshop for the currently driven car!
+      const u = upgrades ?? { paint: null, engine: 0, grip: 0, steering: 0 };
+      this.shopCustom.hidden = false;
+      this.shopCustom.replaceChildren();
+
+      const head = document.createElement("div");
+      head.id = "shop-custom-head";
+      const h3 = document.createElement("h3");
+      h3.textContent = `Workshop · ${driving.name}`;
+      const sub = document.createElement("span");
+      sub.textContent = "Respray ($150) & bolt-on performance stages";
+      head.append(h3, sub);
+
+      const paintRow = document.createElement("div");
+      paintRow.className = "paint-row";
+      for (const opt of PAINT_OPTIONS) {
+        const chip = document.createElement("button");
+        chip.type = "button";
+        const active = u.paint === opt.hex;
+        chip.className = `paint-chip${active ? " active" : ""}`;
+        chip.style.background = opt.css;
+        chip.title = opt.price > 0 ? `${opt.name} ($${opt.price})` : `${opt.name} (Free)`;
+        chip.disabled = active || (opt.price > 0 && cash < opt.price);
+        chip.addEventListener("click", () => this.onPaintCar?.(opt.hex, opt.price));
+        paintRow.append(chip);
+      }
+
+      const upgGrid = document.createElement("div");
+      upgGrid.className = "upg-grid";
+      for (const kind of ["engine", "grip", "steering"] as const) {
+        const meta = UPGRADE_META[kind];
+        const stage = u[kind];
+        const nextPrice = stage < MAX_UPGRADE_STAGE ? meta.prices[stage] : null;
+        const card = document.createElement("div");
+        card.className = "upg-card";
+        const top = document.createElement("div");
+        top.className = "upg-top";
+        const lbl = document.createElement("span");
+        lbl.textContent = meta.label;
+        const pips = document.createElement("div");
+        pips.className = "upg-pips";
+        for (let k = 0; k < MAX_UPGRADE_STAGE; k++) {
+          const pip = document.createElement("span");
+          pip.className = `upg-pip${k < stage ? " on" : ""}`;
+          pips.append(pip);
+        }
+        top.append(lbl, pips);
+        const desc = document.createElement("div");
+        desc.className = "upg-desc";
+        desc.textContent = meta.detail;
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = `shop-btn${nextPrice === null ? " active-car" : ""}`;
+        if (nextPrice === null) {
+          btn.textContent = "Maxed (3/3)";
+          btn.disabled = true;
+        } else if (cash < nextPrice) {
+          btn.textContent = `Stage ${stage + 1} · $${nextPrice}`;
+          btn.disabled = true;
+        } else {
+          btn.textContent = `Install Stage ${stage + 1} · $${nextPrice}`;
+          btn.addEventListener("click", () => this.onUpgradeCar?.(kind));
+        }
+        card.append(top, desc, btn);
+        upgGrid.append(card);
+      }
+
+      this.shopCustom.append(head, paintRow, upgGrid);
     }
 
     const cards = ownedCars.map((car) => {
