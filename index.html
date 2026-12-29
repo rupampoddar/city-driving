@@ -1,0 +1,976 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+    <meta name="theme-color" content="#141c24" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <title>City Driving</title>
+    <link rel="icon" href="icon.svg" type="image/svg+xml" />
+    <link rel="manifest" href="manifest.webmanifest" />
+    <style>
+      :root {
+        color-scheme: dark;
+        --ink: rgba(22, 27, 31, 0.86);
+        --text: #f3f4f1;
+        --dim: #b3bbbe;
+        --line: rgba(255, 255, 255, 0.14);
+        --sign: #14614a;
+        --race: #ffb020;
+        --gate: #28d7c4;
+        --ok: #7ee787; --warn: #e3b341; --bad: #ff7b72;
+        --panel: rgba(13, 17, 23, 0.85);
+        --w: 100vw; --h: 100vh;
+        --safe-top: env(safe-area-inset-top, 0px); --safe-right: env(safe-area-inset-right, 0px);
+        --safe-bottom: env(safe-area-inset-bottom, 0px); --safe-left: env(safe-area-inset-left, 0px);
+      }
+      * { box-sizing: border-box; }
+      [hidden], .hidden { display: none !important; }
+      html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: none; background: #1a2024; }
+      body {
+        font: 15px/1.4 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+        color: var(--text);
+        user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+        -webkit-tap-highlight-color: transparent; touch-action: none;
+      }
+      /* A phone held upright: the page lies on its side, its left edge at the top of the phone. */
+      body.sideways {
+        position: fixed; top: 0; left: 0; width: var(--w); height: var(--h);
+        transform-origin: 0 0; transform: translateX(var(--h)) rotate(90deg);
+        --safe-left: env(safe-area-inset-top, 0px); --safe-right: env(safe-area-inset-bottom, 0px);
+        --safe-top: env(safe-area-inset-right, 0px); --safe-bottom: env(safe-area-inset-left, 0px);
+      }
+      canvas { display: block; }
+      body > canvas { width: 100%; height: 100%; }
+      kbd {
+        font: inherit; font-weight: 650; font-size: 0.88em; padding: 1px 7px 2px;
+        border-radius: 5px; background: rgba(255, 255, 255, 0.14);
+        border: 1px solid var(--line); border-bottom-width: 2px;
+      }
+
+      /* ---- Driving ------------------------------------------------------- */
+      #game-ui { position: fixed; inset: 0; pointer-events: none; z-index: 2; }
+      #clock-pill {
+        position: absolute; top: 18px; left: max(18px, var(--safe-left));
+        display: flex; align-items: center; gap: 10px; padding: 8px 14px; border-radius: 11px;
+        background: rgba(14, 19, 26, 0.84); border: 1px solid rgba(255, 255, 255, 0.14);
+        backdrop-filter: blur(8px); box-shadow: 0 4px 18px rgba(0, 0, 0, 0.34);
+        font-size: 13px; font-weight: 640;
+      }
+      #clock-dot {
+        width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0;
+        background: #ffd166; box-shadow: 0 0 10px rgba(255, 209, 102, 0.7);
+      }
+      #clock-time { font-size: 14px; font-weight: 740; font-variant-numeric: tabular-nums; letter-spacing: 0.01em; }
+      #clock-phase { color: #d6e2ec; font-weight: 620; }
+      #clock-date { color: var(--dim); font-size: 12px; font-weight: 560; }
+      #clock-pill .sep { width: 1px; height: 14px; background: var(--line); }
+
+      #place { position: absolute; left: max(18px, var(--safe-left)); bottom: 18px; width: 212px; display: flex; flex-direction: column; align-items: center; }
+      #minimap {
+        width: 208px; height: 208px; border-radius: 50%;
+        border: 3px solid rgba(226, 234, 244, 0.24);
+        background: #141c24; pointer-events: auto; cursor: pointer;
+        box-shadow: 0 8px 28px rgba(0, 0, 0, 0.48), inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+      }
+      #sign {
+        width: 100%; margin-bottom: 10px; padding: 8px 12px; border-radius: 11px;
+        background: rgba(14, 19, 26, 0.84); border: 1px solid rgba(255, 255, 255, 0.14);
+        backdrop-filter: blur(8px); box-shadow: 0 4px 18px rgba(0, 0, 0, 0.34);
+        display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      }
+      #sign-text { min-width: 0; }
+      #street { font-weight: 720; font-size: 15px; line-height: 1.22; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      #district { font-size: 12px; color: #9db0bf; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      #heading-badge {
+        flex-shrink: 0; padding: 3px 8px; border-radius: 7px;
+        background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.12);
+        font-size: 12px; font-weight: 740; color: #e8eff5; font-variant-numeric: tabular-nums;
+      }
+
+      #speed {
+        position: absolute; right: max(20px, var(--safe-right)); bottom: 18px;
+        width: 140px; height: 140px; border-radius: 50%;
+        background: rgba(14, 19, 26, 0.84); border: 1px solid rgba(255, 255, 255, 0.14);
+        backdrop-filter: blur(8px); box-shadow: 0 8px 28px rgba(0, 0, 0, 0.4);
+        display: grid; place-content: center; justify-items: center;
+      }
+      #speed svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+      #speed-arc { transition: stroke-dasharray 0.08s linear; }
+      #speed-value {
+        font-size: 46px; font-weight: 740; line-height: 1; letter-spacing: -0.03em;
+        font-variant-numeric: tabular-nums;
+      }
+      #speed-unit { font-size: 13px; font-weight: 600; color: #9db0bf; }
+
+      #status-wrap {
+        position: absolute; top: 18px; right: max(20px, var(--safe-right));
+        display: flex; flex-direction: column; align-items: flex-end; gap: 7px;
+      }
+      #status {
+        display: flex; align-items: center; gap: 10px; padding: 8px 14px; border-radius: 11px;
+        background: rgba(14, 19, 26, 0.84); border: 1px solid rgba(255, 255, 255, 0.14);
+        backdrop-filter: blur(8px); box-shadow: 0 4px 18px rgba(0, 0, 0, 0.34); font-size: 13px;
+      }
+      #mode-dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; background: #2ee6d2; box-shadow: 0 0 10px rgba(46, 230, 210, 0.6); }
+      #mode-dot.rules { background: #ffb020; box-shadow: 0 0 10px rgba(255, 176, 32, 0.6); }
+      #mode-name, #cond-value { color: #d6e2ec; font-weight: 620; font-variant-numeric: tabular-nums; }
+      #cond-value.worn { color: var(--warn); }
+      #cond-value.bad { color: var(--bad); }
+      #status .sep { width: 1px; height: 14px; background: var(--line); }
+      #cash-value { font-variant-numeric: tabular-nums; font-size: 14px; font-weight: 740; letter-spacing: 0.01em; }
+      #cash-value.low { color: #ffad66; }
+      #money-feed {
+        display: flex; flex-direction: column; align-items: flex-end; gap: 5px;
+      }
+      .money-chip {
+        padding: 5px 11px; border-radius: 8px; background: rgba(22, 27, 31, 0.9);
+        border: 1px solid rgba(255, 173, 102, 0.35); font-size: 13px; font-weight: 620;
+        color: var(--text); box-shadow: 0 3px 12px rgba(0, 0, 0, 0.3);
+        animation: chip-in 0.2s ease-out;
+      }
+      .money-chip b { color: #ffad66; margin-right: 6px; font-variant-numeric: tabular-nums; }
+      .money-chip.earn { border-color: rgba(126, 231, 135, 0.38); }
+      .money-chip.earn b { color: var(--ok); }
+      @keyframes chip-in { from { opacity: 0; transform: translateY(-6px); } }
+
+      #taxi-bar {
+        position: absolute; top: 18px; left: 50%; transform: translateX(-50%);
+        display: flex; align-items: center; gap: 14px; padding: 9px 16px; border-radius: 12px;
+        background: rgba(14, 19, 26, 0.88); border: 1px solid rgba(255, 212, 59, 0.36);
+        backdrop-filter: blur(8px); box-shadow: 0 6px 24px rgba(0, 0, 0, 0.42);
+      }
+      #taxi-tag {
+        padding: 3px 8px; border-radius: 6px; font-size: 11px; font-weight: 850; letter-spacing: 0.06em;
+        background: #ffd43b; color: #14181e; white-space: nowrap;
+      }
+      #taxi-bar.driving { border-color: rgba(44, 214, 137, 0.42); }
+      #taxi-bar.driving #taxi-tag { background: #2cd689; color: #0e1a14; }
+      #taxi-bar.bus { border-color: rgba(56, 189, 248, 0.46); }
+      #taxi-bar.bus #taxi-tag { background: #38bdf8; color: #0b1924; }
+      #taxi-bar.courier { border-color: rgba(255, 140, 58, 0.48); }
+      #taxi-bar.courier #taxi-tag { background: #ff8c3a; color: #1f1106; }
+      #taxi-arrow { display: block; width: 32px; height: 32px; flex-shrink: 0; }
+      #taxi-dest { font-size: 14.5px; font-weight: 720; line-height: 1.2; }
+      #taxi-sub { font-size: 12px; color: var(--dim); }
+      #taxi-meta { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; flex-shrink: 0; }
+      #taxi-dist { font-size: 15px; font-weight: 750; color: #ffe484; }
+      #taxi-bar.driving #taxi-dist { color: #7ef2bd; }
+      #taxi-bar.bus #taxi-dist { color: #7dd3fc; }
+      #taxi-bar.courier #taxi-dist { color: #ffb980; }
+      #taxi-fare { font-size: 12px; color: var(--dim); }
+
+      #test-drive-bar {
+        position: absolute; top: 18px; left: 50%; transform: translateX(-50%);
+        display: flex; align-items: center; gap: 12px; padding: 8px 14px; border-radius: 12px;
+        background: rgba(14, 19, 26, 0.9); border: 1px solid rgba(46, 230, 210, 0.45);
+        backdrop-filter: blur(8px); box-shadow: 0 6px 24px rgba(0, 0, 0, 0.42);
+        font-size: 13px; font-weight: 680; pointer-events: auto;
+      }
+      #test-drive-tag {
+        padding: 3px 8px; border-radius: 6px; font-size: 11px; font-weight: 850; letter-spacing: 0.06em;
+        background: #2ee6d2; color: #0c1b1d; white-space: nowrap;
+      }
+      #test-drive-time { font-variant-numeric: tabular-nums; color: #8af8ec; font-weight: 760; }
+      #test-drive-end {
+        font: inherit; font-size: 12px; font-weight: 700; color: var(--text); cursor: pointer;
+        padding: 4px 10px; border-radius: 7px; background: rgba(255, 255, 255, 0.12);
+        border: 1px solid rgba(255, 255, 255, 0.22);
+      }
+
+      #stunt-pill {
+        position: absolute; bottom: 26px; left: 50%; transform: translateX(-50%);
+        display: flex; flex-direction: column; align-items: center; gap: 5px;
+        padding: 8px 16px 9px; border-radius: 12px; min-width: 196px;
+        background: rgba(14, 19, 26, 0.86); border: 1px solid rgba(255, 176, 32, 0.42);
+        backdrop-filter: blur(8px); box-shadow: 0 6px 22px rgba(0, 0, 0, 0.4);
+      }
+      #stunt-row { display: flex; align-items: baseline; gap: 10px; white-space: nowrap; }
+      #stunt-label { font-size: 13.5px; font-weight: 760; color: #ffe4a1; letter-spacing: 0.02em; }
+      #stunt-mult { font-size: 14px; font-weight: 840; color: #2ee6d2; }
+      #stunt-pay { font-size: 13.5px; font-weight: 760; color: var(--ok); font-variant-numeric: tabular-nums; }
+      #stunt-meter { width: 100%; height: 4px; border-radius: 99px; background: rgba(255, 255, 255, 0.14); overflow: hidden; }
+      #stunt-fill { height: 100%; width: 100%; background: linear-gradient(90deg, #ffb020, #2ee6d2); transition: width 0.08s linear; }
+
+      #race-split {
+        position: absolute; top: 90px; left: 50%; transform: translateX(-50%);
+        padding: 5px 12px; border-radius: 8px; font-size: 14px; font-weight: 760;
+        font-variant-numeric: tabular-nums; background: rgba(14, 19, 26, 0.9);
+        border: 1px solid var(--line); box-shadow: 0 4px 16px rgba(0, 0, 0, 0.36);
+      }
+      #race-split.ahead { color: var(--ok); border-color: rgba(126, 231, 135, 0.45); }
+      #race-split.behind { color: #ffad66; border-color: rgba(255, 173, 102, 0.45); }
+
+      body.photo-mode #game-ui, body.photo-mode #touch-controls, body.photo-mode #paused { display: none !important; }
+      #photo-bar {
+        position: fixed; bottom: max(18px, var(--safe-bottom)); left: 50%; transform: translateX(-50%);
+        z-index: 8; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px 12px;
+        padding: 9px 15px; border-radius: 14px; width: max-content; max-width: calc(var(--w) - 24px);
+        background: rgba(13, 18, 25, 0.88); border: 1px solid rgba(255, 255, 255, 0.18);
+        backdrop-filter: blur(10px); box-shadow: 0 10px 34px rgba(0, 0, 0, 0.5);
+        font-size: 12.5px; pointer-events: auto;
+      }
+      #photo-bar .p-hint { color: var(--dim); font-size: 12px; }
+      #photo-bar label { display: flex; align-items: center; gap: 8px; font-weight: 650; }
+      #photo-time { width: 120px; accent-color: #2ee6d2; }
+      #photo-time-label { min-width: 68px; font-variant-numeric: tabular-nums; color: #d6e2ec; }
+      .p-btn {
+        font: inherit; font-size: 12.5px; font-weight: 720; color: var(--text); cursor: pointer;
+        padding: 6px 12px; border-radius: 8px; background: rgba(255, 255, 255, 0.1);
+        border: 1px solid rgba(255, 255, 255, 0.18);
+      }
+      .p-btn.on { border-color: rgba(126, 231, 135, 0.5); color: var(--ok); }
+      .p-btn.primary { background: rgba(46, 230, 210, 0.22); border-color: rgba(46, 230, 210, 0.55); color: #9cfbf0; }
+
+      #police-bar {
+        position: absolute; top: 18px; left: 50%; transform: translateX(-50%);
+        display: flex; align-items: center; gap: 11px; padding: 8px 16px; border-radius: 10px;
+        background: var(--ink); border: 1px solid rgba(255, 255, 255, 0.16);
+        box-shadow: 0 6px 24px rgba(0, 0, 0, 0.4); font-size: 14px; font-weight: 700;
+      }
+      #police-beacons { display: flex; gap: 5px; }
+      .beacon { width: 9px; height: 9px; border-radius: 50%; }
+      .beacon.red { background: #ff3b47; animation: siren-r 0.45s infinite alternate; }
+      .beacon.blue { background: #3b9eff; animation: siren-b 0.45s infinite alternate; }
+      @keyframes siren-r { from { opacity: 1; } to { opacity: 0.25; } }
+      @keyframes siren-b { from { opacity: 0.25; } to { opacity: 1; } }
+      #police-meter {
+        width: 82px; height: 6px; border-radius: 99px; background: rgba(255, 255, 255, 0.16);
+        overflow: hidden;
+      }
+      #police-fill { height: 100%; width: 0%; border-radius: 99px; background: #3b9eff; transition: width 0.12s; }
+      #police-bar.bust #police-fill { background: #ff5555; }
+      #police-bar.escape #police-fill { background: var(--ok); }
+      #police-hint { font-size: 12px; font-weight: 550; color: var(--dim); }
+      #map-panel .toggle-btn {
+        font: inherit; font-weight: 650; color: var(--text); cursor: pointer;
+        padding: 2px 9px; border-radius: 6px; background: rgba(255, 255, 255, 0.09);
+        border: 1px solid var(--line); pointer-events: auto; width: fit-content; justify-self: start;
+      }
+      #map-panel .btn-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+      #map-panel .toggle-btn:hover { background: rgba(255, 255, 255, 0.18); }
+      #map-panel .toggle-btn.on { border-color: rgba(126, 231, 135, 0.45); color: var(--ok); }
+
+      #intro {
+        position: absolute; left: 50%; top: 18px; transform: translateX(-50%); width: max-content;
+        padding: 11px 18px; border-radius: 10px; background: var(--ink);
+        display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 18px; max-width: calc(var(--w) - 36px);
+        transition: opacity 0.6s;
+      }
+      #intro.gone { opacity: 0; }
+      @media (max-width: 1400px) { body:not(.touch-mode) #intro { top: 70px; } }
+
+      #toast {
+        position: absolute; top: 26%; left: 50%; transform: translate(-50%, -10px);
+        text-align: center; opacity: 0; transition: opacity 0.2s, transform 0.2s;
+        text-shadow: 0 2px 14px rgba(0, 0, 0, 0.7);
+      }
+      #toast.show { opacity: 1; transform: translate(-50%, 0); }
+      #toast-title { font-size: 36px; font-weight: 750; letter-spacing: -0.01em; }
+      #toast-detail { font-size: 17px; font-weight: 550; }
+
+      /* ---- Races --------------------------------------------------------- */
+      .card { background: var(--ink); border-radius: 12px; box-shadow: 0 10px 34px rgba(0, 0, 0, 0.35); }
+      #prompt {
+        position: absolute; left: 50%; top: 18px; transform: translateX(-50%);
+        width: min(430px, calc(var(--w) - 40px)); padding: 16px 20px 17px; border-top: 4px solid var(--race);
+        pointer-events: auto; cursor: pointer;
+      }
+      #prompt.car { border-top-color: var(--gate); }
+      /* On taxi duty the directions stay on top, so the card sits under them. */
+      #taxi-bar:not([hidden]) ~ #prompt { top: 88px; }
+      #prompt h2, #result h2 { margin: 0; font-size: 22px; font-weight: 720; }
+      #prompt p { margin: 4px 0 13px; color: var(--dim); }
+      #prompt .foot { display: flex; justify-content: space-between; gap: 16px; font-weight: 600; }
+
+      #race-bar {
+        position: absolute; top: 18px; left: 50%; transform: translateX(-50%);
+        display: flex; align-items: center; gap: 24px; padding: 10px 22px;
+      }
+      #race-time { font-size: 34px; font-weight: 740; font-variant-numeric: tabular-nums; min-width: 122px; line-height: 1.1; }
+      #race-aim { font-size: 13px; color: var(--dim); }
+      #race-bar .stat { text-align: center; }
+      #race-bar .big { font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; }
+      #race-bar small { display: block; font-size: 13px; color: var(--dim); }
+      #race-arrow { display: block; width: 46px; height: 46px; }
+      #race-distance { min-width: 64px; }
+
+      #count {
+        position: absolute; inset: 0 0 18%; display: grid; place-content: center;
+        font-size: 170px; font-weight: 800; letter-spacing: -0.04em;
+        text-shadow: 0 6px 36px rgba(0, 0, 0, 0.55);
+      }
+      #count.pop { animation: pop 0.35s ease-out; }
+      @keyframes pop { from { transform: scale(1.35); opacity: 0.2; } }
+
+      #result {
+        position: absolute; top: 50%; left: 50%; transform: translate(-50%, -54%);
+        width: min(440px, calc(var(--w) - 40px)); padding: 24px 28px 22px; text-align: center;
+      }
+      #result-place { font-size: 16px; font-weight: 700; color: var(--race); margin-top: 2px; }
+      #result-time { font-size: 60px; font-weight: 770; letter-spacing: -0.03em; line-height: 1.12; font-variant-numeric: tabular-nums; }
+      #result-medal { font-size: 19px; font-weight: 700; }
+      #result-medal[data-medal="gold"] { color: #ffcf4a; }
+      #result-medal[data-medal="silver"] { color: #d7e0e6; }
+      #result-medal[data-medal="bronze"] { color: #e59a63; }
+      #result-medal[data-medal="none"] { color: var(--dim); font-weight: 550; }
+      #result-note { margin: 6px 0 14px; color: var(--dim); }
+      #result-standings {
+        list-style: none; margin: 0 0 18px; padding: 10px 0 0; border-top: 1px solid var(--line);
+        display: grid; gap: 5px; text-align: left; font-size: 14px;
+      }
+      #result-standings li { display: grid; grid-template-columns: 36px 12px 1fr auto; gap: 8px; align-items: center; color: var(--dim); }
+      #result-standings li.you { color: var(--text); font-weight: 700; }
+      #result-standings .swatch { width: 10px; height: 10px; border-radius: 50%; }
+      #result-standings .t { font-variant-numeric: tabular-nums; }
+      #result .foot { display: flex; justify-content: center; gap: 14px; font-weight: 600; }
+      .action-btn {
+        font: inherit; font-weight: 680; color: var(--text); cursor: pointer; pointer-events: auto;
+        padding: 7px 14px; border-radius: 8px; background: rgba(255, 255, 255, 0.12);
+        border: 1px solid rgba(255, 255, 255, 0.2);
+      }
+      .action-btn.primary { background: rgba(46, 230, 210, 0.2); border-color: rgba(46, 230, 210, 0.5); color: #8af8ec; }
+      #race-exit {
+        display: none; font: inherit; font-size: 12px; font-weight: 700; color: var(--text);
+        padding: 5px 10px; border-radius: 7px; background: rgba(255, 92, 108, 0.22);
+        border: 1px solid rgba(255, 92, 108, 0.45); pointer-events: auto; cursor: pointer;
+      }
+      body.touch-mode #race-exit { display: inline-block; }
+
+      /* ---- Map ----------------------------------------------------------- */
+      #map-panel {
+        position: fixed; inset: 0; z-index: 4; display: grid; place-content: safe center;
+        overflow-y: auto; -webkit-overflow-scrolling: touch; touch-action: pan-y;
+        background: rgba(11, 15, 22, 0.88); backdrop-filter: blur(10px);
+      }
+      #map-close {
+        position: fixed; top: max(14px, var(--safe-top)); right: max(16px, var(--safe-right));
+        z-index: 6; font: inherit; font-size: 14px; font-weight: 720; color: var(--text);
+        padding: 7px 14px; border-radius: 9px; background: rgba(22, 30, 40, 0.92);
+        border: 1px solid rgba(255, 255, 255, 0.24); cursor: pointer; pointer-events: auto;
+      }
+      #owned li.car-pick { cursor: pointer; padding: 3px 6px; margin: 0 -6px; border-radius: 6px; pointer-events: auto; }
+      #owned li.car-pick:hover { background: rgba(255, 255, 255, 0.08); }
+      #owned li.car-pick.active { background: rgba(46, 230, 210, 0.14); }
+      #map-panel .sheet { display: flex; gap: 22px; align-items: center; padding: 10px 16px; }
+      #fullmap { width: min(660px, calc(var(--h) * 0.84), calc(var(--w) * 0.52)); height: auto; aspect-ratio: 1; border-radius: 14px; border: 2px solid rgba(226, 234, 244, 0.22); box-shadow: 0 14px 40px rgba(0, 0, 0, 0.55); }
+      #map-panel h2 { margin: 6px 0 3px; font-size: 14px; font-weight: 720; letter-spacing: 0.01em; color: #dbe6f0; }
+      #map-panel h2:first-child { margin-top: 0; }
+      #map-panel .side { width: 390px; font-size: 12.5px; line-height: 1.3; }
+      #map-panel ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+      #owned li { display: grid; grid-template-columns: 88px 1fr; gap: 12px; color: var(--dim); }
+      #owned b { color: var(--text); font-weight: 650; white-space: nowrap; }
+      #map-panel #hints { margin: 4px 0 8px; font-weight: 600; color: #ffd488; }
+      #discoveries { margin: 0 0 3px; }
+      #discoveries li { display: grid; grid-template-columns: 108px 1fr; gap: 12px; color: var(--dim); }
+      #discoveries b { color: var(--text); font-weight: 650; white-space: nowrap; }
+      #record { margin: 0 0 8px; }
+      #record li { display: grid; grid-template-columns: 108px 1fr; gap: 12px; color: var(--dim); }
+      #record b { color: var(--text); font-weight: 650; white-space: nowrap; }
+      #secret-hint { margin: 0 0 8px; color: #9ad7c9; font-weight: 550; }
+      #secret-hint.done { color: var(--dim); font-weight: 450; }
+      #map-panel dl { margin: 0; display: grid; grid-template-columns: auto auto; gap: 3px 16px; align-items: baseline; }
+      #map-panel dt { color: var(--dim); white-space: nowrap; }
+      #map-panel dd { margin: 0; white-space: nowrap; }
+
+      #paused {
+        position: fixed; top: 18px; left: 50%; transform: translateX(-50%); z-index: 5;
+        padding: 10px 18px; font-weight: 600; pointer-events: auto; cursor: pointer;
+      }
+
+      /* ---- Showroom & Garage Modal --------------------------------------- */
+      #shop-modal {
+        position: fixed; inset: 0; z-index: 5; display: grid; place-items: safe center;
+        padding: 18px; overflow-y: auto; -webkit-overflow-scrolling: touch; touch-action: pan-y;
+        background: rgba(10, 14, 20, 0.84); backdrop-filter: blur(10px);
+        pointer-events: auto;
+      }
+      #shop-card {
+        width: min(760px, calc(var(--w) - 32px)); max-height: calc(var(--h) - 32px);
+        overflow-y: auto; -webkit-overflow-scrolling: touch; touch-action: pan-y;
+        background: rgba(17, 23, 31, 0.96); border: 1px solid rgba(255, 255, 255, 0.14);
+        border-radius: 16px; box-shadow: 0 22px 60px rgba(0, 0, 0, 0.58);
+        padding: 20px 22px 22px;
+      }
+      #shop-head {
+        display: flex; align-items: flex-start; justify-content: space-between; gap: 14px;
+        padding-bottom: 14px; border-bottom: 1px solid var(--line);
+      }
+      #shop-title { margin: 0; font-size: 22px; font-weight: 760; letter-spacing: -0.01em; }
+      #shop-sub { margin: 3px 0 0; font-size: 13px; color: var(--dim); }
+      #shop-head-right { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
+      #shop-cash {
+        padding: 6px 12px; border-radius: 9px; font-size: 14px; font-weight: 740;
+        font-variant-numeric: tabular-nums; color: var(--ok);
+        background: rgba(126, 231, 135, 0.1); border: 1px solid rgba(126, 231, 135, 0.3);
+      }
+      #shop-close {
+        font: inherit; font-size: 13px; font-weight: 700; color: var(--text);
+        padding: 6px 12px; border-radius: 9px; cursor: pointer;
+        background: rgba(255, 255, 255, 0.1); border: 1px solid var(--line);
+      }
+      #shop-close:hover { background: rgba(255, 255, 255, 0.18); }
+      #shop-banner {
+        margin-top: 14px; padding: 12px 14px; border-radius: 11px;
+        background: rgba(255, 176, 32, 0.12); border: 1px solid rgba(255, 176, 32, 0.38);
+        display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+        font-size: 13px; color: #ffe3a8;
+      }
+      #shop-banner strong { color: #ffffff; }
+      #shop-grid {
+        margin-top: 16px; display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+        gap: 12px;
+      }
+      .shop-item {
+        background: rgba(255, 255, 255, 0.045); border: 1px solid rgba(255, 255, 255, 0.12);
+        border-radius: 12px; padding: 14px 15px; display: flex; flex-direction: column; gap: 10px;
+      }
+      .shop-item.owned { border-color: rgba(46, 230, 210, 0.38); background: rgba(46, 230, 210, 0.06); }
+      .shop-item-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+      .shop-item-name { display: flex; align-items: center; gap: 9px; font-size: 16px; font-weight: 740; }
+      .shop-swatch { width: 13px; height: 13px; border-radius: 4px; border: 1px solid rgba(255, 255, 255, 0.45); flex-shrink: 0; }
+      .shop-cat {
+        font-size: 11px; font-weight: 720; padding: 2px 8px; border-radius: 99px;
+        background: rgba(255, 255, 255, 0.1); color: #d6e2ec; white-space: nowrap;
+      }
+      .shop-blurb { margin: 0; font-size: 12.5px; color: var(--dim); line-height: 1.35; }
+      .shop-stats { display: grid; gap: 5px; font-size: 11.5px; color: #b8c6d4; }
+      .shop-stat { display: grid; grid-template-columns: 64px 1fr; align-items: center; gap: 8px; }
+      .shop-bar { height: 6px; border-radius: 99px; background: rgba(255, 255, 255, 0.1); overflow: hidden; }
+      .shop-bar > span { display: block; height: 100%; border-radius: 99px; background: linear-gradient(90deg, #2ee6d2, #58a6ff); }
+      .shop-item-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: auto; padding-top: 4px; }
+      .shop-price { font-size: 15px; font-weight: 760; font-variant-numeric: tabular-nums; color: #ffe484; }
+      .shop-item.owned .shop-price { color: #7ef2bd; }
+      .shop-btn {
+        font: inherit; font-size: 13px; font-weight: 720; padding: 7px 14px; border-radius: 8px;
+        cursor: pointer; border: 1px solid rgba(46, 230, 210, 0.5);
+        background: rgba(46, 230, 210, 0.2); color: #9cfbf0;
+      }
+      .shop-btn:hover:not(:disabled) { background: rgba(46, 230, 210, 0.32); }
+      .shop-btn.buy-garage {
+        border-color: rgba(255, 176, 32, 0.6); background: rgba(255, 176, 32, 0.22); color: #ffe4a1;
+      }
+      .shop-btn.buy-garage:hover:not(:disabled) { background: rgba(255, 176, 32, 0.34); }
+      .shop-btn.active-car {
+        border-color: rgba(126, 231, 135, 0.45); background: rgba(126, 231, 135, 0.16); color: var(--ok);
+      }
+      .shop-btn:disabled {
+        opacity: 0.48; cursor: not-allowed; border-color: rgba(255, 255, 255, 0.16);
+        background: rgba(255, 255, 255, 0.08); color: var(--dim);
+      }
+      .shop-btn.ghost {
+        border-color: rgba(255, 255, 255, 0.24); background: rgba(255, 255, 255, 0.08); color: #dbe6f0;
+      }
+      .shop-btn.ghost:hover:not(:disabled) { background: rgba(255, 255, 255, 0.16); }
+      .shop-actions { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; justify-content: flex-end; }
+      #shop-custom {
+        margin-top: 14px; padding: 13px 15px; border-radius: 12px;
+        background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.12);
+        display: flex; flex-direction: column; gap: 11px;
+      }
+      #shop-custom-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+      #shop-custom-head h3 { margin: 0; font-size: 14.5px; font-weight: 740; }
+      #shop-custom-head span { font-size: 12px; color: var(--dim); }
+      .paint-row { display: flex; flex-wrap: wrap; gap: 7px; align-items: center; }
+      .paint-chip {
+        width: 26px; height: 26px; border-radius: 50%; cursor: pointer; padding: 0;
+        border: 2px solid rgba(255, 255, 255, 0.28); transition: transform 0.08s, border-color 0.08s;
+      }
+      .paint-chip:hover { transform: scale(1.1); }
+      .paint-chip.active { border-color: #2ee6d2; box-shadow: 0 0 0 2px rgba(46, 230, 210, 0.35); }
+      .upg-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 9px; }
+      .upg-card {
+        padding: 10px 11px; border-radius: 10px; background: rgba(255, 255, 255, 0.04);
+        border: 1px solid rgba(255, 255, 255, 0.1); display: flex; flex-direction: column; gap: 6px;
+      }
+      .upg-top { display: flex; justify-content: space-between; align-items: center; font-size: 13px; font-weight: 720; }
+      .upg-pips { display: flex; gap: 4px; }
+      .upg-pip { width: 14px; height: 5px; border-radius: 99px; background: rgba(255, 255, 255, 0.14); }
+      .upg-pip.on { background: #2ee6d2; }
+      .upg-desc { font-size: 11.5px; color: var(--dim); line-height: 1.3; }
+      body.phone #stunt-pill { bottom: 94px; padding: 5px 11px; min-width: 150px; }
+      body.phone #stunt-label, body.phone #stunt-mult, body.phone #stunt-pay { font-size: 11.5px; }
+      body.phone #race-split { top: 54px; font-size: 12px; }
+      body.phone #test-drive-bar { top: max(8px, var(--safe-top)); padding: 4px 10px; gap: 7px; font-size: 11.5px; }
+      body.phone #shop-modal { padding: 8px; }
+      body.phone #shop-card { padding: 12px 14px; border-radius: 12px; }
+      body.phone #shop-title { font-size: 17px; }
+      body.phone #shop-grid { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 9px; margin-top: 10px; }
+      body.phone .shop-item { padding: 10px 11px; gap: 7px; }
+
+      /* ---- Touch / Mobile Controls --------------------------------------- */
+      #touch-controls { display: none; position: fixed; inset: 0; pointer-events: none; z-index: 3; }
+      body.touch-mode #touch-controls { display: block; }
+
+      #touch-actions {
+        position: absolute; top: calc(max(10px, var(--safe-top)) + 40px);
+        right: max(10px, var(--safe-right));
+        display: flex; justify-content: flex-end; gap: 6px;
+      }
+      #touch-tray { position: absolute; top: calc(100% + 6px); right: 0; width: max-content; display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+      .t-act {
+        pointer-events: auto; touch-action: manipulation; font: inherit;
+        font-size: 12px; font-weight: 720; color: #edf3f8;
+        padding: 0 12px; border-radius: 10px; min-height: 44px; min-width: 44px;
+        background: rgba(14, 19, 26, 0.78); border: 1px solid rgba(255, 255, 255, 0.18);
+        backdrop-filter: blur(6px); box-shadow: 0 3px 12px rgba(0, 0, 0, 0.35);
+      }
+      #touch-full svg { display: block; margin: auto; }
+      #touch-menu[aria-expanded="true"] { background: rgba(255, 255, 255, 0.24); }
+      .t-act:active { background: rgba(255, 255, 255, 0.22); transform: scale(0.96); }
+      .t-act.active-taxi { background: rgba(255, 212, 59, 0.28); border-color: rgba(255, 212, 59, 0.72); color: #ffe788; }
+      .t-act.active-bus { background: rgba(56, 189, 248, 0.28); border-color: rgba(56, 189, 248, 0.72); color: #9ee2ff; }
+
+      #touch-steer {
+        position: absolute; left: max(14px, var(--safe-left));
+        bottom: max(14px, var(--safe-bottom));
+        display: flex; gap: 10px; pointer-events: auto; touch-action: none;
+      }
+      .t-steer-btn {
+        width: 78px; height: 74px; border-radius: 16px; display: grid; place-items: center;
+        font-size: 26px; font-weight: 800; color: #eef4f9;
+        background: rgba(14, 19, 26, 0.72); border: 2px solid rgba(226, 234, 244, 0.24);
+        backdrop-filter: blur(6px); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4);
+        transition: background 0.06s, border-color 0.06s, transform 0.06s;
+      }
+      .t-steer-btn.pressed {
+        background: rgba(46, 230, 210, 0.28); border-color: #2ee6d2; color: #ffffff; transform: scale(0.96);
+      }
+      #touch-slider {
+        display: none; width: 174px; height: 68px; border-radius: 34px; position: relative;
+        background: rgba(14, 19, 26, 0.74); border: 2px solid rgba(226, 234, 244, 0.24);
+        backdrop-filter: blur(6px); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4);
+        align-items: center; justify-content: center;
+      }
+      #touch-slider::before {
+        content: ""; position: absolute; left: 22px; right: 22px; height: 4px; border-radius: 2px;
+        background: rgba(255, 255, 255, 0.16);
+      }
+      #touch-slider-thumb {
+        width: 50px; height: 50px; border-radius: 50%;
+        background: radial-gradient(circle at 35% 35%, #55f2e1, #1ea398);
+        border: 2px solid rgba(255, 255, 255, 0.75);
+        box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+      }
+      #touch-steer.slider-mode .t-steer-btn { display: none; }
+      #touch-steer.slider-mode #touch-slider { display: flex; }
+
+      #touch-pedals {
+        position: absolute; right: max(14px, var(--safe-right));
+        bottom: max(14px, var(--safe-bottom));
+        display: flex; flex-direction: column; align-items: flex-end; gap: 8px;
+      }
+      #touch-drift {
+        pointer-events: auto; touch-action: none;
+        padding: 7px 18px; border-radius: 12px; font-size: 12px; font-weight: 800; letter-spacing: 0.06em;
+        color: #ffe09e; background: rgba(14, 19, 26, 0.74); border: 2px solid rgba(255, 176, 32, 0.36);
+        backdrop-filter: blur(6px);
+      }
+      #touch-drift.pressed { background: rgba(255, 176, 32, 0.34); border-color: #ffb020; color: #fff; transform: scale(0.96); }
+      #touch-pedal-row { display: flex; align-items: flex-end; gap: 10px; }
+      .t-pedal {
+        pointer-events: auto; touch-action: none; border-radius: 16px;
+        display: flex; flex-direction: column; align-items: center; justify-content: center;
+        font-size: 12px; font-weight: 820; letter-spacing: 0.06em;
+        background: rgba(14, 19, 26, 0.74); backdrop-filter: blur(6px);
+        box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4);
+      }
+      #touch-brake {
+        width: 72px; height: 80px; color: #ffadb5; border: 2px solid rgba(255, 92, 108, 0.42);
+      }
+      #touch-brake.pressed { background: rgba(255, 92, 108, 0.34); border-color: #ff5c6c; color: #fff; transform: scale(0.96); }
+      #touch-gas {
+        width: 82px; height: 102px; color: #90f7eb; border: 2px solid rgba(46, 230, 210, 0.45);
+      }
+      #touch-gas.pressed { background: rgba(46, 230, 210, 0.32); border-color: #2ee6d2; color: #fff; transform: scale(0.96); }
+
+      /* Mobile responsive HUD rearrangement (zero overlap with touch controls) */
+      body.touch-mode #clock-pill {
+        top: max(10px, var(--safe-top)); left: max(10px, var(--safe-left));
+        padding: 5px 10px; gap: 7px; font-size: 11.5px;
+      }
+      body.touch-mode #clock-time { font-size: 12px; }
+      body.touch-mode #status-wrap {
+        top: max(10px, var(--safe-top)); right: max(10px, var(--safe-right));
+      }
+      body.touch-mode #status { padding: 5px 10px; gap: 7px; font-size: 11.5px; }
+      body.touch-mode #cash-value { font-size: 12px; }
+      body.touch-mode #place {
+        top: calc(max(10px, var(--safe-top)) + 40px);
+        left: max(10px, var(--safe-left));
+        bottom: auto; width: 112px;
+      }
+      body.touch-mode #sign { margin-bottom: 6px; padding: 4px 7px; border-radius: 8px; }
+      body.touch-mode #street { font-size: 11.5px; }
+      body.touch-mode #district { font-size: 10px; }
+      body.touch-mode #heading-badge { font-size: 10px; padding: 2px 5px; }
+      body.touch-mode #minimap { width: 104px; height: 104px; border-width: 2px; }
+
+      body.touch-mode #speed {
+        width: 96px; height: 96px; right: auto; left: calc(max(14px, var(--safe-left)) + 186px);
+        bottom: max(14px, var(--safe-bottom));
+      }
+      body.touch-mode #speed-value { font-size: 31px; }
+      body.touch-mode #speed-unit { font-size: 11px; }
+
+      body.touch-mode #taxi-bar,
+      body.touch-mode #police-bar,
+      body.touch-mode #race-bar {
+        top: max(10px, var(--safe-top));
+        padding: 6px 11px; gap: 9px; max-width: calc(var(--w) - 420px);
+      }
+      body.touch-mode #taxi-dest { font-size: 12.5px; }
+      body.touch-mode #taxi-sub, body.touch-mode #taxi-fare { font-size: 10.5px; }
+      body.touch-mode #taxi-arrow { width: 24px; height: 24px; }
+      body.touch-mode #intro { top: auto; bottom: 124px; font-size: 12px; padding: 7px 12px; }
+      body.touch-mode #toast-title { font-size: 26px; }
+      body.touch-mode #toast-detail { font-size: 14px; }
+      body.touch-mode .foot kbd { display: none; }
+      body.touch-mode #prompt-action::before { content: "Tap: "; }
+      body.touch-mode #map-panel dl { display: none; }
+      body.touch-mode #map-controls-heading { display: none; }
+
+      /* Phones: only what you need while driving, tucked into the corners. */
+      body.phone #clock-pill {
+        top: max(8px, var(--safe-top)); left: calc(max(10px, var(--safe-left)) + 88px);
+        padding: 4px 9px; gap: 6px;
+      }
+      body.phone #clock-date, body.phone #clock-phase, body.phone #clock-pill .sep, body.phone #sign { display: none; }
+      body.phone #place { top: max(8px, var(--safe-top)); width: 80px; }
+      body.phone #minimap { width: 80px; height: 80px; }
+      body.phone #status-wrap { top: max(8px, var(--safe-top)); gap: 5px; }
+      body.phone #status { padding: 4px 9px; }
+      /* Notes about money sit left of the buttons, not under them. */
+      body.phone #money-feed { margin-right: 108px; }
+      body.phone .money-chip { padding: 3px 8px; font-size: 11px; }
+      body.phone #touch-actions { top: calc(max(8px, var(--safe-top)) + 32px); }
+      body.phone .t-act { font-size: 11.5px; min-height: 40px; background: rgba(14, 19, 26, 0.6); }
+      body.phone .t-steer-btn {
+        width: 66px; height: 60px; font-size: 21px; border-radius: 14px; border-width: 1.5px;
+        background: rgba(14, 19, 26, 0.45);
+      }
+      body.phone .t-steer-btn.pressed { background: rgba(46, 230, 210, 0.3); }
+      body.phone #touch-steer { gap: 8px; }
+      body.phone #touch-slider { width: 150px; height: 58px; }
+      body.phone #touch-slider-thumb { width: 44px; height: 44px; }
+      body.phone #touch-pedals { gap: 6px; }
+      body.phone #touch-pedal-row { gap: 8px; }
+      body.phone .t-pedal { background: rgba(14, 19, 26, 0.45); font-size: 11px; border-width: 1.5px !important; border-radius: 14px; }
+      body.phone #touch-brake { width: 60px; height: 62px; }
+      body.phone #touch-gas { width: 66px; height: 78px; }
+      body.phone #touch-drift { padding: 0 16px; min-height: 40px; display: grid; place-items: center; font-size: 11px; background: rgba(14, 19, 26, 0.45); border-width: 1.5px; }
+      body.phone #touch-brake.pressed { background: rgba(255, 92, 108, 0.34); }
+      body.phone #touch-gas.pressed { background: rgba(46, 230, 210, 0.32); }
+      body.phone #touch-drift.pressed { background: rgba(255, 176, 32, 0.34); }
+      /* Speed is just the number, beside the steering. */
+      body.phone #speed {
+        left: calc(max(14px, var(--safe-left)) + 158px); width: auto; height: auto; min-width: 44px;
+        background: none; border: 0; box-shadow: none; backdrop-filter: none;
+        text-shadow: 0 1px 8px rgba(0, 0, 0, 0.8);
+      }
+      body.phone #speed svg { display: none; }
+      body.phone #speed-value { font-size: 28px; }
+      body.phone #speed-unit { color: #e3eaf0; }
+      body.phone #taxi-bar, body.phone #police-bar, body.phone #race-bar {
+        top: max(8px, var(--safe-top)); padding: 4px 10px; gap: 9px; max-width: calc(var(--w) - 360px);
+      }
+      body.phone #taxi-tag, body.phone #taxi-sub, body.phone #police-hint, body.phone #race-aim { display: none; }
+      body.phone #taxi-dest { font-size: 12px; }
+      body.phone #taxi-dist { font-size: 12.5px; }
+      body.phone #taxi-fare { font-size: 10px; }
+      body.phone #police-label { font-size: 12px; white-space: nowrap; }
+      body.phone #race-time { font-size: 19px; min-width: 70px; }
+      body.phone #race-arrow { width: 26px; height: 26px; }
+      body.phone #race-bar .big { font-size: 13px; white-space: nowrap; }
+      body.phone #race-bar small { font-size: 10px; }
+      body.phone #race-distance { min-width: 48px; }
+      body.phone #intro { bottom: auto; top: max(8px, var(--safe-top)); padding: 5px 12px; gap: 2px 14px; max-width: calc(var(--w) - 340px); }
+      body.phone #paused { top: 40%; padding: 9px 16px; font-size: 14px; }
+      body.phone #toast { top: 17%; }
+      body.phone #toast-title { font-size: 21px; }
+      body.phone #toast-detail { font-size: 12.5px; }
+      body.phone #count { font-size: 100px; }
+      body.phone #prompt { top: 48px; width: 270px; padding: 9px 14px 10px; border-top-width: 3px; }
+      body.phone #taxi-bar:not([hidden]) ~ #prompt { top: 56px; }
+      body.phone #prompt h2 { font-size: 15px; }
+      body.phone #prompt p { font-size: 11.5px; margin: 2px 0 6px; line-height: 1.3; }
+      body.phone #prompt .foot { font-size: 12px; }
+      body.phone #result {
+        width: min(480px, calc(var(--w) - 40px)); max-height: calc(var(--h) - 20px); overflow-y: auto;
+        transform: translate(-50%, -50%); padding: 12px 20px; pointer-events: auto; touch-action: pan-x pan-y;
+      }
+      body.phone #result-time { font-size: 32px; }
+      body.phone #result-medal { font-size: 14px; }
+      body.phone #result h2 { font-size: 17px; }
+      body.phone #result-place { font-size: 13px; }
+      body.phone #result-note { margin: 2px 0 8px; font-size: 12px; }
+      body.phone #result-standings { margin-bottom: 10px; padding-top: 7px; gap: 2px; font-size: 12px; }
+      body.phone #map-panel .sheet { gap: 16px; align-items: flex-start; padding: 8px max(12px, var(--safe-right)) 8px max(12px, var(--safe-left)); }
+      body.phone #fullmap { width: calc(var(--h) - 16px); position: sticky; top: 8px; }
+      body.phone #map-panel .side { width: min(390px, calc(var(--w) - var(--h) - 40px)); padding-top: 44px; }
+      body.sideways #map-panel { touch-action: pan-x pan-y; }
+      #boot {
+        position: fixed; inset: 0; z-index: 10; display: grid; place-content: center; justify-items: center;
+        gap: 6px; background: #1a2024; color: var(--dim);
+      }
+      #boot b { color: var(--text); font-size: 26px; font-weight: 720; }
+
+      @media (max-width: 640px) {
+        #race-bar { gap: 14px; padding: 9px 14px; }
+        #race-time { font-size: 26px; min-width: 94px; }
+        #race-arrow { width: 36px; height: 36px; }
+        #count { font-size: 120px; }
+      }
+      @media (max-width: 760px) and (pointer: fine) {
+        #map-panel .sheet { flex-direction: column; }
+        #fullmap { width: 80vw; }
+        #map-panel .side { width: min(350px, 88vw); }
+      }
+      @media (prefers-reduced-motion: reduce) { #count.pop { animation: none; } #toast { transition: opacity 0.2s; } }
+
+      /* ---- Developer panels (F1) ----------------------------------------- */
+      .panel {
+        position: fixed; z-index: 3; padding: 8px 10px; font-size: 12px;
+        background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+      }
+      #perf { top: 10px; left: 10px; min-width: 208px; }
+      #telemetry { bottom: 10px; left: 10px; min-width: 208px; }
+      #tuning { top: 10px; right: 10px; width: 300px; max-height: calc(var(--h) - 20px); overflow-y: auto; overscroll-behavior: contain; }
+      #gfx { bottom: 10px; right: 324px; width: 220px; }
+      .panel .row { display: flex; justify-content: space-between; gap: 12px; white-space: nowrap; }
+      .panel .row > span:first-child { color: var(--dim); }
+      .panel .row > span:last-child { font-variant-numeric: tabular-nums; }
+      .panel h2 { font-size: 12px; margin: 0 0 6px; font-weight: 650; }
+      .panel h2:not(:first-child) { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
+      .panel .bad { color: var(--bad); }
+      .slider { margin: 7px 0; }
+      .slider input { width: 100%; height: 14px; margin: 0; accent-color: #58a6ff; }
+      .btns, .presets { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+      .panel button {
+        flex: 1; font: inherit; color: inherit; cursor: pointer; padding: 5px 6px;
+        background: rgba(255, 255, 255, 0.07); border: 1px solid var(--line); border-radius: 5px;
+      }
+      .panel button:hover { background: rgba(255, 255, 255, 0.14); }
+      .panel button.active, .panel button.ok { background: rgba(88, 166, 255, 0.22); border-color: #58a6ff; }
+      #circle { margin: 6px auto 2px; }
+    </style>
+    <script type="module" crossorigin src="./assets/index-CvjaIvEb.js"></script>
+    <link rel="modulepreload" crossorigin href="./assets/three-DsRz32-l.js">
+    <link rel="modulepreload" crossorigin href="./assets/rapier-Doq1Fate.js">
+  </head>
+  <body>
+    <div id="boot"><b>City Driving</b><span id="boot-msg">Starting up</span></div>
+
+    <div id="game-ui">
+      <div id="clock-pill">
+        <span id="clock-dot" aria-hidden="true"></span>
+        <span id="clock-time">09:15 AM</span>
+        <span id="clock-phase">Morning</span>
+        <span class="sep" aria-hidden="true"></span>
+        <span id="clock-date">Sun, Dec 27</span>
+      </div>
+      <div id="place">
+        <div id="sign">
+          <div id="sign-text"><div id="street"></div><div id="district"></div></div>
+          <span id="heading-badge">N</span>
+        </div>
+        <canvas id="minimap" role="img" aria-label="GPS minimap with compass"></canvas>
+      </div>
+      <div id="speed" aria-label="Speedometer">
+        <svg viewBox="0 0 140 140" fill="none" stroke-width="6" stroke-linecap="round" aria-hidden="true">
+          <path d="M28.99 111.01 A58 58 0 1 1 111.01 111.01" stroke="rgba(255,255,255,0.13)" />
+          <path id="speed-arc" d="M28.99 111.01 A58 58 0 1 1 111.01 111.01" pathLength="100" stroke="#2ee6d2" stroke-dasharray="0 200" />
+        </svg>
+        <span id="speed-value">0</span>
+        <span id="speed-unit">km/h</span>
+      </div>
+      <div id="status-wrap">
+        <div id="status">
+          <span id="mode-dot" aria-hidden="true"></span>
+          <span id="mode-name">Chill</span>
+          <span class="sep" id="cond-sep" aria-hidden="true"></span>
+          <span id="cond-value">Car 100%</span>
+          <span class="sep" aria-hidden="true"></span>
+          <span id="cash-value">$500</span>
+        </div>
+        <div id="money-feed" role="status" aria-live="polite"></div>
+      </div>
+      <div id="taxi-bar" hidden>
+        <span id="taxi-tag">TAXI PICKUP</span>
+        <svg id="taxi-arrow" viewBox="-24 -24 48 48" aria-hidden="true">
+          <path d="M0 -18 L13 14 L0 7 L-13 14 Z" fill="#ffd43b" stroke="#12181b" stroke-width="2" stroke-linejoin="round" />
+        </svg>
+        <div>
+          <div id="taxi-dest"></div>
+          <div id="taxi-sub"></div>
+        </div>
+        <div id="taxi-meta">
+          <div id="taxi-dist"></div>
+          <div id="taxi-fare"></div>
+        </div>
+      </div>
+      <div id="police-bar" hidden>
+        <span id="police-beacons" aria-hidden="true"><span class="beacon red"></span><span class="beacon blue"></span></span>
+        <span id="police-label">Police chase</span>
+        <div id="police-meter" hidden><div id="police-fill"></div></div>
+        <span id="police-hint">Lose them in alleys, tunnels or jumps</span>
+      </div>
+      <div id="test-drive-bar" hidden>
+        <span id="test-drive-tag">TEST DRIVE</span>
+        <span id="test-drive-car"></span>
+        <span id="test-drive-time">0:60</span>
+        <button id="test-drive-end" type="button">Return</button>
+      </div>
+      <div id="stunt-pill" hidden>
+        <div id="stunt-row">
+          <span id="stunt-label">Drift</span>
+          <span id="stunt-mult">×1</span>
+          <span id="stunt-pay">+$35</span>
+        </div>
+        <div id="stunt-meter"><div id="stunt-fill"></div></div>
+      </div>
+      <div id="race-split" hidden></div>
+      <div id="intro">
+        <span><kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> drive</span>
+        <span><kbd>Space</kbd> handbrake</span>
+        <span><kbd>R</kbd> back on the road</span>
+        <span><kbd>M</kbd> map and controls</span>
+      </div>
+      <div id="toast" role="status"><div id="toast-title"></div><div id="toast-detail"></div></div>
+      <section id="prompt" class="card" hidden>
+        <h2 id="prompt-name"></h2>
+        <p id="prompt-blurb"></p>
+        <div class="foot"><span><kbd id="prompt-key">E</kbd> <span id="prompt-action">Race</span></span><span id="prompt-best"></span></div>
+      </section>
+      <div id="race-bar" class="card" hidden>
+        <div><div id="race-time"></div><div id="race-aim"></div></div>
+        <svg id="race-arrow" viewBox="-24 -24 48 48" aria-hidden="true">
+          <path d="M0 -19 L14 15 L0 7 L-14 15 Z" fill="#28d7c4" stroke="#12181b" stroke-width="2" stroke-linejoin="round" />
+        </svg>
+        <div class="stat"><span class="big" id="race-place"></span><small>place</small></div>
+        <div class="stat"><span class="big" id="race-distance"></span><small>to go</small></div>
+        <div class="stat"><span class="big" id="race-left"></span><small>checkpoints</small></div>
+        <button id="race-exit" type="button">Exit</button>
+      </div>
+      <div id="count" hidden></div>
+      <section id="result" class="card" hidden>
+        <h2 id="result-name"></h2>
+        <div id="result-place"></div>
+        <div id="result-time"></div>
+        <div id="result-medal"></div>
+        <p id="result-note"></p>
+        <ol id="result-standings"></ol>
+        <div class="foot">
+          <button id="result-again" class="action-btn primary" type="button"><kbd>E</kbd> Race again</button>
+          <button id="result-done" class="action-btn" type="button"><kbd>Esc</kbd> Keep driving</button>
+        </div>
+      </section>
+    </div>
+
+    <div id="touch-controls" aria-label="Touch driving controls">
+      <div id="touch-actions">
+        <div id="touch-tray" hidden>
+          <button id="touch-map" class="t-act" type="button">Map</button>
+          <button id="touch-cam" class="t-act" type="button">Camera</button>
+          <button id="touch-horn" class="t-act" type="button">Horn</button>
+          <button id="touch-taxi" class="t-act" type="button">Taxi</button>
+          <button id="touch-reset" class="t-act" type="button">Unstick</button>
+          <button id="touch-car" class="t-act" type="button" hidden>Car</button>
+        </div>
+        <button id="touch-full" class="t-act" type="button" aria-label="Full screen">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M1 5.5V1h4.5M10.5 1H15v4.5M15 10.5V15h-4.5M5.5 15H1v-4.5" /></svg>
+        </button>
+        <button id="touch-menu" class="t-act" type="button" aria-expanded="false" aria-controls="touch-tray">Menu</button>
+      </div>
+      <div id="touch-steer" aria-label="Steering">
+        <div id="touch-left" class="t-steer-btn" role="button" aria-label="Steer left">◀</div>
+        <div id="touch-right" class="t-steer-btn" role="button" aria-label="Steer right">▶</div>
+        <div id="touch-slider" role="slider" aria-label="Steering slider">
+          <div id="touch-slider-thumb"></div>
+        </div>
+      </div>
+      <div id="touch-pedals">
+        <div id="touch-drift" role="button" aria-label="Handbrake">DRIFT</div>
+        <div id="touch-pedal-row">
+          <div id="touch-brake" class="t-pedal" role="button" aria-label="Brake or reverse">BRAKE</div>
+          <div id="touch-gas" class="t-pedal" role="button" aria-label="Accelerate">GAS</div>
+        </div>
+      </div>
+    </div>
+
+    <div id="map-panel" hidden>
+      <button id="map-close" type="button" aria-label="Close map">✕ Close</button>
+      <div class="sheet">
+        <canvas id="fullmap" role="img" aria-label="Map of the current place"></canvas>
+        <div class="side">
+          <h2>Cars</h2>
+          <ul id="owned"></ul>
+          <ul id="hints"></ul>
+          <h2>Around the city</h2>
+          <ul id="discoveries"></ul>
+          <p id="secret-hint"></p>
+          <h2>Driving record</h2>
+          <ul id="record"></ul>
+          <h2 id="map-controls-heading">Controls</h2>
+          <dl>
+            <dt>Drive and steer</dt><dd><kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> or arrows</dd>
+            <dt>Handbrake</dt><dd><kbd>Space</kbd></dd>
+            <dt>Horn</dt><dd><kbd>H</kbd></dd>
+            <dt>Back on the road</dt><dd><kbd>R</kbd></dd>
+            <dt>Start a race</dt><dd><kbd>E</kbd> at a start point</dd>
+            <dt>Take a hidden car</dt><dd><kbd>E</kbd> beside it</dd>
+            <dt>Switch cars</dt><dd><kbd>V</kbd></dd>
+            <dt>Taxi / Bus duty on or off</dt><dd><kbd>J</kbd></dd>
+            <dt>Express Courier delivery</dt><dd><kbd>B</kbd></dd>
+            <dt>Photo Mode</dt><dd><kbd>F</kbd></dd>
+            <dt>Switch mode (Chill / Rules)</dt><dd><kbd>K</kbd></dd>
+            <dt>Police on or off</dt><dd><kbd>L</kbd></dd>
+            <dt>Advance time of day</dt><dd><kbd>T</kbd></dd>
+            <dt>Rain on or off</dt><dd><kbd>U</kbd></dd>
+            <dt>Leave a race</dt><dd><kbd>Esc</kbd></dd>
+            <dt>Camera</dt><dd><kbd>C</kbd></dd>
+            <dt>Graphics quality</dt><dd><kbd>G</kbd></dd>
+            <dt>Sound on or off</dt><dd><kbd>N</kbd></dd>
+            <dt>Pause</dt><dd><kbd>P</kbd></dd>
+            <dt>Close the map</dt><dd><kbd>M</kbd></dd>
+          </dl>
+        </div>
+      </div>
+    </div>
+
+    <div id="shop-modal" hidden>
+      <section id="shop-card" role="dialog" aria-modal="true" aria-labelledby="shop-title">
+        <div id="shop-head">
+          <div>
+            <h2 id="shop-title">Apex Motors Showroom</h2>
+            <p id="shop-sub"></p>
+          </div>
+          <div id="shop-head-right">
+            <span id="shop-cash">$500</span>
+            <button id="shop-close" type="button">✕ Close</button>
+          </div>
+        </div>
+        <div id="shop-banner" hidden></div>
+        <div id="shop-custom" hidden></div>
+        <div id="shop-grid"></div>
+      </section>
+    </div>
+
+    <div id="photo-bar" hidden>
+      <span class="p-hint">Drag to orbit · Scroll to zoom</span>
+      <label>Time <input id="photo-time" type="range" min="0" max="23.9" step="0.1" value="10" /><span id="photo-time-label">10:00 AM</span></label>
+      <button id="photo-rain" class="p-btn" type="button">Rain: Off</button>
+      <button id="photo-snap" class="p-btn primary" type="button">Snap PNG</button>
+      <button id="photo-exit" class="p-btn" type="button">Exit (Esc)</button>
+    </div>
+
+    <div id="paused" class="card hidden">Paused. <span id="paused-reason"></span></div>
+
+    <div id="perf" class="panel hidden"></div>
+    <div id="telemetry" class="panel hidden"></div>
+    <div id="tuning" class="panel hidden"></div>
+    <div id="gfx" class="panel hidden"></div>
+  </body>
+</html>
