@@ -478,6 +478,13 @@ export class City {
     const isEastsidePark = cx > 110 && cx < 220 && cz > -420 && cz < -330;
     const isWaterfrontPark = cx > -200 && cx < -100 && cz > 70 && cz < 190;
     const isSouthsidePark = cx > 0 && cx < 110 && cz > 310 && cz < 410;
+    const isShowroomBlock = cx > 12 && cx < 102 && cz > -228 && cz < -158;
+    const isGarageBlock = cx > -92 && cx < -12 && cz > -142 && cz < -59;
+    if (isShowroomBlock || isGarageBlock) {
+      // Dedicated forecourt lots for Apex Motors Showroom and the buyable Private Garage.
+      this.paving.flat(inner.x0 - 2, inner.z0 - 2, inner.x1 + 2, inner.z1 + 2, KERB_HEIGHT + 0.01, isShowroomBlock ? 0x6b727c : 0x726f68);
+      return;
+    }
     if (isCivicMonument || isOldTownSquare) {
       this.buildPlaza(block, inner, isCivicMonument ? "monument" : "market");
       return;

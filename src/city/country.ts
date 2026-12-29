@@ -128,6 +128,7 @@ export class Country {
     yield* this.paveCorners();
     this.pavePlots();
     this.buildBridge();
+    this.buildHighwayDelineators();
     this.buildTunnel();
     this.buildPlaza();
     this.buildWalls(gates);
@@ -295,6 +296,25 @@ export class Country {
         for (const z of [-15, 36]) {
           if (Math.abs(spot.z - z) > 0.51) continue;
           this.solid.box(spot.x - 11, RIVER.waterY - 9, z - 1.5, spot.x + 11, spot.y - 1.1, z + 1.5, 0x8d877c);
+        }
+      }
+    }
+  }
+
+  /** Crisp roadside delineator posts along highways so fast sweeping curves read early. */
+  private buildHighwayDelineators(): void {
+    for (const road of ROADS) {
+      if (road.kind !== "highway") continue;
+      for (let s = 30; s < road.length - 30; s += 34) {
+        if (road.bridge && s > road.bridge[0] - 18 && s < road.bridge[1] + 18) continue;
+        roadAt(road, s, spot);
+        if (spot.x > TUNNEL.x0 - 20 && spot.x < TUNNEL.x1 + 20 && Math.abs(spot.z - TUNNEL.z) < 40) continue;
+        for (const side of [-1, 1]) {
+          const p = beside(road, s, side * (road.half + 1.35));
+          if (outsideCity(p.x, p.z) < 4 || clearOfRoads(p.x, p.z, 1.5) < 0.9) continue;
+          const y = this.land.heightAt(p.x, p.z);
+          this.solid.box(p.x - 0.08, y - 0.1, p.z - 0.08, p.x + 0.08, y + 0.92, p.z + 0.08, 0xe8edf2);
+          this.solid.box(p.x - 0.1, y + 0.64, p.z - 0.1, p.x + 0.1, y + 0.84, p.z + 0.1, side > 0 ? 0xffae34 : 0xeff4f8);
         }
       }
     }

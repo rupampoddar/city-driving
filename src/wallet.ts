@@ -16,7 +16,7 @@ export interface MoneyEvent {
   readonly delta: number;
   readonly label: string;
   readonly balance: number;
-  readonly kind: "earn" | "fine" | "repair";
+  readonly kind: "earn" | "fine" | "repair" | "purchase";
 }
 
 export class Wallet {
@@ -44,7 +44,7 @@ export class Wallet {
   }
 
   /** Deducts up to `amount`, clamping balance at $0 so you never go into debt. */
-  spend(amount: number, label: string, kind: "fine" | "repair"): { paid: number; full: boolean; event: MoneyEvent } {
+  spend(amount: number, label: string, kind: "fine" | "repair" | "purchase"): { paid: number; full: boolean; event: MoneyEvent } {
     const want = Math.max(0, Math.round(amount));
     const paid = Math.min(this.balance, want);
     this.balance -= paid;

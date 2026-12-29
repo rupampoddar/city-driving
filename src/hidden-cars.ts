@@ -29,6 +29,7 @@ const SPOTS: readonly Spot[] = [
 ];
 
 const STORAGE_KEY = "city-driving.cars.v1";
+const PROPERTY_KEY = "city-driving.garage-property.v1";
 const NOTICE = 7;
 const GLINT_NEAR = 70;
 
@@ -51,16 +52,56 @@ export function clearOfHidingSpots(p: { x: number; z: number }): boolean {
 export class Garage {
   owned: CarSpec[];
   readonly last: CarSpec;
+  hasBuilding: boolean;
+  purchased: CarId[];
+  private foundIds: Set<CarId>;
 
   constructor() {
     const saved = load();
-    this.owned = CARS.filter((c) => c === FIRST_CAR || saved.found.includes(c.id));
+    const prop = loadProperty();
+    this.hasBuilding = prop.hasBuilding;
+    this.purchased = prop.purchased;
+    this.foundIds = new Set(
+      saved.found.filter((id): id is CarId => SPOTS.some((s) => s.car === id)),
+    );
+    this.owned = this.buildOwned();
     this.last = this.owned.find((c) => c.id === saved.driving) ?? FIRST_CAR;
+  }
+
+  private buildOwned(): CarSpec[] {
+    const bought = new Set<CarId>(this.purchased);
+    return CARS.filter((c) => c === FIRST_CAR || this.foundIds.has(c.id) || bought.has(c.id));
+  }
+
+  owns(id: CarId): boolean {
+    return this.owned.some((c) => c.id === id);
+  }
+
+  markFound(spec: CarSpec): void {
+    this.foundIds.add(spec.id);
+    this.owned = this.buildOwned();
+  }
+
+  buyBuilding(): void {
+    this.hasBuilding = true;
+    saveProperty(this.hasBuilding, this.purchased);
+  }
+
+  buyCar(spec: CarSpec): void {
+    if (!this.purchased.includes(spec.id)) {
+      this.purchased.push(spec.id);
+      this.owned = this.buildOwned();
+      saveProperty(this.hasBuilding, this.purchased);
+    }
+  }
+
+  get foundHiddenCount(): number {
+    return this.foundIds.size;
   }
 
   remember(driving: CarSpec): void {
     try {
-      const found = this.owned.filter((c) => c !== FIRST_CAR).map((c) => c.id);
+      const found = [...this.foundIds];
       localStorage.setItem(STORAGE_KEY, JSON.stringify({ found, driving: driving.id }));
     } catch {
       // Private mode: they will be hidden again next time.
@@ -71,6 +112,8 @@ export class Garage {
 export class HiddenCars {
   /** Everything you can drive, in switching order. */
   get owned(): CarSpec[] { return this.garage.owned; }
+  /** How many hidden cars have been found so far. */
+  get foundCount(): number { return this.garage.foundHiddenCount; }
   /** The hidden car you have pulled up to. */
   nearby: CarSpec | null = null;
 
@@ -83,7 +126,8 @@ export class HiddenCars {
     heightAt: (x: number, z: number) => number,
     private readonly garage: Garage,
   ) {
-    const texture = this.owned.length < CARS.length ? glintTexture() : undefined;
+    const anyLeft = SPOTS.some((s) => !this.garage.owns(s.car));
+    const texture = anyLeft ? glintTexture() : undefined;
     for (const spot of SPOTS) {
       const spec = carById(spot.car)!;
       if (this.owned.includes(spec)) continue;
@@ -165,7 +209,7 @@ export class HiddenCars {
     if (!this.hidden.length) h.glint.material.map?.dispose();
     h.glint.material.dispose();
     this.world.removeCollider(h.collider, false);
-    this.garage.owned = CARS.filter((c) => c === spec || this.owned.includes(c));
+    this.garage.markFound(spec);
     this.nearby = null;
     return { x: h.position.x, y: h.position.y, z: h.position.z, yaw: h.yaw };
   }
@@ -194,6 +238,29 @@ function load(): { found: string[]; driving: string } {
     };
   } catch {
     return { found: [], driving: "" };
+  }
+}
+
+function loadProperty(): { hasBuilding: boolean; purchased: CarId[] } {
+  try {
+    const raw = JSON.parse(localStorage.getItem(PROPERTY_KEY) ?? "{}") as { hasBuilding?: unknown; purchased?: unknown };
+    const purchased = Array.isArray(raw.purchased)
+      ? raw.purchased.filter((id): id is CarId => typeof id === "string" && carById(id) !== null)
+      : [];
+    return {
+      hasBuilding: raw.hasBuilding === true,
+      purchased,
+    };
+  } catch {
+    return { hasBuilding: false, purchased: [] };
+  }
+}
+
+function saveProperty(hasBuilding: boolean, purchased: readonly CarId[]): void {
+  try {
+    localStorage.setItem(PROPERTY_KEY, JSON.stringify({ hasBuilding, purchased }));
+  } catch {
+    // Ignore storage errors in private mode.
   }
 }
 

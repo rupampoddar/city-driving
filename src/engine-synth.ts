@@ -51,7 +51,7 @@ export interface EngineVoice {
 const GAUGE_IDLE = 900;
 const GAUGE_REDLINE = 7200;
 
-const MAX_CYLINDERS = 8;
+const MAX_CYLINDERS = 12;
 
 /** Second-order filter; coefficients follow the RBJ cookbook. */
 export class Biquad {
@@ -287,6 +287,9 @@ const even = (count: number): [number, 0 | 1][] => Array.from({ length: count },
 
 /** Every other gap feeds the other pipe, except twice a cycle. That slip is the V8 burble. */
 const CROSS_PLANE_V8: readonly (readonly [number, 0 | 1])[] = ([0, 1, 1, 0, 1, 0, 0, 1] as const).map((pipe, i) => [i / 8, pipe]);
+const FLAT_PLANE_V8: readonly (readonly [number, 0 | 1])[] = ([0, 1, 0, 1, 0, 1, 0, 1] as const).map((pipe, i) => [i / 8, pipe]);
+const EXOTIC_V10: readonly (readonly [number, 0 | 1])[] = ([0, 1, 0, 1, 0, 1, 0, 1, 0, 1] as const).map((pipe, i) => [i / 10, pipe]);
+const EXOTIC_V12: readonly (readonly [number, 0 | 1])[] = ([0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1] as const).map((pipe, i) => [i / 12, pipe]);
 
 export const VOICES = {
   /** A warm, slightly busy four-cylinder. */
@@ -313,5 +316,25 @@ export const VOICES = {
   sofa: {
     idle: 700, redline: 4600, firing: [[0, 0], [0.5, 0]], puff: 0.0034, pipes: [0.0052, 0.0052], ring: 0.72,
     silencer: 1500, openAir: 260, body: [330, 6], intake: 0.3, intakeHz: 700, knock: 0.1, uneven: 0.3, pops: 0.15, gain: 0.6, level: 0.5, airBrakes: false, horn: 1.7,
+  },
+  /** Singing twin-pipe sports straight-six. */
+  coupe: {
+    idle: 780, redline: 7200, firing: even(6), puff: 0.0036, pipes: [0.0094, 0.0098], ring: 0.64,
+    silencer: 1750, openAir: 340, body: [165, 6], intake: 0.62, intakeHz: 520, knock: 0, uneven: 0.16, pops: 0.35, gain: 0.54, level: 0.74, airBrakes: false, horn: 1.08,
+  },
+  /** Crisp flat-plane mid-engine V8 with overrun crackle. */
+  gt: {
+    idle: 840, redline: 8000, firing: FLAT_PLANE_V8, puff: 0.0033, pipes: [0.0086, 0.009], ring: 0.68,
+    silencer: 1950, openAir: 310, body: [155, 6.5], intake: 0.68, intakeHz: 580, knock: 0, uneven: 0.18, pops: 0.65, gain: 0.46, level: 0.78, airBrakes: false, horn: 1.12,
+  },
+  /** High-revving Italian V10 howl. */
+  supercar: {
+    idle: 950, redline: 8600, firing: EXOTIC_V10, puff: 0.0029, pipes: [0.0074, 0.0078], ring: 0.72,
+    silencer: 2200, openAir: 300, body: [195, 6.5], intake: 0.72, intakeHz: 680, knock: 0, uneven: 0.14, pops: 0.75, gain: 0.42, level: 0.78, airBrakes: false, horn: 1.18,
+  },
+  /** Flagship V12 hypercar shriek. */
+  hypercar: {
+    idle: 1020, redline: 9200, firing: EXOTIC_V12, puff: 0.0026, pipes: [0.0066, 0.0068], ring: 0.75,
+    silencer: 2450, openAir: 320, body: [220, 6], intake: 0.75, intakeHz: 760, knock: 0, uneven: 0.1, pops: 0.55, gain: 0.38, level: 0.76, airBrakes: false, horn: 1.24,
   },
 } satisfies Record<string, EngineVoice>;

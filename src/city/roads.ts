@@ -241,13 +241,12 @@ function lay(plan: RoadPlan): void {
     }
   });
 
-  // Limit the grade in both directions. A steep final climb into a pinned
-  // junction must start earlier, even when the terrain itself stays low.
-  const maxGrade = plan.kind === "dirt" ? 0.16 : 0.11;
+  // Limit the grade in both directions. Highways stay extra sweeping and smooth.
+  const maxGrade = plan.kind === "dirt" ? 0.16 : plan.kind === "highway" ? 0.065 : 0.11;
   const rise = Math.max(maxGrade, Math.abs(y[count - 1] - y[0]) / length) * step;
   for (let i = 1; i < count - 1; i++) y[i] = clamp(y[i], y[i - 1] - rise, y[i - 1] + rise);
   for (let i = count - 2; i > 0; i--) y[i] = clamp(y[i], y[i + 1] - rise, y[i + 1] + rise);
-  y = soften(y, 6);
+  y = soften(y, plan.kind === "highway" ? 16 : 6);
 
   let bridge: [number, number] | null = null;
   if (plan.kind === "highway") {

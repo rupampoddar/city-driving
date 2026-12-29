@@ -141,6 +141,10 @@ export const HATCHBACK_CABIN: Cabin = { base: [-0.98, 1.9], roof: [-0.16, 1.42],
 export const MUSCLE_CABIN: Cabin = { base: [-0.5, 1.72], roof: [0.2, 0.98], yBase: 0.37, yRoof: 0.77, wBase: 0.8, wRoof: 0.6, tuck: 0.94, windows: [0.64], pillar: [0.11, 0.24] };
 export const OFF_ROADER_CABIN: Cabin = { base: [-0.68, 2.02], roof: [-0.3, 1.92], yBase: 0.52, yRoof: 1.12, wBase: 0.86, wRoof: 0.77, tuck: 0.98, windows: [0.36, 0.7], pillar: [0.07, 0.06] };
 export const BUS_CABIN: Cabin = { base: [-5.16, 5.14], roof: [-5, 5.06], yBase: 0.56, yRoof: 2.06, wBase: 1.23, wRoof: 1.18, tuck: 1, windows: [0.1, 0.23, 0.36, 0.49, 0.62, 0.75, 0.88], pillar: [0.012, 0.02] };
+export const COUPE_CABIN: Cabin = { base: [-0.62, 1.66], roof: [0.12, 0.96], yBase: 0.31, yRoof: 0.71, wBase: 0.78, wRoof: 0.58, tuck: 0.92, windows: [0.68], pillar: [0.11, 0.22] };
+export const GT_CABIN: Cabin = { base: [-0.88, 1.24], roof: [-0.08, 0.68], yBase: 0.28, yRoof: 0.67, wBase: 0.8, wRoof: 0.58, tuck: 0.88, windows: [], pillar: [0.12, 0.22] };
+export const SUPERCAR_CABIN: Cabin = { base: [-1.06, 1.04], roof: [-0.16, 0.52], yBase: 0.24, yRoof: 0.62, wBase: 0.81, wRoof: 0.56, tuck: 0.84, windows: [], pillar: [0.12, 0.24] };
+export const HYPERCAR_CABIN: Cabin = { base: [-1.14, 0.98], roof: [-0.18, 0.46], yBase: 0.22, yRoof: 0.6, wBase: 0.82, wRoof: 0.54, tuck: 0.8, windows: [], pillar: [0.12, 0.24] };
 
 export function buildHatchback(): CarModel {
   const red = 0xd9472b;
@@ -378,4 +382,181 @@ export function buildSofa(): CarModel {
     .add(pot, 0xc4623d)
     .add(plant, 0x4f8a45)
     .finish(0xd8b25a);
+}
+
+/** Sleek front-engine sports grand tourer (Apex GT). */
+export function buildCoupe(): CarModel {
+  const emerald = 0x167a5b;
+  const silver = 0xe9eef2;
+  const shell = new CarBody([
+    cut(-2.28, 0.74, -0.24, -0.06, 0.07, 0.11, 0.84),
+    cut(-2.16, 0.88, -0.33, -0.02, 0.14, 0.2, 0.85),
+    cut(-1.42, 0.93, -0.35, 0.02, 0.2, 0.27, 0.85),
+    cut(-0.55, 0.92, -0.35, 0.04, 0.25, 0.31, 0.86),
+    cut(0.65, 0.94, -0.35, 0.06, 0.28, 0.34, 0.86),
+    cut(1.5, 0.96, -0.34, 0.09, 0.32, 0.37, 0.86),
+    cut(2.14, 0.88, -0.3, 0.07, 0.3, 0.35, 0.88),
+    cut(2.26, 0.78, -0.24, 0.04, 0.25, 0.3, 0.9),
+  ], { y: -0.3, axles: [-1.4, 1.38], arch: 0.42, flare: 0.055, tub: 0.62 }, emerald)
+    .cabin(COUPE_CABIN, { color: emerald, roof: emerald });
+  shell.stripe(-0.1, 0.1, -2.24, -0.66, silver);
+  const parts = new Parts()
+    .shell(shell)
+    // Subtle lip spoiler & front carbon splitter
+    .box([1.48, 0.035, 0.2], [0, 0.365, 2.16], DARK_TRIM, 0.16)
+    .box([1.54, 0.04, 0.18], [0, -0.29, -2.22], DARK_TRIM)
+    .box([0.92, 0.11, 0.06], [0, -0.1, -2.275], DARK_TRIM)
+    .box([0.84, 0.025, 0.07], [0, -0.1, -2.29], CHROME)
+    .box([1.42, 0.14, 0.12], [0, -0.24, 2.22], DARK_TRIM)
+    .box([0.46, 0.1, 0.03], [0, -0.02, 2.275], PLATE)
+    .pair([0.04, 0.06, 1.88], [0.91, -0.32, 0], DARK_TRIM)
+    .pair([0.025, 0.09, 0.24], [0.935, 0.02, -0.78], DARK_TRIM)
+    .mirrors(0.87, 0.39, -0.26, emerald)
+    .lamps("head", [0.36, 0.085, 0.08], [0.56, 0.02, -2.24], 0.2)
+    .lamps("tail", [0.44, 0.075, 0.05], [0.48, 0.14, 2.255], 0.08);
+  for (const x of [-0.52, -0.4, 0.4, 0.52]) {
+    parts.add(new THREE.CylinderGeometry(0.042, 0.042, 0.14, 10).rotateX(Math.PI / 2).translate(x, -0.26, 2.27), CHROME);
+  }
+  return parts.finish(0xd8dfe6);
+}
+
+/** Wide-body mid-engine V8 grand tourer (Solstice V8). */
+export function buildGt(): CarModel {
+  const gold = 0xe5971c;
+  const carbon = 0x1b1f26;
+  const shell = new CarBody([
+    cut(-2.26, 0.72, -0.24, -0.08, 0.04, 0.08, 0.82),
+    cut(-2.12, 0.9, -0.33, -0.04, 0.12, 0.18, 0.84),
+    cut(-1.35, 0.97, -0.35, 0, 0.18, 0.25, 0.84),
+    cut(-0.4, 0.96, -0.35, 0.03, 0.23, 0.29, 0.86),
+    cut(0.85, 1.0, -0.35, 0.07, 0.29, 0.35, 0.86),
+    cut(1.62, 1.01, -0.34, 0.1, 0.32, 0.37, 0.87),
+    cut(2.14, 0.93, -0.3, 0.08, 0.3, 0.35, 0.89),
+    cut(2.26, 0.82, -0.24, 0.05, 0.26, 0.31, 0.9),
+  ], { y: -0.3, axles: [-1.36, 1.38], arch: 0.43, flare: 0.06, tub: 0.64 }, gold)
+    .cabin(GT_CABIN, { color: carbon, roof: carbon });
+  const parts = new Parts()
+    .shell(shell)
+    // Aggressive carbon front splitter + side scoops + rear wing & diffuser
+    .box([1.68, 0.04, 0.22], [0, -0.29, -2.2], DARK_TRIM)
+    .box([1.2, 0.12, 0.06], [0, -0.14, -2.25], DARK_TRIM)
+    .box([1.62, 0.18, 0.14], [0, -0.22, 2.21], DARK_TRIM)
+    .pair([0.06, 0.16, 0.08], [0.22, -0.23, 2.26], TRIM)
+    .pair([0.06, 0.16, 0.08], [0.5, -0.23, 2.26], TRIM)
+    // Side air intakes feeding the mid-mounted V8
+    .pair([0.06, 0.26, 0.58], [0.99, 0.04, 0.62], DARK_TRIM)
+    .pair([0.05, 0.07, 1.9], [0.96, -0.33, 0], DARK_TRIM)
+    // Engine louvres behind cabin
+    .box([0.92, 0.03, 0.72], [0, 0.37, 1.62], DARK_TRIM)
+    .box([0.84, 0.03, 0.08], [0, 0.39, 1.4], TRIM)
+    .box([0.84, 0.03, 0.08], [0, 0.39, 1.62], TRIM)
+    .box([0.84, 0.03, 0.08], [0, 0.39, 1.84], TRIM)
+    // Low sports wing
+    .box([1.66, 0.035, 0.24], [0, 0.48, 2.1], carbon, 0.08)
+    .pair([0.05, 0.16, 0.14], [0.52, 0.4, 2.1], DARK_TRIM)
+    .box([0.46, 0.1, 0.03], [0, -0.02, 2.27], PLATE)
+    .mirrors(0.9, 0.36, -0.45, gold)
+    .lamps("head", [0.38, 0.07, 0.09], [0.58, 0.0, -2.2], 0.24)
+    .lamps("tail", [0.46, 0.07, 0.05], [0.5, 0.14, 2.255], 0.1);
+  for (const x of [-0.36, -0.22, 0.22, 0.36]) {
+    parts.add(new THREE.CylinderGeometry(0.045, 0.045, 0.14, 10).rotateX(Math.PI / 2).translate(x, -0.22, 2.28), CHROME);
+  }
+  return parts.finish(0x2d323b);
+}
+
+/** Low-slung Italian wedge supercar (Veloce V10). */
+export function buildSupercar(): CarModel {
+  const rosso = 0xd91e2b;
+  const carbon = 0x16191f;
+  const shell = new CarBody([
+    cut(-2.32, 0.72, -0.25, -0.1, 0.0, 0.04, 0.8),
+    cut(-2.14, 0.92, -0.34, -0.06, 0.09, 0.14, 0.82),
+    cut(-1.38, 1.0, -0.36, -0.02, 0.15, 0.21, 0.84),
+    cut(-0.3, 0.99, -0.36, 0.01, 0.2, 0.25, 0.85),
+    cut(0.82, 1.04, -0.36, 0.05, 0.27, 0.32, 0.86),
+    cut(1.62, 1.05, -0.35, 0.08, 0.31, 0.36, 0.88),
+    cut(2.18, 0.96, -0.31, 0.07, 0.29, 0.34, 0.9),
+    cut(2.3, 0.86, -0.25, 0.04, 0.25, 0.3, 0.92),
+  ], { y: -0.32, axles: [-1.38, 1.38], arch: 0.43, flare: 0.065, tub: 0.66 }, rosso)
+    .cabin(SUPERCAR_CABIN, { color: rosso, roof: carbon });
+  const parts = new Parts()
+    .shell(shell)
+    // Sharp front splitter + big intakes
+    .box([1.76, 0.038, 0.26], [0, -0.3, -2.24], carbon)
+    .box([1.36, 0.12, 0.08], [0, -0.17, -2.3], DARK_TRIM)
+    .pair([0.06, 0.09, 0.28], [0.88, -0.26, -2.18], carbon)
+    // Side aero skirts & deep V10 intakes
+    .pair([0.07, 0.07, 1.98], [1.0, -0.34, 0], carbon)
+    .pair([0.08, 0.28, 0.66], [1.02, 0.02, 0.6], DARK_TRIM)
+    // Slatted V10 engine bay deck
+    .box([1.02, 0.035, 0.86], [0, 0.35, 1.56], carbon)
+    .box([0.92, 0.03, 0.07], [0, 0.375, 1.28], TRIM)
+    .box([0.92, 0.03, 0.07], [0, 0.375, 1.48], TRIM)
+    .box([0.92, 0.03, 0.07], [0, 0.375, 1.68], TRIM)
+    .box([0.92, 0.03, 0.07], [0, 0.375, 1.88], TRIM)
+    // Track rear wing + vertical endplates
+    .box([1.84, 0.036, 0.28], [0, 0.54, 2.1], carbon, 0.09)
+    .pair([0.035, 0.16, 0.32], [0.92, 0.54, 2.1], rosso)
+    .pair([0.05, 0.24, 0.16], [0.48, 0.42, 2.1], carbon)
+    // Massive rear diffuser & quad center exhausts
+    .box([1.74, 0.22, 0.16], [0, -0.22, 2.24], carbon)
+    .pair([0.05, 0.2, 0.1], [0.24, -0.23, 2.3], TRIM)
+    .pair([0.05, 0.2, 0.1], [0.56, -0.23, 2.3], TRIM)
+    .box([0.46, 0.1, 0.03], [0, 0.02, 2.31], PLATE)
+    .mirrors(0.92, 0.32, -0.58, rosso)
+    .lamps("head", [0.42, 0.055, 0.1], [0.58, -0.02, -2.23], 0.28)
+    .lamps("tail", [0.52, 0.06, 0.05], [0.5, 0.14, 2.295], 0.08);
+  for (const x of [-0.18, -0.06, 0.06, 0.18]) {
+    parts.add(new THREE.CylinderGeometry(0.044, 0.044, 0.15, 10).rotateX(Math.PI / 2).translate(x, -0.17, 2.32), CHROME);
+  }
+  return parts.finish(0xcfd6de);
+}
+
+/** Flagship track-bred hypercar (Aether RS). */
+export function buildHypercar(): CarModel {
+  const pearl = 0xeef2f6;
+  const carbon = 0x15181e;
+  const cyan = 0x1dd3c5;
+  const shell = new CarBody([
+    cut(-2.38, 0.74, -0.26, -0.12, -0.02, 0.02, 0.78),
+    cut(-2.16, 0.96, -0.35, -0.07, 0.07, 0.12, 0.8),
+    cut(-1.4, 1.04, -0.37, -0.03, 0.13, 0.19, 0.82),
+    cut(-0.32, 1.01, -0.37, 0.0, 0.19, 0.24, 0.84),
+    cut(0.8, 1.07, -0.37, 0.04, 0.25, 0.3, 0.85),
+    cut(1.66, 1.08, -0.36, 0.08, 0.29, 0.34, 0.87),
+    cut(2.22, 0.99, -0.32, 0.07, 0.27, 0.32, 0.89),
+    cut(2.36, 0.88, -0.26, 0.04, 0.23, 0.28, 0.92),
+  ], { y: -0.33, axles: [-1.42, 1.4], arch: 0.44, flare: 0.07, tub: 0.68 }, pearl, carbon)
+    .cabin(HYPERCAR_CABIN, { color: carbon, roof: carbon });
+  const parts = new Parts()
+    .shell(shell)
+    // Cyan-edged front carbon splitter & aero canards
+    .box([1.84, 0.04, 0.3], [0, -0.31, -2.28], carbon)
+    .box([1.86, 0.018, 0.05], [0, -0.305, -2.42], cyan)
+    .pair([0.09, 0.025, 0.22], [0.95, -0.2, -2.18], carbon)
+    .box([1.44, 0.12, 0.08], [0, -0.18, -2.35], DARK_TRIM)
+    // Side skirts with cyan stripe + deep rear venturi tunnels
+    .pair([0.08, 0.07, 2.04], [1.04, -0.35, 0], carbon)
+    .pair([0.02, 0.022, 1.9], [1.085, -0.33, 0], cyan)
+    .pair([0.09, 0.28, 0.7], [1.05, 0.01, 0.58], DARK_TRIM)
+    // Dorsal roof-to-tail aero fin + spine
+    .box([0.05, 0.26, 1.56], [0, 0.46, 1.24], carbon)
+    .box([0.055, 0.03, 1.56], [0, 0.59, 1.24], cyan)
+    // Swan-neck hypercar GT wing
+    .box([1.96, 0.04, 0.32], [0, 0.6, 2.16], carbon, 0.1)
+    .box([1.96, 0.018, 0.04], [0, 0.61, 2.31], cyan)
+    .pair([0.035, 0.2, 0.36], [0.98, 0.58, 2.16], carbon)
+    .pair([0.045, 0.3, 0.18], [0.36, 0.46, 2.12], carbon)
+    // Rear diffuser + full-width blade taillight bar
+    .box([1.82, 0.22, 0.18], [0, -0.23, 2.28], carbon)
+    .pair([0.05, 0.22, 0.12], [0.26, -0.24, 2.35], TRIM)
+    .pair([0.05, 0.22, 0.12], [0.58, -0.24, 2.35], TRIM)
+    .box([0.46, 0.1, 0.03], [0, -0.02, 2.37], PLATE)
+    .mirrors(0.95, 0.3, -0.62, carbon)
+    .lamps("head", [0.44, 0.048, 0.1], [0.6, -0.04, -2.28], 0.3)
+    .tail([0.78, 0.052, 0.05], [0.38, 0.14, 2.355]);
+  for (const x of [-0.12, 0.12]) {
+    parts.add(new THREE.CylinderGeometry(0.058, 0.058, 0.16, 12).rotateX(Math.PI / 2).translate(x, 0.04, 2.37), CHROME);
+  }
+  return parts.finish(0x232830);
 }
